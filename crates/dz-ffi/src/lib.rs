@@ -165,6 +165,87 @@ pub struct StatGenre {
     pub minutes: u32,
 }
 
+/// Offre du compte et famille à laquelle il est rattaché (Réglages › Compte Deezer).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AccountInfo {
+    /// « Deezer Famille », « Deezer Premium »… écrit par Deezer.
+    pub offer: Option<String>,
+    /// Compte personnel rattaché à une famille : prénom du titulaire.
+    pub family_owner: Option<String>,
+}
+
+/// « Mon année » : un chiffre du récap annuel, avec les mots de Deezer.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct YearFigure {
+    pub label: String,
+    pub value: String,
+    pub note: Option<String>,
+}
+
+/// Une ligne du récap annuel : titre, artiste, album ou moment de l'année.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct YearItem {
+    pub label: String,
+    pub title: String,
+    pub subtitle: String,
+    pub detail: String,
+    pub picture_url: Option<String>,
+}
+
+/// Artiste n°1 de l'année, avec son album et son titre les plus écoutés.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct YearTopArtist {
+    pub artist: YearItem,
+    pub album: Option<YearItem>,
+    pub track: Option<YearItem>,
+}
+
+/// « Mon année » : récap annuel officiel de Deezer (My Deezer Year), textes déjà rédigés par Deezer.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct YearStats {
+    pub year: u32,
+    pub figures: Vec<YearFigure>,
+    pub habits: Vec<YearFigure>,
+    /// En-tête du calendrier (jours d'écoute, jour record).
+    pub calendar: Option<YearFigure>,
+    /// Chaque jour depuis le 1er janvier : 0 sans écoute, 1 avec, 2 jour record, 3 pas encore compté.
+    pub days: Vec<u8>,
+    pub month_names: Vec<String>,
+    pub top_artist: Option<YearTopArtist>,
+    pub top_artists: Vec<YearItem>,
+    pub top_tracks: Vec<YearItem>,
+    pub top_albums: Vec<YearItem>,
+    pub moments: Vec<YearItem>,
+    pub genres_title: Option<String>,
+    pub genres: Vec<String>,
+    pub top_genre: Option<String>,
+}
+
+impl From<dz_api::YearStats> for YearStats {
+    fn from(s: dz_api::YearStats) -> Self {
+        let figure = |f: dz_api::YearFigure| YearFigure { label: f.label, value: f.value, note: f.note };
+        let figures = |v: Vec<dz_api::YearFigure>| v.into_iter().map(figure).collect();
+        let item = |i: dz_api::YearItem| YearItem { label: i.label, title: i.title, subtitle: i.subtitle, detail: i.detail, picture_url: i.picture_url };
+        let items = |v: Vec<dz_api::YearItem>| v.into_iter().map(item).collect();
+        Self {
+            year: s.year,
+            figures: figures(s.figures),
+            habits: figures(s.habits),
+            calendar: s.calendar.map(figure),
+            days: s.days,
+            month_names: s.month_names,
+            top_artist: s.top_artist.map(|t| YearTopArtist { artist: item(t.artist), album: t.album.map(item), track: t.track.map(item) }),
+            top_artists: items(s.top_artists),
+            top_tracks: items(s.top_tracks),
+            top_albums: items(s.top_albums),
+            moments: items(s.moments),
+            genres_title: s.genres_title,
+            genres: s.genres,
+            top_genre: s.top_genre,
+        }
+    }
+}
+
 impl From<dz_api::MonthStats> for MonthStats {
     fn from(s: dz_api::MonthStats) -> Self {
         Self {
@@ -834,6 +915,14 @@ impl Core {
         Ok(s.map(MonthStats::from))
     }
 
+    /// Récap annuel officiel de Deezer de l'année en cours, rédigé dans la langue `lang` (« fr », « en », « es »).
+    /// `None` : pas de récap (Deezer ne le publie qu'en fin d'année ; les années passées ne sont plus servies).
+    pub async fn year_stats(&self, lang: String) -> Result<Option<YearStats>, CoreError> {
+        let api = self.api.clone();
+        let s = self.run(async move { api.year_stats(&lang).await }).await??;
+        Ok(s.map(YearStats::from))
+    }
+
     /// Vérifie les pochettes d'une page, après son affichage : renvoie celles à remplacer.
     pub async fn check_covers(&self, tracks: Vec<Track>) -> Result<Vec<CoverFix>, CoreError> {
         let api = self.api.clone();
@@ -850,6 +939,13 @@ impl Core {
             .into_iter()
             .map(|l| RecentListen { track_id: l.track_id, title: l.title, artist: l.artist, cover_url: l.cover_url, listened_at: l.listened_at })
             .collect())
+    }
+
+    /// Offre et famille du compte connecté, lues dans la session déjà ouverte (aucune requête). `None` : pas de session.
+    pub async fn account_info(&self) -> Option<AccountInfo> {
+        let api = self.api.clone();
+        let s = self.run(async move { api.session().await }).await.ok()??;
+        Some(AccountInfo { offer: s.offer, family_owner: s.family_owner })
     }
 
     /// Profils que l'on peut ouvrir ; compte solo : le compte seul.

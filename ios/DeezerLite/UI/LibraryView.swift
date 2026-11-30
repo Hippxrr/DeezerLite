@@ -313,7 +313,8 @@ struct LibrarySectionView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        if section == .stats { MonthView(refresh: statsRefresh) } else { rows }
+                        // Récap du mois ou de l'année, au choix. Avant : le mois seulement.
+                        if section == .stats { StatsView(refresh: statsRefresh) } else { rows }
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
@@ -694,8 +695,11 @@ struct SettingsView: View {
                 if player.isFamily {
                     NavigationLink { ProfilePage().environment(player) } label: { profileRow(me, detail: tr("Compte Famille · %@ profils", "\(player.profiles.count)")) { chevron } }
                         .buttonStyle(.plain)
+                } else if let owner = player.account?.familyOwner {
+                    // Compte personnel rattaché à une famille : l'offre et la famille. Avant : « Compte personnel » seulement.
+                    profileRow(me, detail: [player.account?.offer, tr("Famille de %@", owner)].compactMap { $0 }.joined(separator: " · ")) { EmptyView() }
                 } else {
-                    profileRow(me, detail: tr("Compte personnel")) { EmptyView() }
+                    profileRow(me, detail: player.account?.offer ?? tr("Compte personnel")) { EmptyView() }
                 }
             }
         }

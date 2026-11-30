@@ -920,13 +920,16 @@ struct ItemRow<Art: View>: View {
 
 /// Nom d'un mix écrit sur sa pochette, comme dans l'app officielle. Ses pochettes en mosaïque (md5 « a-b-c », composées par
 /// le serveur d'images de Deezer) ont en haut un fond uni prévu pour ce nom : avant, cette bande restait vide.
-private struct MixTitle: View {
+/// Sur les cartes et en tête de la page du mix.
+struct MixTitle: View {
     let title: String
     let side: CGFloat
 
     /// Pochette Deezer en mosaïque d'un mix (pas une pochette perso).
-    static func wanted(_ card: Card, _ url: String) -> Bool {
-        card.kind == "mix" && url.hasPrefix("http") && url.split(separator: "/").dropLast().last?.contains("-") == true
+    static func wanted(_ card: Card, _ url: String) -> Bool { wanted(kind: card.kind, url) }
+
+    static func wanted(kind: String, _ url: String) -> Bool {
+        kind == "mix" && url.hasPrefix("http") && url.split(separator: "/").dropLast().last?.contains("-") == true
     }
 
     var body: some View {

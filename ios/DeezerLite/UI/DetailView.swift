@@ -397,6 +397,8 @@ struct DetailView: View {
             Group {
                 if let url = coverURL(d) {
                     CoverView(url: url, side: 220, radius: 20, round: d.kind == "artist")
+                        // Nom du mix sur sa pochette, comme sur sa carte de l'accueil. Avant, la bande du haut restait vide.
+                        .overlay(alignment: .topLeading) { if MixTitle.wanted(kind: d.kind, url) { MixTitle(title: d.title, side: 220) } }
                 } else if d.kind == "loved" {
                     LovedArt(side: 220, radius: 20)
                 } else if d.kind == "mp3" {

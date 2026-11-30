@@ -410,11 +410,21 @@ impl DeezerClient {
     /// Requête GraphQL sur les services récents de Deezer (pipe.deezer.com), au nom du compte connecté. Erreur si
     /// Deezer en renvoie une ; sinon le contenu de `data`.
     pub async fn pipe(&self, operation: &str, query: &str, variables: Value) -> Result<Value> {
+        self.pipe_in(operation, query, variables, None).await
+    }
+
+    /// Pareil, avec la langue des textes renvoyés (`Accept-Language`, par exemple « fr ») : le récap de l'année arrive
+    /// déjà rédigé par Deezer, en anglais sans elle.
+    pub async fn pipe_in(&self, operation: &str, query: &str, variables: Value, lang: Option<&str>) -> Result<Value> {
         let body = json!({ "operationName": operation, "query": query, "variables": variables });
         let mut retried = false;
         let r: Value = loop {
             let jwt = self.access_token().await?;
-            let resp = self.http().post(PIPE_URL).bearer_auth(&jwt).json(&body).timeout(std::time::Duration::from_secs(20)).send().await?;
+            let mut req = self.http().post(PIPE_URL).bearer_auth(&jwt).json(&body).timeout(std::time::Duration::from_secs(20));
+            if let Some(lang) = lang {
+                req = req.header(reqwest::header::ACCEPT_LANGUAGE, lang);
+            }
+            let resp = req.send().await?;
             // Jeton expiré : un nouveau, une seule fois.
             if resp.status() == reqwest::StatusCode::UNAUTHORIZED && !retried {
                 retried = true;

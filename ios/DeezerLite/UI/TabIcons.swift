@@ -13,11 +13,13 @@ enum TabIcons {
         c.fillPath()
     }
 
-    /// Carré à la note de musique découpée, deux barres empilées au-dessus.
+    /// Carré à la note de musique découpée, deux barres empilées au-dessus : le haut arrondi, le bas plat, comme le bord de
+    /// pochettes rangées derrière. Avant, deux petites capsules arrondies des deux côtés, plus étroites.
+    /// Mesures prises sur l'icône voulue : carré de 17,8 (avant 18 x 17, coins de 4,4), barres de 9 et 13,2 de large.
     static let library = draw { c in
-        c.addPath(CGPath(roundedRect: CGRect(x: 9, y: 0.6, width: 6, height: 1.7), cornerWidth: 0.85, cornerHeight: 0.85, transform: nil))
-        c.addPath(CGPath(roundedRect: CGRect(x: 6.5, y: 3.5, width: 11, height: 1.9), cornerWidth: 0.95, cornerHeight: 0.95, transform: nil))
-        c.addPath(CGPath(roundedRect: CGRect(x: 3, y: 6.6, width: 18, height: 17), cornerWidth: 4.4, cornerHeight: 4.4, transform: nil))
+        ledge(c, CGRect(x: 7.5, y: 0.05, width: 9, height: 1.47))
+        ledge(c, CGRect(x: 5.4, y: 2.99, width: 13.2, height: 1.47))
+        c.addPath(CGPath(roundedRect: CGRect(x: 3.1, y: 6.21, width: 17.8, height: 17.8), cornerWidth: 2.95, cornerHeight: 2.95, transform: nil))
         c.fillPath()
         // Note : ce qui est dessiné ici devient transparent.
         c.setBlendMode(.clear)
@@ -32,6 +34,17 @@ enum TabIcons {
         c.addLine(to: CGPoint(x: 9.45, y: 13.15))
         c.closePath()
         c.fillPath()
+    }
+
+    /// Barre au-dessus du carré : coins du haut arrondis, plus larges que hauts (le bord d'une pochette rangée derrière),
+    /// bas plat. Un carré arrondi qui dépasse sous la barre, coupé à sa hauteur.
+    private static func ledge(_ c: CGContext, _ rect: CGRect) {
+        c.saveGState()
+        c.clip(to: rect)
+        c.addPath(CGPath(roundedRect: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height + 1),
+                         cornerWidth: 2, cornerHeight: 1.2, transform: nil))
+        c.fillPath()
+        c.restoreGState()
     }
 
     private static func draw(_ body: (CGContext) -> Void) -> UIImage {

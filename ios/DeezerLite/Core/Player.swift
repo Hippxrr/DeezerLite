@@ -1396,6 +1396,8 @@ final class Player {
 
     /// Profils du compte (compte solo : le compte seul). Vide tant qu'ils ne sont pas chargés.
     private(set) var profiles: [Profile] = []
+    /// Offre du compte (« Deezer Famille »…) et, pour un compte personnel rattaché à une famille, le prénom du titulaire.
+    private(set) var account: AccountInfo?
     /// Fenêtre « Qui écoute ? » ouverte.
     var choosingProfile = false
     /// Changement de profil en cours (les profils ne sont plus appuyables).
@@ -1434,9 +1436,11 @@ final class Player {
     /// Session ouverte : profils chargés. Compte Famille sans choix enregistré : « Qui écoute ? ».
     private func loadProfiles() async {
         guard loggedIn == true, let core, let list = try? await core.profiles() else { return }
+        let info = await core.accountInfo()
         // Déconnexion pendant la lecture de la liste : rien n'est affiché.
         guard loggedIn == true else { return }
         profiles = list
+        account = info
         // Choix laissé par un autre compte (connexion après expiration…) : oublié sans message, et plus redemandé à
         // Deezer. Un choix présent dans la liste reste (liste incomplète vue d'un profil enfant : il y est toujours).
         if let saved = Self.savedProfile, !list.contains(where: { $0.id == saved }) {
@@ -1735,6 +1739,7 @@ final class Player {
         profileGeneration += 1
         settingsOpen = false
         profiles = []
+        account = nil
         choosingProfile = false
         // Plus rien du compte en mémoire ni sur le téléphone (le cœur a déjà effacé session, cookies, trousseau et copies).
         bytesTask?.cancel()

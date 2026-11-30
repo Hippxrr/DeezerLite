@@ -20,7 +20,7 @@ mod listen;
 /// Pour les crates qui lisent ou écrivent du JSON sans en dépendre elles-mêmes.
 pub use serde_json;
 mod stats;
-pub use stats::{MonthStats, RecentListen, StatArtist, StatGenre, StatTrack};
+pub use stats::{MonthStats, RecentListen, StatArtist, StatGenre, StatTrack, YearFigure, YearItem, YearStats, YearTopArtist};
 pub use genius::LyricsQuery;
 pub use catalog::{drain_notes, Card, Collection, LyricLine, Lyrics, PageView, SearchResults, Section};
 
@@ -121,6 +121,11 @@ pub struct Session {
     pub name: String,
     /// Photo du profil (adresse de l'image), s'il en a une.
     pub picture: Option<String>,
+    /// Nom de l'offre, déjà écrit par Deezer dans la langue du compte (« Deezer Famille », « Deezer Premium »).
+    pub offer: Option<String>,
+    /// Compte personnel rattaché à une famille : le prénom du titulaire (« Laurent »). Son e-mail, aussi donné par Deezer,
+    /// n'est pas gardé.
+    pub family_owner: Option<String>,
 }
 
 /// Un profil d'un compte Deezer Famille (ou le compte lui-même, pour un compte solo).
@@ -150,6 +155,8 @@ struct UserData {
     check_form: String,
     #[serde(rename = "USER")]
     user: UserBlock,
+    #[serde(rename = "OFFER_NAME", default, deserialize_with = "null_default")]
+    offer: String,
 }
 
 #[derive(Deserialize)]
@@ -167,6 +174,16 @@ struct UserBlock {
     name: String,
     #[serde(rename = "USER_PICTURE", default, deserialize_with = "null_default")]
     picture: String,
+    /// Famille : `IS_SUB_ACCOUNT` (compte rattaché) et `PARENT` (le titulaire).
+    #[serde(rename = "MULTI_ACCOUNT", default)]
+    multi: Value,
+}
+
+/// Prénom du titulaire d'une famille, pour un compte personnel qui y est rattaché (pas pour le titulaire lui-même).
+fn family_owner(multi: &Value) -> Option<String> {
+    let sub = multi.get("IS_SUB_ACCOUNT").is_some_and(|v| v.as_bool().unwrap_or(false) || v.as_str() == Some("1") || v.as_u64() == Some(1));
+    let name = multi.pointer("/PARENT/blog_name")?.as_str()?.trim();
+    (sub && !name.is_empty()).then(|| name.to_owned())
 }
 
 #[derive(Deserialize)]
@@ -627,6 +644,8 @@ impl DeezerClient {
             loved_playlist_id: data.user.loved.as_u64().or_else(|| data.user.loved.as_str().and_then(|s| s.trim().parse().ok())).unwrap_or(0),
             name: data.user.name,
             picture: user_picture(&data.user.picture),
+            offer: Some(data.offer.trim().to_owned()).filter(|o| !o.is_empty()),
+            family_owner: family_owner(&data.user.multi),
         }
     }
 
@@ -1339,6 +1358,20 @@ mod tests {
         let d: super::UserData = serde_json::from_value(v).unwrap();
         assert_eq!((d.user.id, d.user.name.as_str(), d.user.picture.as_str()), (42, "", ""));
         assert!(!d.user.options.web_hq && d.user.options.web_lossless);
+        // Sans offre ni famille dans la réponse : rien.
+        assert_eq!((d.offer.as_str(), super::family_owner(&d.user.multi)), ("", None));
+    }
+
+    #[test]
+    fn family_owner_only_for_an_account_attached_to_a_family() {
+        let owner = |v: serde_json::Value| super::family_owner(&v);
+        let parent = serde_json::json!({ "blog_name": " Laurent ", "id": 1 });
+        assert_eq!(owner(serde_json::json!({ "IS_SUB_ACCOUNT": true, "PARENT": parent })), Some("Laurent".into()));
+        assert_eq!(owner(serde_json::json!({ "IS_SUB_ACCOUNT": "1", "PARENT": parent })), Some("Laurent".into()));
+        // Titulaire de la famille (pas rattaché), ou titulaire sans nom : rien.
+        assert_eq!(owner(serde_json::json!({ "IS_SUB_ACCOUNT": false, "PARENT": null })), None);
+        assert_eq!(owner(serde_json::json!({ "IS_SUB_ACCOUNT": true, "PARENT": { "blog_name": "" } })), None);
+        assert_eq!(owner(serde_json::Value::Null), None);
     }
 
 
