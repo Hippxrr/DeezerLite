@@ -1220,16 +1220,21 @@ private struct ThumbMove: ViewModifier, Animatable {
     }
 
     func body(content: Content) -> some View {
-        // Pleine largeur : le carrousel cède la place à la pochette entière sur le premier tiers du trajet.
-        let handover = target.whole == nil ? 0 : min(progress / 0.3, 1)
+        // Pleine largeur : la pochette entière, d'abord fondue en haut et en bas comme le carrousel (donc identique à lui),
+        // apparaît par-dessus ; le carrousel s'efface ensuite, dessous ; ses fondus disparaissent peu à peu jusqu'à la
+        // vignette. Avant, elle arrivait sans les fondus, en même temps que le carrousel s'effaçait : son bord net et un
+        // voile (les deux à moitié transparents) se voyaient d'un coup au départ.
+        let shown = target.whole == nil ? 0 : min(progress / 0.12, 1)
+        let gone = target.whole == nil ? 0 : min(max((progress - 0.12) / 0.2, 0), 1)
         content
-            .opacity(1 - handover)
+            .opacity(1 - gone)
             .overlay(alignment: .topLeading) {
                 if let whole = target.whole {
                     // Même image que le carrousel (même taille demandée) : déjà en mémoire, affichée tout de suite.
                     CoverView(url: whole.url, side: whole.frame.width, radius: 0, large: true)
+                        .mask { NowPlayingView.bleedMask.overlay(Color.black.opacity(progress)) }
                         .offset(x: whole.frame.minX, y: whole.frame.minY)
-                        .opacity(handover)
+                        .opacity(shown)
                         .allowsHitTesting(false)
                 }
             }
@@ -1269,7 +1274,7 @@ private struct SkipArrows: View {
             // Chaque appui ajoute un cran, animé de l'ancien nombre d'appuis au nouveau (appuis rapides : sans saut, elles
             // continuent d'avancer). Avant, une animation par étapes qui, après le premier appui, ne bougeait plus.
             .modifier(Advance(steps: CGFloat(taps)))
-            .animation(.smooth(duration: 0.34), value: taps)
+            .animation(.smooth(duration: 0.3), value: taps)
             .scaleEffect(x: forward ? 1 : -1)
     }
 
@@ -1288,6 +1293,8 @@ private struct SkipArrows: View {
 
         func body(content: Content) -> some View {
             let shift = steps - steps.rounded(.down)
+            // Resserré au milieu de l'avancée (jusqu'à 88 %), comme Apple Music ; à 0 et à 1, taille normale.
+            let squeeze = 1 - 0.12 * sin(.pi * shift)
             content.overlay(alignment: .leading) {
                 // Trois places : celle qui entre (derrière), les deux visibles, celle qui sort (devant).
                 ZStack(alignment: .leading) {
@@ -1297,10 +1304,13 @@ private struct SkipArrows: View {
                         Arrowhead()
                             .frame(width: SkipArrows.arrow.width, height: SkipArrows.arrow.height)
                             .scaleEffect(size)
-                            .opacity(size)
+                            // Plus pâle que petite : celle qui sort s'éteint vite, celle qui entre s'allume tard (Apple Music).
+                            .opacity(size * size)
                             .offset(x: place * SkipArrows.arrow.width)
                     }
                 }
+                // Autour du milieu des deux flèches visibles (le bord droit de la première place).
+                .scaleEffect(squeeze, anchor: .trailing)
             }
         }
     }
