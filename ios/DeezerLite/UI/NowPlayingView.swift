@@ -730,7 +730,7 @@ struct NowPlayingView: View {
     @State private var addToPlaylist: Track?
     /// Mode épuré (appui long sur la pochette) : seuls la pochette, le titre, l'artiste et la barre restent.
     @State private var clean = false
-    /// Appuis sur précédent / suivant : leur icône rebondit, flèche après flèche (comme Apple Music, sans le rond gris).
+    /// Appuis sur précédent / suivant : leurs flèches avancent d'un cran (voir `SkipArrows`), sans le rond gris d'Apple Music.
     @State private var previousTaps = 0
     @State private var nextTaps = 0
     /// Réglages › Apparence : pochette en haut de l'écran sur toute la largeur, fondue dans le fond.
@@ -747,9 +747,12 @@ struct NowPlayingView: View {
     @State private var titleTop: CGFloat = 0
     /// Haut de la grande pochette, mesuré : point de départ de son passage vers la vignette (voir `toThumb`).
     @State private var coverTop: CGFloat = 0
+    /// Titre et boutons qui passent de sous la pochette à l'en-tête des paroles et de la file, et inversement.
+    @Namespace private var morph
     var body: some View {
         GeometryReader { geo in
-            let side = min(geo.size.width - 48, geo.size.height * 0.42)
+            // Pochette normale presque bord à bord, comme Apple Music (avant : 48 pt de marge, 42 % de la hauteur au plus).
+            let side = min(geo.size.width - 40, geo.size.height * 0.46)
             // Pochette pleine largeur : juste sous l'heure (au-dessus, le fond prolonge ses couleurs), sans marge sur les côtés,
             // ses bords haut et bas fondus dans le fond. Le titre et les boutons restent à leur place (celle de la pochette
             // normale reste vide). Paroles ou file ouvertes : elle s'efface, comme l'autre.
@@ -770,7 +773,8 @@ struct NowPlayingView: View {
                 } else {
                     Spacer(minLength: 8)
                     if bleed {
-                        Color.clear.frame(width: side, height: side)
+                        // Place d'avant gardée : la pochette pleine largeur, qui descend jusqu'au titre, ne change pas.
+                        Color.clear.frame(width: side, height: min(geo.size.width - 48, geo.size.height * 0.42))
                     } else {
                         CoverCarousel(side: side, width: geo.size.width, pull: pull, onPullEnd: pullEnded) { coverLongPress() }
                             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { coverTop = $0 }
@@ -876,18 +880,44 @@ struct NowPlayingView: View {
     /// pas à sa taille, en s'effaçant : on voyait surtout un flou disparaître sur place.
     private func toThumb(_ geo: GeometryProxy, side: CGFloat, bleed: Bool) -> AnyTransition {
         let width = max(geo.size.width, 1)
-        let scale = Self.thumb / (bleed ? width : max(side, 1))
-        // Vignette : 26 pt du bord (marges du lecteur), 21 pt du haut (marge du haut). Pleine largeur : collée au bord gauche,
-        // remontée sous l'heure (voir `bleedCover`). Normale : centrée entre les marges, son haut mesuré.
-        let x = bleed ? 26 : -scale * (width - 52 - side) / 2
-        let y = bleed ? 21 + geo.safeAreaInsets.top * 0.3 * scale : 21 - coverTop
-        // Coupé autour de la pochette : son ombre (ou le haut remonté sous l'heure) reste visible, pas les pochettes voisines
-        // du carrousel, qui sinon apparaissaient en petit à côté de la vignette.
-        let clip = bleed ? CGSize(width: 0, height: geo.safeAreaInsets.top) : CGSize(width: 30, height: 60)
-        let move = AnyTransition.modifier(active: ThumbMove(scale: scale, x: x, y: y, clip: clip),
-                                          identity: ThumbMove(scale: 1, x: 0, y: 0, clip: clip))
-        // Pleine largeur : plus haute que large, elle se fond dans la vignette carrée au lieu d'être remplacée d'un coup.
-        return bleed ? move.combined(with: .opacity) : move
+        let target: ThumbTarget
+        // Vignette : 26 pt du bord (marges du lecteur), 21 pt du haut (marge du haut).
+        if bleed {
+            // Pochette entière (plus large que l'écran en Haute, décalée sur son sujet avec le recadrage auto) ramenée à la
+            // taille de la vignette : la partie visible, coupée aux bords de l'écran, arrive à sa place dans la vignette.
+            // Avant, la partie visible devenait la vignette : en Haute, le cadrage changeait d'un coup à l'arrivée.
+            let zoom = bleedFit(geo)?.zoom ?? 1
+            let full = width * zoom
+            let url = player.cover(player.current)
+            let center = cropping ? CoverLoader.cropCenter(focus: url.flatMap { CoverLoader.shared.cachedFocus(url: $0) }, zoom: zoom) : 0.5
+            let left = (width - full) / 2 + (0.5 - center) * full // bord gauche de la pochette entière (voir `FocusShift`)
+            let raised = geo.safeAreaInsets.top * 0.3 // remontée sous l'heure (voir `bleedCover`)
+            let scale = Self.thumb / full
+            target = ThumbTarget(
+                scale: scale, x: 26 - scale * left, y: 21 + scale * raised,
+                // Au repos, le haut remonté sous l'heure reste visible ; posée, la pochette seule.
+                rest: EdgeInsets(top: -geo.safeAreaInsets.top, leading: 0, bottom: 0, trailing: 0),
+                landed: EdgeInsets(top: -raised, leading: 0, bottom: geo.size.height - full + raised, trailing: 0),
+                // Coins arrondis seulement si elle tient dans la largeur (Entière) : en Haute, ses coins sont hors de l'écran.
+                radius: zoom > 1 ? 0 : 8 / scale,
+                fade: true)
+        } else {
+            // Pochette normale, réduite en pause (voir `CoverCarousel`) et centrée dans sa zone. Avant, la réduction n'était pas
+            // comptée : en pause, elle arrivait à côté de la vignette.
+            let shown = side * (player.status.playing || player.loading ? 1 : 0.8)
+            let inset = (side - shown) / 2
+            let inner = (width - 52 - side) / 2 + inset
+            let scale = Self.thumb / max(shown, 1)
+            target = ThumbTarget(
+                scale: scale, x: -scale * inner, y: 21 - coverTop - scale * inset,
+                // Au repos, découpe agrandie : l'ombre reste visible, pas les pochettes voisines du carrousel (sinon en petit à
+                // côté de la vignette pendant le trajet). Posée : la pochette seule.
+                rest: EdgeInsets(top: -60, leading: -30, bottom: -60, trailing: -30),
+                landed: EdgeInsets(top: inset, leading: inner, bottom: inset, trailing: inner),
+                radius: 8 / scale,
+                fade: false)
+        }
+        return .modifier(active: ThumbMove(progress: 1, target: target), identity: ThumbMove(progress: 0, target: target))
     }
 
     /// Côté de la vignette de l'en-tête (paroles et file).
@@ -962,8 +992,10 @@ struct NowPlayingView: View {
             .id(player.current?.id)
             .transition(.opacity)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .matchedGeometryEffect(id: "title", in: morph)
             // « + » et cœur masqués en mode épuré.
-            trackButtons(size: 22, plus: !clean, heart: !clean)
+            HStack(spacing: 10) { trackButtons(size: 22, plus: !clean, heart: !clean) }
+                .matchedGeometryEffect(id: "buttons", in: morph)
                 .allowsHitTesting(!clean)
         }
         .animation(.easeOut(duration: 0.25), value: player.current?.id)
@@ -990,13 +1022,15 @@ struct NowPlayingView: View {
                         Text(player.current?.artist ?? "").font(.subheadline).foregroundStyle(.white.opacity(0.65)).lineLimit(1).minimumScaleFactor(0.7)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .matchedGeometryEffect(id: "title", in: morph)
                 }
                 // Toute la zone réagit, espace vide à droite du titre compris.
                 .contentShape(Rectangle())
             }
             .buttonStyle(.pressable)
             .accessibilityHint(tr("Revient à la pochette"))
-            trackButtons(size: 20, plus: true, heart: true)
+            HStack(spacing: 14) { trackButtons(size: 20, plus: true, heart: true) }
+                .matchedGeometryEffect(id: "buttons", in: morph)
         }
         .padding(.bottom, 14)
     }
@@ -1050,9 +1084,7 @@ struct NowPlayingView: View {
             }
             Spacer()
             Button { previousTaps += 1; player.previous() } label: {
-                Image(systemName: "backward.fill").font(.system(size: 32))
-                    .symbolEffect(.bounce.byLayer.down, options: .speed(1.6), value: previousTaps)
-                    .frame(width: 64, height: 64)
+                SkipArrows(forward: false, taps: previousTaps).frame(width: 64, height: 64)
             }
             .accessibilityLabel(tr("Titre précédent"))
             .skipEnabled(player.hasPrevious)
@@ -1060,9 +1092,7 @@ struct NowPlayingView: View {
             PlayButton(size: 40)
             Spacer()
             Button { nextTaps += 1; player.next() } label: {
-                Image(systemName: "forward.fill").font(.system(size: 32))
-                    .symbolEffect(.bounce.byLayer.down, options: .speed(1.6), value: nextTaps)
-                    .frame(width: 64, height: 64)
+                SkipArrows(forward: true, taps: nextTaps).frame(width: 64, height: 64)
             }
             .accessibilityLabel(tr("Titre suivant"))
             .skipEnabled(player.hasNext)
@@ -1150,25 +1180,103 @@ extension Track {
     }
 }
 
-/// Grande pochette réduite et déplacée jusqu'à la vignette des paroles et de la file (voir `NowPlayingView.toThumb`).
-private struct ThumbMove: ViewModifier {
+/// Trajet de la grande pochette jusqu'à la vignette des paroles et de la file (voir `NowPlayingView.toThumb`).
+private struct ThumbTarget {
     let scale: CGFloat
     let x: CGFloat
     let y: CGFloat
-    /// Marge gardée visible autour de la vue, en largeur et en hauteur.
-    let clip: CGSize
+    /// Découpe au repos et une fois posée sur la vignette (négative : agrandie).
+    let rest: EdgeInsets
+    let landed: EdgeInsets
+    /// Coins une fois posée (ceux de la vignette, avant réduction).
+    let radius: CGFloat
+    /// Pleine largeur : effacée à la toute fin, sur la vignette (son cadrage n'est pas tout à fait celui de la vignette).
+    let fade: Bool
+}
+
+/// Grande pochette réduite, découpée et déplacée jusqu'à la vignette : tout suit le même avancement, image par image.
+/// Avant, seulement réduite et déplacée, en s'effaçant tout du long.
+private struct ThumbMove: ViewModifier, Animatable {
+    var progress: CGFloat
+    let target: ThumbTarget
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
 
     func body(content: Content) -> some View {
         content
-            .clipShape(Grown(dx: clip.width, dy: clip.height))
-            .scaleEffect(scale, anchor: .topLeading)
-            .offset(x: x, y: y)
+            .clipShape(Cut(insets: EdgeInsets(top: mix(target.rest.top, target.landed.top),
+                                               leading: mix(target.rest.leading, target.landed.leading),
+                                               bottom: mix(target.rest.bottom, target.landed.bottom),
+                                               trailing: mix(target.rest.trailing, target.landed.trailing)),
+                           radius: target.radius * progress))
+            .scaleEffect(mix(1, target.scale), anchor: .topLeading)
+            .offset(x: target.x * progress, y: target.y * progress)
+            .opacity(target.fade ? 1 - progress * progress * progress * progress : 1)
     }
 
-    private struct Grown: Shape {
-        let dx: CGFloat
-        let dy: CGFloat
-        func path(in rect: CGRect) -> Path { Path(rect.insetBy(dx: -dx, dy: -dy)) }
+    private func mix(_ from: CGFloat, _ to: CGFloat) -> CGFloat { from + (to - from) * progress }
+
+    private struct Cut: Shape {
+        let insets: EdgeInsets
+        let radius: CGFloat
+
+        func path(in rect: CGRect) -> Path {
+            let r = CGRect(x: rect.minX + insets.leading, y: rect.minY + insets.top,
+                           width: rect.width - insets.leading - insets.trailing, height: rect.height - insets.top - insets.bottom)
+            return Path(roundedRect: r, cornerRadius: radius, style: .continuous)
+        }
+    }
+}
+
+/// Flèches de précédent / suivant : à chaque appui elles avancent d'un cran, comme Apple Music (celle de devant sort en
+/// rétrécissant, celle de derrière prend sa place, une nouvelle entre derrière en grandissant). Avant, un rebond d'iOS sur
+/// place. Précédent : la même, retournée.
+private struct SkipArrows: View {
+    let forward: Bool
+    let taps: Int
+    /// Une flèche, à la taille de celles du symbole d'iOS en 32 pt.
+    private let arrow = CGSize(width: 18, height: 21)
+
+    var body: some View {
+        Color.clear
+            .frame(width: arrow.width * 2, height: arrow.height)
+            // Rejoué depuis 0 à chaque appui, même en pleine animation : à 0 comme à 1, les flèches visibles sont au même endroit.
+            .keyframeAnimator(initialValue: CGFloat(0), trigger: taps) { content, shift in
+                content.overlay(alignment: .leading) { arrows(shift) }
+            } keyframes: { _ in
+                KeyframeTrack { SpringKeyframe(1, duration: 0.34, spring: .smooth) }
+            }
+            .scaleEffect(x: forward ? 1 : -1)
+    }
+
+    /// Trois places : celle qui entre (derrière), les deux visibles, celle qui sort (devant) ; `shift` avance d'un cran.
+    private func arrows(_ shift: CGFloat) -> some View {
+        ZStack(alignment: .leading) {
+            ForEach(0..<3, id: \.self) { i in
+                let place = CGFloat(i) - 1 + shift
+                let size = min(max(min(place + 1, 2 - place), 0), 1)
+                Arrowhead()
+                    .frame(width: arrow.width, height: arrow.height)
+                    .scaleEffect(size)
+                    .opacity(size)
+                    .offset(x: place * arrow.width)
+            }
+        }
+    }
+
+    private struct Arrowhead: Shape {
+        func path(in r: CGRect) -> Path {
+            var p = Path()
+            p.move(to: CGPoint(x: r.minX, y: r.minY))
+            p.addLine(to: CGPoint(x: r.maxX, y: r.midY))
+            p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
+            p.closeSubpath()
+            // Coins arrondis, comme le symbole d'iOS.
+            return p.union(p.strokedPath(StrokeStyle(lineWidth: 3, lineJoin: .round)))
+        }
     }
 }
 
@@ -2602,9 +2710,7 @@ struct CreditsView: View {
 
     private var header: some View {
         VStack(spacing: 12) {
-            // Aussi grande que dans le grand lecteur (même calcul). Avant, 150 points.
-            CoverView(url: player.mp3Cover(track) ?? player.coverFixes[track.id] ?? track.coverUrl,
-                      side: min(UIScreen.main.bounds.width - 48, UIScreen.main.bounds.height * 0.42), radius: 14)
+            CoverView(url: player.mp3Cover(track) ?? player.coverFixes[track.id] ?? track.coverUrl, side: 150, radius: 14)
                 .shadow(color: .black.opacity(0.4), radius: 16, y: 8)
             VStack(spacing: 4) {
                 Text(track.title).font(.title3.bold()).multilineTextAlignment(.center)
