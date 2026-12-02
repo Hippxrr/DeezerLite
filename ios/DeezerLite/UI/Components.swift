@@ -489,7 +489,7 @@ struct TrackRow: View {
                     .overlay {
                         if isCurrent {
                             RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(0.5))
-                            PlayingBars(playing: player.status.playing && !player.showFullPlayer)
+                            PlayingBars(playing: player.isPlaying && !player.showFullPlayer)
                         }
                     }
                 VStack(alignment: .leading, spacing: 3) {
@@ -1041,7 +1041,7 @@ struct FlowPulse: View {
 
     var body: some View {
         if player.isFlow {
-            let moving = player.status.playing && onScreen && phase == .active && !player.showFullPlayer
+            let moving = player.isPlaying && onScreen && phase == .active && !player.showFullPlayer
             // Cadence de l'écran (60 ou 120 images/s). Avant, 30 : sur un écran 120 Hz, chaque pas durait 4 images (saccades).
             TimelineView(.animation(minimumInterval: nil, paused: !moving)) { context in
                 let t = context.date.timeIntervalSinceReferenceDate
@@ -1065,8 +1065,8 @@ struct FlowPulse: View {
     }
 }
 
-/// Visible ou non dans la page qui défile (iOS 18 et plus). L'accueil n'est pas une liste paresseuse : `onDisappear` n'y
-/// arrive pas quand la carte sort de l'écran en faisant défiler, et l'animation de Flow continuait hors de l'écran.
+/// Visible ou non dans la page qui défile. L'accueil n'est pas une liste paresseuse : `onDisappear` n'y arrive pas quand
+/// la carte sort de l'écran en faisant défiler, et l'animation de Flow continuait hors de l'écran.
 private struct ScrollVisibility: ViewModifier {
     @Binding var visible: Bool
 
@@ -1074,7 +1074,10 @@ private struct ScrollVisibility: ViewModifier {
         if #available(iOS 18.0, *) {
             content.onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
         } else {
-            content
+            // iOS 17 : sa place comparée à l'écran (prévenu seulement quand elle entre ou sort). Avant, rien : l'animation
+            // continuait hors de l'écran.
+            let screen = UIScreen.main.bounds
+            content.onGeometryChange(for: Bool.self) { $0.frame(in: .global).intersects(screen) } action: { visible = $0 }
         }
     }
 }

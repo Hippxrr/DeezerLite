@@ -495,7 +495,7 @@ struct PlayButton: View {
                 if player.loading {
                     ProgressView().controlSize(size > 30 ? .large : .regular).tint(.primary)
                 } else {
-                    Image(systemName: player.status.playing ? "pause.fill" : "play.fill")
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: size, weight: .semibold))
                         // Plus rapide que l'animation d'iOS (demandé) : l'icône suit l'appui sans traîner.
                         .contentTransition(.symbolEffect(.replace, options: .speed(1.8)))
@@ -507,7 +507,7 @@ struct PlayButton: View {
         }
         .buttonStyle(.pressable)
         .sensoryFeedback(.impact(weight: .light), trigger: taps)
-        .accessibilityLabel(player.status.playing ? tr("Pause") : tr("Lecture"))
+        .accessibilityLabel(player.isPlaying ? tr("Pause") : tr("Lecture"))
     }
 }
 
@@ -747,18 +747,38 @@ struct NowPlayingView: View {
     @State private var titleTop: CGFloat = 0
     /// Haut de la grande pochette, mesuré : point de départ de son passage vers la vignette (voir `toThumb`).
     @State private var coverTop: CGFloat = 0
+    /// Lecture ou pause au départ de la pochette vers la vignette, gardé jusqu'à son retour complet (voir `show`). Avant, une
+    /// lecture / pause paroles ou file ouvertes changeait d'un coup la cible de la vignette, pendant que la taille de la
+    /// pochette suivait son propre ressort : la vignette sautait puis tremblait.
+    @State private var heldActive: Bool?
     var body: some View {
         GeometryReader { geo in
             // Pochette normale presque bord à bord, comme Apple Music (avant : 48 pt de marge, 42 % de la hauteur au plus).
             let side = min(geo.size.width - 40, geo.size.height * 0.46)
             // Pochette pleine largeur : juste sous l'heure (au-dessus, le fond prolonge ses couleurs), sans marge sur les côtés,
             // ses bords haut et bas fondus dans le fond. Le titre et les boutons restent à leur place (celle de la pochette
-            // normale reste vide). Paroles ou file ouvertes : elle s'efface, comme l'autre.
+            // normale reste vide). Paroles ou file ouvertes : elle va se poser sur la vignette, comme l'autre.
             let bleed = fullBleed && panel == .cover
+            // Paroles ou file : la pochette va se poser sur la vignette de l'en-tête et y reste ; au retour, elle en repart.
+            // Une seule pochette, toujours affichée, comme Apple Music. Avant, la grande pochette disparaissait pendant que
+            // la vignette apparaissait : selon le moment, les deux se superposaient, ou la pochette passait sur les paroles.
+            let thumbMove = ThumbMove(progress: panel == .cover ? 0 : 1, target: toThumb(geo, side: side, bleed: fullBleed))
             ZStack(alignment: .top) {
-            if bleed {
-                bleedCover(geo).transition(toThumb(geo, side: side, bleed: true))
+            // Sous le titre et les commandes (la pochette pleine largeur descend jusqu'au titre, l'ombre de l'autre aussi).
+            Group {
+                if fullBleed {
+                    bleedCover(geo).modifier(thumbMove)
+                } else {
+                    // Posée à la place gardée pour elle dans la colonne (voir plus bas) ; centrée sur la largeur de l'écran.
+                    CoverCarousel(side: side, width: geo.size.width, pull: pull, heldActive: heldActive, onPullEnd: pullEnded) { coverLongPress() }
+                        .modifier(thumbMove)
+                        .offset(y: coverTop)
+                        // Le temps de mesurer sa place, à l'ouverture du lecteur.
+                        .opacity(coverTop > 0 ? 1 : 0)
+                }
             }
+            // Sur la vignette, l'appui va au bouton de l'en-tête (retour à la pochette), pas au carrousel.
+            .allowsHitTesting(panel == .cover)
             VStack(spacing: 0) {
                 Color.clear.frame(height: 21) // marge du haut (le lecteur se ferme en le tirant vers le bas)
                 if panel != .cover {
@@ -783,9 +803,10 @@ struct NowPlayingView: View {
                         // s'élargissait et se décalait vers la droite (la pochette précédente dépassait à gauche).
                         Color.clear.frame(height: min(geo.size.width - 48, geo.size.height * 0.42))
                     } else {
-                        CoverCarousel(side: side, width: geo.size.width, pull: pull, onPullEnd: pullEnded) { coverLongPress() }
+                        // Place de la pochette (posée par-dessus, voir plus haut) : mesurée pour l'y mettre.
+                        Color.clear.frame(height: side)
                             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { coverTop = $0 }
-                            .transition(toThumb(geo, side: side, bleed: false))
+                            .allowsHitTesting(false)
                     }
                     Spacer(minLength: 8)
                     titleRow
@@ -814,10 +835,12 @@ struct NowPlayingView: View {
             .animation(.easeInOut(duration: 0.3), value: clean)
             }
             .coordinateSpace(.named("player"))
-            // Ressort sans rebond, rapide comme Apple Music : la pochette est sur la vignette en 0,25 s environ.
-            .animation(.spring(response: 0.3, dampingFraction: 1), value: panel)
             .background { bleedBackdrop(geo, shown: bleed) }
-            .background { Backdrop(url: player.cover(player.current), open: player.showFullPlayer) }
+            .background {
+                // Caché sous le fond pleine largeur (opaque) dès que celui-ci a ses mesures : pas fait pour rien. Avant, il
+                // était préparé et redessiné à chaque titre sans jamais se voir.
+                if !fullBleed || bleedFit(geo) == nil { Backdrop(url: player.cover(player.current), open: player.showFullPlayer) }
+            }
         }
         // Retour haptique à l'appui long seulement (pas à la remise en mode normal quand le lecteur se ferme).
         .sensoryFeedback(trigger: clean) { _, _ in player.showFullPlayer ? .impact(weight: .medium) : nil }
@@ -838,7 +861,7 @@ struct NowPlayingView: View {
     private func bleedCover(_ geo: GeometryProxy) -> some View {
         VStack(spacing: 0) {
             CoverCarousel(side: geo.size.width * (bleedFit(geo)?.zoom ?? 1), width: geo.size.width, pull: pull, bleed: true,
-                          crop: cropping, onPullEnd: pullEnded) { coverLongPress() }
+                          crop: cropping, asThumb: panel != .cover, onPullEnd: pullEnded) { coverLongPress() }
                 .mask { Self.bleedMask }
             Spacer(minLength: 0)
         }
@@ -891,9 +914,8 @@ struct NowPlayingView: View {
     /// Paroles ou file ouvertes : la grande pochette rétrécit et glisse jusqu'à la vignette de l'en-tête, posée pile dessus
     /// (comme Apple Music) ; au retour, elle en repart. Avant, elle rétrécissait vers son propre coin, loin de la vignette et
     /// pas à sa taille, en s'effaçant : on voyait surtout un flou disparaître sur place.
-    private func toThumb(_ geo: GeometryProxy, side: CGFloat, bleed: Bool) -> AnyTransition {
+    private func toThumb(_ geo: GeometryProxy, side: CGFloat, bleed: Bool) -> ThumbTarget {
         let width = max(geo.size.width, 1)
-        let target: ThumbTarget
         // Vignette : 26 pt du bord (marges du lecteur), 21 pt du haut (marge du haut).
         if bleed {
             // Pochette carrée entière (plus large que l'écran en Haute, décalée sur son sujet avec le recadrage auto) ramenée
@@ -906,7 +928,7 @@ struct NowPlayingView: View {
             let left = (width - full) / 2 + (0.5 - center) * full // bord gauche de la pochette entière (voir `FocusShift`)
             let raised = geo.safeAreaInsets.top * 0.3 // remontée sous l'heure (voir `bleedCover`)
             let scale = Self.thumb / full
-            target = ThumbTarget(
+            return ThumbTarget(
                 scale: scale, x: 26 - scale * left, y: 21 + scale * raised,
                 // Au repos, le haut remonté sous l'heure reste visible ; posée, la pochette carrée entière.
                 rest: EdgeInsets(top: -geo.safeAreaInsets.top, leading: 0, bottom: 0, trailing: 0),
@@ -914,22 +936,21 @@ struct NowPlayingView: View {
                 radius: 8 / scale,
                 whole: ThumbTarget.Whole(url: url, frame: CGRect(x: left, y: -raised, width: full, height: full)))
         } else {
-            // Pochette normale, réduite en pause (voir `CoverCarousel`) et centrée dans sa zone. Avant, la réduction n'était pas
-            // comptée : en pause, elle arrivait à côté de la vignette.
-            let shown = side * (player.status.playing || player.loading ? 1 : 0.8)
+            // Pochette normale, réduite en pause (voir `CoverCarousel`), centrée sur la largeur de l'écran (son cadre). Avant, la
+            // réduction n'était pas comptée : en pause, elle arrivait à côté de la vignette.
+            let shown = side * (heldActive ?? (player.isPlaying || player.loading) ? 1 : 0.8)
             let inset = (side - shown) / 2
-            let inner = (width - 52 - side) / 2 + inset
+            let margin = (width - side) / 2 // entre le bord de l'écran et la pochette
             let scale = Self.thumb / max(shown, 1)
-            target = ThumbTarget(
-                scale: scale, x: -scale * inner, y: 21 - coverTop - scale * inset,
-                // Au repos, découpe agrandie : l'ombre reste visible, pas les pochettes voisines du carrousel (sinon en petit à
-                // côté de la vignette pendant le trajet). Posée : la pochette seule.
-                rest: EdgeInsets(top: -60, leading: -30, bottom: -60, trailing: -30),
-                landed: EdgeInsets(top: inset, leading: inner, bottom: inset, trailing: inner),
+            return ThumbTarget(
+                scale: scale, x: 26 - scale * (margin + inset), y: 21 - coverTop - scale * inset,
+                // Au départ, découpe à 30 pt autour de la pochette : l'ombre reste visible, pas les pochettes voisines du
+                // carrousel (à 32 pt au moins), qui sinon suivaient en petit. Posée : la pochette seule.
+                rest: EdgeInsets(top: -60, leading: margin - 30, bottom: -60, trailing: margin - 30),
+                landed: EdgeInsets(top: inset, leading: margin + inset, bottom: inset, trailing: margin + inset),
                 radius: 8 / scale,
                 whole: nil)
         }
-        return .modifier(active: ThumbMove(progress: 1, target: target), identity: ThumbMove(progress: 0, target: target))
     }
 
     /// Côté de la vignette de l'en-tête (paroles et file).
@@ -1023,10 +1044,10 @@ struct NowPlayingView: View {
     /// titre ferme le panneau et revient à la pochette en grand (le « + » et le cœur gardent leur propre action).
     private var compactHeader: some View {
         HStack(spacing: 14) {
-            Button { panel = .cover } label: {
+            Button { show(.cover) } label: {
                 HStack(spacing: 14) {
-                    CoverView(url: player.cover(player.current), side: Self.thumb, radius: 8)
-                        .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
+                    // Place de la vignette : la pochette du lecteur vient s'y poser (voir `toThumb`).
+                    Color.clear.frame(width: Self.thumb, height: Self.thumb)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(player.current?.title ?? "").font(.headline).lineLimit(1).minimumScaleFactor(0.6)
                         Text(player.current?.artist ?? "").font(.subheadline).foregroundStyle(.white.opacity(0.65)).lineLimit(1).minimumScaleFactor(0.7)
@@ -1133,10 +1154,19 @@ struct NowPlayingView: View {
         .padding(.horizontal, 20)
     }
 
+    /// Ressort sans rebond, rapide comme Apple Music : la pochette est sur la vignette en 0,25 s environ. Lecture ou pause
+    /// figée dès qu'elle quitte la pochette, libérée une fois revenue (la taille suit alors, à sa place).
+    private func show(_ target: Panel) {
+        if panel == .cover, heldActive == nil { heldActive = player.isPlaying || player.loading }
+        withAnimation(.spring(response: 0.3, dampingFraction: 1)) { panel = target } completion: {
+            if panel == .cover { heldActive = nil }
+        }
+    }
+
     /// Paroles / file : un appui ouvre le panneau, un second revient à la pochette.
     private func panelButton(_ target: Panel, icon: String) -> some View {
         let on = panel == target
-        return Button { panel = on ? .cover : target } label: {
+        return Button { show(on ? .cover : target) } label: {
             Image(systemName: icon)
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(on ? Theme.accent : Color.white.opacity(0.75))
@@ -1220,6 +1250,12 @@ private struct ThumbMove: ViewModifier, Animatable {
     }
 
     func body(content: Content) -> some View {
+        // Au repos, rien de découpé : les pochettes voisines entrent en glissant. Dès le départ du trajet : découpe autour d'elle.
+        let insets = progress == 0
+            ? EdgeInsets(top: -100_000, leading: -100_000, bottom: -100_000, trailing: -100_000)
+            : EdgeInsets(top: mix(target.rest.top, target.landed.top), leading: mix(target.rest.leading, target.landed.leading),
+                         bottom: mix(target.rest.bottom, target.landed.bottom),
+                         trailing: mix(target.rest.trailing, target.landed.trailing))
         // Pleine largeur : la pochette entière, d'abord fondue en haut et en bas comme le carrousel (donc identique à lui),
         // apparaît par-dessus ; le carrousel s'efface ensuite, dessous ; ses fondus disparaissent peu à peu jusqu'à la
         // vignette. Avant, elle arrivait sans les fondus, en même temps que le carrousel s'effaçait : son bord net et un
@@ -1238,11 +1274,7 @@ private struct ThumbMove: ViewModifier, Animatable {
                         .allowsHitTesting(false)
                 }
             }
-            .clipShape(Cut(insets: EdgeInsets(top: mix(target.rest.top, target.landed.top),
-                                               leading: mix(target.rest.leading, target.landed.leading),
-                                               bottom: mix(target.rest.bottom, target.landed.bottom),
-                                               trailing: mix(target.rest.trailing, target.landed.trailing)),
-                           radius: target.radius * progress))
+            .clipShape(Cut(insets: insets, radius: target.radius * progress))
             .scaleEffect(mix(1, target.scale), anchor: .topLeading)
             .offset(x: target.x * progress, y: target.y * progress)
     }
@@ -1595,8 +1627,8 @@ private struct Backdrop: View {
             }
             guard let img = image else {
                 // Lecteur fermé et pochette pas encore en mémoire : le fond sera fait à l'ouverture. Pleine largeur : celui de
-                // l'ancien titre est oublié (il se voyait sous la nouvelle pochette en rouvrant le lecteur) ; le fond flouté
-                // habituel, dessous, s'affiche le temps que le nouveau soit prêt.
+                // l'ancien titre est oublié (il se voyait sous la nouvelle pochette en rouvrant le lecteur) ; le noir de ce
+                // fond s'affiche le temps que le nouveau soit prêt.
                 if open {
                     fadeToBlack()
                 } else if tall != nil {
@@ -1664,6 +1696,12 @@ private struct CoverCarousel: View {
     var bleed = false
     /// Recadrage auto (pochette haute) : chaque pochette décalée sur son sujet (voir `FocusShift`).
     var crop = false
+    /// Lecture ou pause gardée pendant le passage vers la vignette (voir `NowPlayingView.heldActive`).
+    var heldActive: Bool? = nil
+    /// Paroles ou file ouvertes : seule la pochette du centre se voit (sur la vignette). Pleine largeur : les voisines ne
+    /// sont ni téléchargées en 1500 px ni recadrées tant qu'elles restent cachées (fait au retour à la pochette). Avant, à
+    /// chaque titre passé paroles ouvertes.
+    var asThumb = false
     let onPullEnd: (DragGesture.Value) -> Void
     /// Appui long : mode épuré du lecteur.
     let onLongPress: () -> Void
@@ -1685,7 +1723,7 @@ private struct CoverCarousel: View {
 
     var body: some View {
         let base = steps.base(player)
-        let active = player.status.playing || player.loading
+        let active = heldActive ?? (player.isPlaying || player.loading)
         let open = player.showFullPlayer
         let slots = [(-1, steps.neighbor(player, -1)), (0, steps.current(player)), (1, steps.neighbor(player, 1))]
             .filter { $0.0 == 0 || $0.1 != nil }
@@ -1696,6 +1734,7 @@ private struct CoverCarousel: View {
         ZStack {
             ForEach(slots) { slot in
                 let center = slot.offset == 0
+                let hidden = bleed && asThumb && !center
                 Group {
                     if slot.track?.id == 0 {
                         // Flow en chargement : indicateur, pas la pochette de secours des MP3 importés.
@@ -1704,8 +1743,8 @@ private struct CoverCarousel: View {
                             .overlay { ProgressView().controlSize(.large).tint(.white) }
                     } else {
                         // Lecteur fermé : pas de téléchargement de la grande pochette à chaque titre.
-                        page(CoverView(url: player.cover(slot.track), side: side, radius: radius, load: open, large: bleed),
-                             url: player.cover(slot.track))
+                        page(CoverView(url: player.cover(slot.track), side: side, radius: radius, load: open && !hidden, large: bleed),
+                             url: player.cover(slot.track), crop: crop && !hidden)
                     }
                 }
                 // Ombre et taille réglées par des valeurs (pas des modificateurs ajoutés ou retirés) : devenir la pochette du
@@ -1761,7 +1800,7 @@ private struct CoverCarousel: View {
 
     /// Pleine largeur : pochette agrandie (plus haute que l'écran n'est large), coupée aux bords de l'écran.
     @ViewBuilder
-    private func page(_ cover: CoverView, url: String?) -> some View {
+    private func page(_ cover: CoverView, url: String?, crop: Bool) -> some View {
         if bleed {
             cover.modifier(FocusShift(url: url, zoom: side / max(width, 1), side: side, enabled: crop))
                 .frame(width: width, height: side).clipped()
@@ -2126,6 +2165,9 @@ private struct QueueList: UIViewRepresentable {
         /// Déplacement en cours : la file n'est pas réappliquée pendant ce temps.
         private var moving = false
         private var pending: (rows: [QueueRow], current: Int)?
+        /// Ce que montrent les lignes, à la dernière mise à jour : comparé pour ne les refaire que s'il a changé.
+        private var drawnQueue: [Track] = []
+        private var drawnCovers: (fixes: [Int64: String], custom: [String: String]) = ([:], [:])
 
         init(player: Player) { self.player = player }
 
@@ -2229,8 +2271,16 @@ private struct QueueList: UIViewRepresentable {
             }
             snapshot.appendSections([.next])
             snapshot.appendItems(next.isEmpty ? [Self.empty] : next, toSection: .next)
-            // Titre réparé ou pochette retrouvée : lignes déjà là redessinées.
-            snapshot.reconfigureItems(snapshot.itemIdentifiers.filter { dataSource.indexPath(for: $0) != nil })
+            // Titre réparé ou pochette retrouvée : lignes déjà là redessinées. Pas au simple passage au titre suivant : avant,
+            // toutes les lignes affichées étaient refaites à chaque titre.
+            let queue = player.queue
+            let covers = (fixes: player.coverFixes, custom: player.customCovers)
+            if covers.fixes != drawnCovers.fixes || covers.custom != drawnCovers.custom
+                || !queue.elementsEqual(drawnQueue, by: { $0.title == $1.title && $0.artist == $1.artist && $0.coverUrl == $1.coverUrl }) {
+                snapshot.reconfigureItems(snapshot.itemIdentifiers.filter { dataSource.indexPath(for: $0) != nil })
+            }
+            drawnQueue = queue
+            drawnCovers = covers
             dataSource.apply(snapshot, animatingDifferences: placed) { [weak self] in
                 guard let self else { return }
                 if countChanged { self.refreshNextHeader() }

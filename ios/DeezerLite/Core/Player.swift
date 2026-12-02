@@ -63,12 +63,17 @@ final class Player {
     private(set) var status = Status(playing: false, positionMs: 0, durationMs: 0) {
         didSet {
             guard oldValue.playing != status.playing else { return }
+            isPlaying = status.playing
             // Boutons lecture / pause redessinés encore une fois, juste après, avec l'état final. Avant, SwiftUI les
             // redessinait parfois au moment même du changement, avec l'ancienne valeur, puis plus du tout : l'icône
             // restait sur pause alors que le son était arrêté (barre d'onglets complète surtout).
             Task { @MainActor [weak self] in self?.playingSettled &+= 1 }
         }
     }
+    /// Lecture en cours, changé seulement au passage lecture ↔ pause : lu par les vues qui n'ont pas besoin de la position.
+    /// Avant, elles lisaient `status`, réécrit plusieurs fois par titre (position, durée) : tout le grand lecteur était
+    /// recalculé à chaque fois.
+    private(set) var isPlaying = false
     /// Change juste après chaque passage lecture ↔ pause : lu par `PlayButton` (voir `status`).
     private(set) var playingSettled = 0
     /// Instant où `status` a été reçu : la position affichée est extrapolée à partir de là, sans interroger Rust.
@@ -763,8 +768,8 @@ final class Player {
             }.value
             guard !Task.isCancelled, let self, version == self.downloadsVersion else { return }
             if self.downloadedIds != lists.0 { self.downloadedIds = lists.0 }
-            self.downloads = lists.1
-            self.downloadCollections = lists.2
+            if !Self.sameDownloads(self.downloads, lists.1) { self.downloads = lists.1 }
+            if !Self.sameCollections(self.downloadCollections, lists.2) { self.downloadCollections = lists.2 }
             self.refreshDownloadBytes()
             self.syncDownloadRows()
         }
@@ -780,10 +785,26 @@ final class Player {
         }.value
         guard version == downloadsVersion else { return } // une lecture plus récente a eu lieu entre-temps
         if downloadedIds != lists.0 { downloadedIds = lists.0 }
-        downloads = lists.1
-        downloadCollections = lists.2
+        if !Self.sameDownloads(downloads, lists.1) { downloads = lists.1 }
+        if !Self.sameCollections(downloadCollections, lists.2) { downloadCollections = lists.2 }
         refreshDownloadBytes()
         syncDownloadRows()
+    }
+
+    /// Listes relues identiques à celles affichées : pas réaffectées. Avant, la page Téléchargements était refaite à chaque
+    /// titre terminé, même sans aucun changement.
+    private static func sameDownloads(_ a: [Track], _ b: [Track]) -> Bool {
+        a.elementsEqual(b) {
+            sameTrack($0, $1) && $0.addedAt == $1.addedAt && $0.releaseDate == $1.releaseDate
+                && $0.unavailable == $1.unavailable && $0.disk == $1.disk
+        }
+    }
+
+    private static func sameCollections(_ a: [DownloadCollection], _ b: [DownloadCollection]) -> Bool {
+        a.elementsEqual(b) {
+            $0.key == $1.key && $0.kind == $1.kind && $0.id == $1.id && $0.owned == $1.owned && $0.title == $1.title
+                && $0.subtitle == $1.subtitle && $0.coverUrl == $1.coverUrl && $0.downloaded == $1.downloaded && $0.total == $1.total
+        }
     }
 
     private func cancelBackgroundDownloadsRefresh() {
