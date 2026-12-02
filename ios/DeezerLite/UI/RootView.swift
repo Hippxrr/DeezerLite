@@ -298,8 +298,6 @@ struct MainTabs: View {
     @AppStorage("tabBarSearchApart") private var tabBarSearchApart = false
     /// Nouvel appui sur l'onglet Recherche déjà ouvert : ouvre le clavier.
     @State private var searchFocus = 0
-    /// Zoom vers le grand lecteur (voir `PlayerZoom`), redonné au mini-lecteur de la barre.
-    @Environment(\.playerZoom) private var playerZoom
 
     /// Onglet choisi. iOS passe aussi par ici quand on rappuie sur l'onglet déjà ouvert.
     private var selection: Binding<Int> {
@@ -378,9 +376,7 @@ struct MainTabs: View {
         // la barre restait sinon réduite à l'onglet ouvert, bibliothèque cachée, pour rien.
         .tabBarMinimizeBehavior(player.miniShown ? .onScrollDown : .never)
         .tabViewBottomAccessory(isEnabled: player.miniShown) {
-            // Accessoire de la barre : l'environnement de l'app n'y arrive pas tout seul, il est redonné (avec le zoom vers
-            // le grand lecteur, sans quoi le lecteur ne s'ouvrait pas depuis le mini-lecteur).
-            BarMiniPlayer().environment(player).environment(\.playerZoom, playerZoom)
+            BarMiniPlayer().environment(player)
         }
     }
 
@@ -644,15 +640,10 @@ extension View {
 /// saccade, même lentement. Avant, l'app le déplaçait elle-même, image par image.
 private struct PlayerCover: ViewModifier {
     @Environment(Player.self) private var player
-    /// Zoom entre le mini-lecteur et le grand lecteur (iOS 18 et plus, voir `PlayerZoom`).
-    @Namespace private var zoom
 
     func body(content: Content) -> some View {
-        content
-            .environment(\.playerZoom, zoom)
-            .fullScreenCover(isPresented: Binding(get: { player.showFullPlayer }, set: { player.showFullPlayer = $0 })) {
+        content.fullScreenCover(isPresented: Binding(get: { player.showFullPlayer }, set: { player.showFullPlayer = $0 })) {
             PlayerSheet()
-                .modifier(ZoomDestination(zoom: zoom))
                 .environment(player)
                 // Posés sur le lecteur aussi : posés seulement sur l'app, ils restaient cachés dessous.
                 .toastOverlay()
