@@ -778,8 +778,10 @@ struct NowPlayingView: View {
                 } else {
                     Spacer(minLength: 8)
                     if bleed {
-                        // Place d'avant gardée : la pochette pleine largeur, qui descend jusqu'au titre, ne change pas.
-                        Color.clear.frame(width: side, height: min(geo.size.width - 48, geo.size.height * 0.42))
+                        // Place d'avant gardée : la pochette pleine largeur, qui descend jusqu'au titre, ne change pas. Hauteur
+                        // seule : avec la largeur de la pochette, plus large que la place entre les marges, tout le lecteur
+                        // s'élargissait et se décalait vers la droite (la pochette précédente dépassait à gauche).
+                        Color.clear.frame(height: min(geo.size.width - 48, geo.size.height * 0.42))
                     } else {
                         CoverCarousel(side: side, width: geo.size.width, pull: pull, onPullEnd: pullEnded) { coverLongPress() }
                             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { coverTop = $0 }
@@ -894,9 +896,9 @@ struct NowPlayingView: View {
         let target: ThumbTarget
         // Vignette : 26 pt du bord (marges du lecteur), 21 pt du haut (marge du haut).
         if bleed {
-            // Pochette entière (plus large que l'écran en Haute, décalée sur son sujet avec le recadrage auto) ramenée à la
-            // taille de la vignette : la partie visible, coupée aux bords de l'écran, arrive à sa place dans la vignette.
-            // Avant, la partie visible devenait la vignette : en Haute, le cadrage changeait d'un coup à l'arrivée.
+            // Pochette carrée entière (plus large que l'écran en Haute, décalée sur son sujet avec le recadrage auto) ramenée
+            // à la taille de la vignette, qu'elle recouvre exactement. Avant, seule sa partie à l'écran arrivait (le carrousel
+            // la coupe aux bords) : plus étroite que la vignette, décalée, puis effacée avant l'arrivée de la vignette.
             let zoom = bleedFit(geo)?.zoom ?? 1
             let full = width * zoom
             let url = player.cover(player.current)
@@ -906,12 +908,11 @@ struct NowPlayingView: View {
             let scale = Self.thumb / full
             target = ThumbTarget(
                 scale: scale, x: 26 - scale * left, y: 21 + scale * raised,
-                // Au repos, le haut remonté sous l'heure reste visible ; posée, la pochette seule.
+                // Au repos, le haut remonté sous l'heure reste visible ; posée, la pochette carrée entière.
                 rest: EdgeInsets(top: -geo.safeAreaInsets.top, leading: 0, bottom: 0, trailing: 0),
-                landed: EdgeInsets(top: -raised, leading: 0, bottom: geo.size.height - full + raised, trailing: 0),
-                // Coins arrondis seulement si elle tient dans la largeur (Entière) : en Haute, ses coins sont hors de l'écran.
-                radius: zoom > 1 ? 0 : 8 / scale,
-                fade: true)
+                landed: EdgeInsets(top: -raised, leading: left, bottom: geo.size.height - full + raised, trailing: width - left - full),
+                radius: 8 / scale,
+                whole: ThumbTarget.Whole(url: url, frame: CGRect(x: left, y: -raised, width: full, height: full)))
         } else {
             // Pochette normale, réduite en pause (voir `CoverCarousel`) et centrée dans sa zone. Avant, la réduction n'était pas
             // comptée : en pause, elle arrivait à côté de la vignette.
@@ -926,7 +927,7 @@ struct NowPlayingView: View {
                 rest: EdgeInsets(top: -60, leading: -30, bottom: -60, trailing: -30),
                 landed: EdgeInsets(top: inset, leading: inner, bottom: inset, trailing: inner),
                 radius: 8 / scale,
-                fade: false)
+                whole: nil)
         }
         return .modifier(active: ThumbMove(progress: 1, target: target), identity: ThumbMove(progress: 0, target: target))
     }
@@ -1197,8 +1198,14 @@ private struct ThumbTarget {
     let landed: EdgeInsets
     /// Coins une fois posée (ceux de la vignette, avant réduction).
     let radius: CGFloat
-    /// Pleine largeur : effacée à la toute fin, sur la vignette (son cadrage n'est pas tout à fait celui de la vignette).
-    let fade: Bool
+    /// Pleine largeur : la pochette carrée entière, à sa place sous le carrousel (qui la coupe aux bords de l'écran). Elle
+    /// prend le relais du carrousel au début du trajet.
+    let whole: Whole?
+
+    struct Whole {
+        let url: String?
+        let frame: CGRect
+    }
 }
 
 /// Grande pochette réduite, découpée et déplacée jusqu'à la vignette : tout suit le même avancement, image par image.
@@ -1213,7 +1220,19 @@ private struct ThumbMove: ViewModifier, Animatable {
     }
 
     func body(content: Content) -> some View {
+        // Pleine largeur : le carrousel cède la place à la pochette entière sur le premier tiers du trajet.
+        let handover = target.whole == nil ? 0 : min(progress / 0.3, 1)
         content
+            .opacity(1 - handover)
+            .overlay(alignment: .topLeading) {
+                if let whole = target.whole {
+                    // Même image que le carrousel (même taille demandée) : déjà en mémoire, affichée tout de suite.
+                    CoverView(url: whole.url, side: whole.frame.width, radius: 0, large: true)
+                        .offset(x: whole.frame.minX, y: whole.frame.minY)
+                        .opacity(handover)
+                        .allowsHitTesting(false)
+                }
+            }
             .clipShape(Cut(insets: EdgeInsets(top: mix(target.rest.top, target.landed.top),
                                                leading: mix(target.rest.leading, target.landed.leading),
                                                bottom: mix(target.rest.bottom, target.landed.bottom),
@@ -1221,7 +1240,6 @@ private struct ThumbMove: ViewModifier, Animatable {
                            radius: target.radius * progress))
             .scaleEffect(mix(1, target.scale), anchor: .topLeading)
             .offset(x: target.x * progress, y: target.y * progress)
-            .opacity(target.fade ? 1 - progress * progress * progress * progress : 1)
     }
 
     private func mix(_ from: CGFloat, _ to: CGFloat) -> CGFloat { from + (to - from) * progress }
@@ -1244,36 +1262,45 @@ private struct ThumbMove: ViewModifier, Animatable {
 private struct SkipArrows: View {
     let forward: Bool
     let taps: Int
-    /// Une flèche, à la taille de celles du symbole d'iOS en 32 pt.
-    private let arrow = CGSize(width: 18, height: 21)
 
     var body: some View {
         Color.clear
-            .frame(width: arrow.width * 2, height: arrow.height)
-            // Ramené à 0 à chaque appui (à 0 comme à 1, les flèches visibles sont au même endroit ; en pleine animation, elle
-            // repart du début). Avant, elle repartait de la valeur atteinte (1) : après le premier appui, de 1 à 1, sans bouger.
-            .keyframeAnimator(initialValue: CGFloat(0), trigger: taps) { content, shift in
-                content.overlay(alignment: .leading) { arrows(shift) }
-            } keyframes: { _ in
-                KeyframeTrack {
-                    MoveKeyframe(0)
-                    SpringKeyframe(1, duration: 0.34, spring: .smooth)
-                }
-            }
+            .frame(width: Self.arrow.width * 2, height: Self.arrow.height)
+            // Chaque appui ajoute un cran, animé de l'ancien nombre d'appuis au nouveau (appuis rapides : sans saut, elles
+            // continuent d'avancer). Avant, une animation par étapes qui, après le premier appui, ne bougeait plus.
+            .modifier(Advance(steps: CGFloat(taps)))
+            .animation(.smooth(duration: 0.34), value: taps)
             .scaleEffect(x: forward ? 1 : -1)
     }
 
-    /// Trois places : celle qui entre (derrière), les deux visibles, celle qui sort (devant) ; `shift` avance d'un cran.
-    private func arrows(_ shift: CGFloat) -> some View {
-        ZStack(alignment: .leading) {
-            ForEach(0..<3, id: \.self) { i in
-                let place = CGFloat(i) - 1 + shift
-                let size = min(max(min(place + 1, 2 - place), 0), 1)
-                Arrowhead()
-                    .frame(width: arrow.width, height: arrow.height)
-                    .scaleEffect(size)
-                    .opacity(size)
-                    .offset(x: place * arrow.width)
+    /// Une flèche, à la taille de celles du symbole d'iOS en 32 pt.
+    private static let arrow = CGSize(width: 18, height: 21)
+
+    /// Flèches pour un nombre de crans (interpolé pendant l'animation) : seule sa partie après la virgule compte, à 0 comme
+    /// à 1 les flèches visibles sont au même endroit.
+    private struct Advance: ViewModifier, Animatable {
+        var steps: CGFloat
+
+        var animatableData: CGFloat {
+            get { steps }
+            set { steps = newValue }
+        }
+
+        func body(content: Content) -> some View {
+            let shift = steps - steps.rounded(.down)
+            content.overlay(alignment: .leading) {
+                // Trois places : celle qui entre (derrière), les deux visibles, celle qui sort (devant).
+                ZStack(alignment: .leading) {
+                    ForEach(0..<3, id: \.self) { i in
+                        let place = CGFloat(i) - 1 + shift
+                        let size = min(max(min(place + 1, 2 - place), 0), 1)
+                        Arrowhead()
+                            .frame(width: SkipArrows.arrow.width, height: SkipArrows.arrow.height)
+                            .scaleEffect(size)
+                            .opacity(size)
+                            .offset(x: place * SkipArrows.arrow.width)
+                    }
+                }
             }
         }
     }
@@ -1687,7 +1714,9 @@ private struct CoverCarousel: View {
         }
         .modifier(SlideOffset(state: slide))
         .frame(width: bleed ? width : side, height: side)
-        .frame(maxWidth: .infinity)
+        // Largeur prise sur la place donnée, jamais sur la pochette : plus large que la place entre les marges du lecteur,
+        // elle déborde des deux côtés sans l'élargir. Avant, tout le lecteur s'élargissait et se décalait vers la droite.
+        .frame(minWidth: 0, maxWidth: .infinity)
         .contentShape(Rectangle())
         // Annulé dès que le doigt glisse : le défilement des pochettes et le geste de fermeture restent prioritaires.
         .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in onLongPress() })
