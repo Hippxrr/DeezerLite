@@ -751,6 +751,8 @@ struct NowPlayingView: View {
     /// lecture / pause paroles ou file ouvertes changeait d'un coup la cible de la vignette, pendant que la taille de la
     /// pochette suivait son propre ressort : la vignette sautait puis tremblait.
     @State private var heldActive: Bool?
+    /// Paroles ou file affichées sous l'en-tête : posées une fois la pochette arrivée sur la vignette (voir `show`).
+    @State private var shownPanel: Panel = .cover
     var body: some View {
         GeometryReader { geo in
             // Pochette normale presque bord à bord, comme Apple Music (avant : 48 pt de marge, 42 % de la hauteur au plus).
@@ -783,18 +785,21 @@ struct NowPlayingView: View {
                 Color.clear.frame(height: 21) // marge du haut (le lecteur se ferme en le tirant vers le bas)
                 if panel != .cover {
                     // Après la pochette, comme Apple Music : l'en-tête quand elle se pose sur la vignette, puis les paroles
-                    // ou la file. Au retour, ils partent tout de suite : la pochette grandit seule. Avant, tout en même
-                    // temps : les paroles passaient sur la grande pochette.
+                    // ou la file. Au retour, ils descendent avec elle en s'effaçant. Avant, ils s'effaçaient sur place.
                     compactHeader
                         .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.12).delay(0.18)),
-                                                removal: Self.quickOut))
-                    // Bloc unique : son entrée retardée ne vaut qu'en venant de la pochette. Paroles <-> file : fondu direct
-                    // à l'intérieur (avec un `Group`, chaque panneau sortait vite et le suivant attendait : une coupure).
+                                                removal: .carried(160)))
+                    // Place gardée dès le départ (rien ne bouge quand le contenu arrive) ; paroles ou file posées à
+                    // l'arrivée de la pochette (voir `show`). Paroles <-> file : fondu direct.
                     ZStack {
-                        if panel == .queue { QueuePanel() } else { LyricsPanel() }
+                        if shownPanel == .queue {
+                            QueuePanel().transition(.opacity.animation(.easeOut(duration: 0.25)))
+                        } else if shownPanel == .lyrics {
+                            LyricsPanel().transition(.opacity.animation(.easeOut(duration: 0.25)))
+                        }
                     }
-                    .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.25).delay(0.22)),
-                                            removal: Self.quickOut))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.asymmetric(insertion: .identity, removal: .carried(160)))
                 } else {
                     Spacer(minLength: 8)
                     if bleed {
@@ -813,9 +818,10 @@ struct NowPlayingView: View {
                         .legible(grouped: true)
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { titleTop = $0 }
                         .padding(.bottom, 18)
-                        // Part avant la pochette ; au retour, revient une fois la pochette presque en place.
-                        .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.2).delay(0.15)),
-                                                removal: Self.quickOut))
+                        // Monte avec la pochette vers l'en-tête en s'effaçant (comme Apple Music) ; au retour, arrive d'un peu
+                        // plus haut une fois la pochette presque en place. Avant, il s'effaçait sur place.
+                        .transition(.asymmetric(insertion: AnyTransition.carried(-30).animation(.easeOut(duration: 0.25).delay(0.12)),
+                                                removal: .carried(31 - titleTop)))
                 }
                 VStack(spacing: 18) {
                     ScrubBar().id(player.current?.id)
@@ -907,9 +913,6 @@ struct NowPlayingView: View {
                 }
         }
     }
-
-    /// Sortie éclair (paroles, file, en-tête, titre) : rien ne reste par-dessus la pochette qui bouge.
-    private static let quickOut = AnyTransition.opacity.animation(.easeIn(duration: 0.1))
 
     /// Paroles ou file ouvertes : la grande pochette rétrécit et glisse jusqu'à la vignette de l'en-tête, posée pile dessus
     /// (comme Apple Music) ; au retour, elle en repart. Avant, elle rétrécissait vers son propre coin, loin de la vignette et
@@ -1156,8 +1159,22 @@ struct NowPlayingView: View {
 
     /// Ressort sans rebond, rapide comme Apple Music : la pochette est sur la vignette en 0,25 s environ. Lecture ou pause
     /// figée dès qu'elle quitte la pochette, libérée une fois revenue (la taille suit alors, à sa place).
+    ///
+    /// Depuis la pochette, paroles ou file posées une fois la pochette sur la vignette, comme Apple Music. Avant, construites
+    /// au moment de l'appui, en même temps que tout le reste : la première image de la transition prenait du retard (2 à 3
+    /// images sautées, la pochette partait d'un coup). Les paroles sont demandées dès l'appui.
     private func show(_ target: Panel) {
-        if panel == .cover, heldActive == nil { heldActive = player.isPlaying || player.loading }
+        if panel == .cover {
+            if heldActive == nil { heldActive = player.isPlaying || player.loading }
+            shownPanel = .cover
+            if target == .lyrics, let track = player.current, track.id != 0 { Task { _ = try? await player.lyrics(track) } }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(280))
+                if panel == target { shownPanel = target }
+            }
+        } else if target != .cover {
+            shownPanel = target
+        }
         withAnimation(.spring(response: 0.3, dampingFraction: 1)) { panel = target } completion: {
             if panel == .cover { heldActive = nil }
         }
@@ -1290,6 +1307,28 @@ private struct ThumbMove: ViewModifier, Animatable {
                            width: rect.width - insets.leading - insets.trailing, height: rect.height - insets.top - insets.bottom)
             return Path(roundedRect: r, cornerRadius: radius, style: .continuous)
         }
+    }
+}
+
+/// Texte qui suit la pochette (titre, en-tête, paroles et file) : déplacé de `lift` et effacé vers la fin du trajet, au même
+/// rythme qu'elle, comme Apple Music.
+private struct Carried: ViewModifier, Animatable {
+    var progress: CGFloat
+    let lift: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.offset(y: lift * progress).opacity(max(0, 1 - 1.3 * progress * progress))
+    }
+}
+
+private extension AnyTransition {
+    static func carried(_ lift: CGFloat) -> AnyTransition {
+        .modifier(active: Carried(progress: 1, lift: lift), identity: Carried(progress: 0, lift: lift))
     }
 }
 

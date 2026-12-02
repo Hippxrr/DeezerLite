@@ -950,6 +950,18 @@ final class Player {
     func lyrics(_ track: Track) async throws -> Lyrics? {
         let id = track.id
         if let hit = lyricsCache[id] { return hit }
+        // Déjà demandées (dès l'appui sur Paroles, voir `NowPlayingView.show`) : la même demande est attendue, pas refaite.
+        if let running = lyricsLoading[id] { return try await running.value }
+        let request = Task { try await loadLyrics(track) }
+        lyricsLoading[id] = request
+        defer { lyricsLoading[id] = nil }
+        return try await request.value
+    }
+
+    @ObservationIgnored private var lyricsLoading: [Int64: Task<Lyrics?, Error>] = [:]
+
+    private func loadLyrics(_ track: Track) async throws -> Lyrics? {
+        let id = track.id
         guard let core, noLyrics[id].map({ Date().timeIntervalSince($0) > 30 * 60 }) ?? true else { return nil }
         var found = try await core.lyrics(id: id)
         if found == nil, geniusLyrics, let genius = try await core.geniusLyrics(title: track.title, artist: track.artist) {
