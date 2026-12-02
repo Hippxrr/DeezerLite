@@ -98,6 +98,58 @@ private struct HeadStartSpring: CustomAnimation {
 
 /// Mini-lecteur flottant au-dessus des onglets ; appui = lecteur plein écran.
 /// Glisser sur le titre : les titres voisins suivent le doigt, comme un carrousel.
+/// Ouverture et fermeture du grand lecteur en zoom depuis le mini-lecteur (iOS 18 et plus), comme Apple Music : c'est iOS
+/// qui fait l'animation, et le geste « tirer vers le bas » pour fermer est le sien (le lecteur rétrécit sous le doigt puis
+/// rentre dans le mini-lecteur). Avant, et toujours sur iOS 17 : le lecteur monte du bas et y redescend (voir `PullState`).
+enum PlayerZoom {
+    static let id = "miniPlayer"
+    static var native: Bool {
+        if #available(iOS 18, *) { return true }
+        return false
+    }
+}
+
+extension EnvironmentValues {
+    /// Espace du zoom entre le mini-lecteur et le grand lecteur (voir `PlayerZoom`).
+    @Entry var playerZoom: Namespace.ID? = nil
+}
+
+/// Glissement des pochettes du grand lecteur : seul, ou partagé avec le geste de fermeture d'iOS (voir `PlayerZoom`).
+private struct CoverDrag<G: Gesture>: ViewModifier {
+    let gesture: G
+    let shared: Bool
+
+    func body(content: Content) -> some View {
+        if shared { content.simultaneousGesture(gesture) } else { content.gesture(gesture) }
+    }
+}
+
+/// Le mini-lecteur, point de départ et d'arrivée du zoom.
+private struct ZoomSource: ViewModifier {
+    @Environment(\.playerZoom) private var zoom
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *), let zoom {
+            content.matchedTransitionSource(id: PlayerZoom.id, in: zoom)
+        } else {
+            content
+        }
+    }
+}
+
+/// Le grand lecteur, présenté en zoom depuis le mini-lecteur.
+struct ZoomDestination: ViewModifier {
+    let zoom: Namespace.ID
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            content.navigationTransition(.zoom(sourceID: PlayerZoom.id, in: zoom))
+        } else {
+            content
+        }
+    }
+}
+
 struct MiniPlayer: View {
     @Environment(Player.self) private var player
     /// Dans la barre d'onglets : c'est iOS qui dessine la bulle, et la place est plus petite.
@@ -168,6 +220,7 @@ struct MiniPlayer: View {
                     .overlay { progress(Capsule()) },
                 Capsule()
             )
+            .modifier(ZoomSource())
         } else {
             let bubble = RoundedRectangle(cornerRadius: 24, style: .continuous)
             opensPlayer(
@@ -180,6 +233,7 @@ struct MiniPlayer: View {
                     .overlay { progress(bubble) },
                 bubble
             )
+            .modifier(ZoomSource())
             .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
             // Un peu moins large que la barre d'onglets ; ces marges ne réagissent pas au doigt (la liste dessous, si).
             .padding(.horizontal, 30)
@@ -497,7 +551,8 @@ struct PlayButton: View {
                 } else {
                     Image(systemName: player.status.playing ? "pause.fill" : "play.fill")
                         .font(.system(size: size, weight: .semibold))
-                        .contentTransition(.symbolEffect(.replace))
+                        // Plus rapide que l'animation d'iOS (demandé) : l'icône suit l'appui sans traîner.
+                        .contentTransition(.symbolEffect(.replace, options: .speed(1.8)))
                 }
             }
             // Au moins 44 pt de large (mini-lecteur : 32) : un appui un peu à côté ouvrait le lecteur.
@@ -662,7 +717,7 @@ struct PlayerSheet: View {
             // Fond transparent : l'app reste visible dessous quand on tire le lecteur vers le bas.
             .presentationBackground(.clear)
             // Fermé sans le geste (navigation, VoiceOver) : il redescend avec les coins de l'écran.
-            .onChange(of: player.showFullPlayer) { _, open in if !open { pull.round(true) } }
+            .onChange(of: player.showFullPlayer) { _, open in if !open, !PlayerZoom.native { pull.round(true) } }
     }
 }
 
@@ -695,6 +750,8 @@ private struct SheetHandle: UIViewRepresentable {
             guard window != nil, let pull, let presented = presentedController(), let sheet = presented.view else { return }
             sheet.layer.cornerCurve = .continuous
             pull.view = sheet
+            // Zoom d'iOS : il arrondit et anime le lecteur lui-même.
+            guard !PlayerZoom.native else { return }
             // Coins arrondis pendant qu'il monte, droits une fois en place (voir `PullState.round`).
             pull.round(true)
             if let transition = presented.transitionCoordinator {
@@ -729,6 +786,9 @@ struct NowPlayingView: View {
     @State private var addToPlaylist: Track?
     /// Mode épuré (appui long sur la pochette) : seuls la pochette, le titre, l'artiste et la barre restent.
     @State private var clean = false
+    /// Appuis sur précédent / suivant : leur icône rebondit, flèche après flèche (comme Apple Music, sans le rond gris).
+    @State private var previousTaps = 0
+    @State private var nextTaps = 0
     /// Réglages › Apparence : pochette en haut de l'écran sur toute la largeur, fondue dans le fond.
     @AppStorage("fullBleedCover") private var fullBleed = false
     /// Réglages › Apparence : hauteur de la pochette pleine largeur (voir `BleedShape`).
@@ -750,7 +810,7 @@ struct NowPlayingView: View {
             let bleed = fullBleed && panel == .cover
             ZStack(alignment: .top) {
             if bleed {
-                bleedCover(geo).transition(.opacity)
+                bleedCover(geo).transition(Self.coverToCorner)
             }
             VStack(spacing: 0) {
                 Color.clear.frame(height: 21) // marge du haut (le lecteur se ferme en le tirant vers le bas)
@@ -767,7 +827,7 @@ struct NowPlayingView: View {
                         Color.clear.frame(width: side, height: side)
                     } else {
                         CoverCarousel(side: side, width: geo.size.width, pull: pull, onPullEnd: pullEnded) { coverLongPress() }
-                            .transition(.opacity)
+                            .transition(Self.coverToCorner)
                     }
                     Spacer(minLength: 8)
                     titleRow
@@ -804,7 +864,11 @@ struct NowPlayingView: View {
         .foregroundStyle(.white)
         .contentShape(Rectangle())
         // File ou paroles ouvertes : le geste est coupé pour laisser défiler la liste.
-        .modifier(PullToClose(pull: pull, enabled: panel == .cover, onEnd: pullEnded))
+        // Zoom d'iOS (18 et plus) : c'est son geste qui ferme le lecteur, le nôtre n'est pas posé.
+        .modifier(PullToClose(pull: pull, enabled: panel == .cover && !PlayerZoom.native, onEnd: pullEnded))
+        // Zoom d'iOS : file ou paroles ouvertes, pas de fermeture en tirant vers le bas (la liste défile, une ligne de la file
+        // se déplace), comme avec notre geste avant.
+        .interactiveDismissDisabled(panel != .cover)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { player.showFullPlayer = false }
         // VoiceOver : fermeture proposée dans les actions (avant, seul le geste d'échappement à deux doigts la permettait).
@@ -828,7 +892,12 @@ struct NowPlayingView: View {
     /// jonction avec le fond se fait en douceur, les logos tout en haut restent lisibles. Sous ces fondus, le fond est flou
     /// (voir `CoverLoader.bleedBackdrop`) : la pochette se fond dans un flou d'elle-même, et pendant un changement de titre
     /// on n'y voit que des couleurs floues, jamais la pochette d'avant.
-    private static let bleedMask = LinearGradient(
+    /// Paroles ou file ouvertes : la pochette rétrécit vers le coin en haut à gauche, là où sa vignette apparaît, en
+    /// s'effaçant ; au retour, elle grandit depuis ce coin (comme Apple Music). Avant, un simple fondu sur place.
+    private static let coverToCorner: AnyTransition = .scale(scale: 0.2, anchor: .topLeading).combined(with: .opacity)
+
+    /// Aussi pour l'aperçu des Réglages (voir `BleedPreview`).
+    fileprivate static let bleedMask = LinearGradient(
         stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.07),
                 .init(color: .black, location: 0.7), .init(color: .black.opacity(0.74), location: 0.8),
                 .init(color: .black.opacity(0.35), location: 0.88), .init(color: .black.opacity(0.07), location: 0.95),
@@ -1018,16 +1087,20 @@ struct NowPlayingView: View {
                 .accessibilityLabel(repeatLabel)
             }
             Spacer()
-            Button { player.previous() } label: {
-                Image(systemName: "backward.fill").font(.system(size: 32)).frame(width: 64, height: 64)
+            Button { previousTaps += 1; player.previous() } label: {
+                Image(systemName: "backward.fill").font(.system(size: 32))
+                    .symbolEffect(.bounce.byLayer.down, options: .speed(1.6), value: previousTaps)
+                    .frame(width: 64, height: 64)
             }
             .accessibilityLabel(tr("Titre précédent"))
             .skipEnabled(player.hasPrevious)
             Spacer()
             PlayButton(size: 40)
             Spacer()
-            Button { player.next() } label: {
-                Image(systemName: "forward.fill").font(.system(size: 32)).frame(width: 64, height: 64)
+            Button { nextTaps += 1; player.next() } label: {
+                Image(systemName: "forward.fill").font(.system(size: 32))
+                    .symbolEffect(.bounce.byLayer.down, options: .speed(1.6), value: nextTaps)
+                    .frame(width: 64, height: 64)
             }
             .accessibilityLabel(tr("Titre suivant"))
             .skipEnabled(player.hasNext)
@@ -1148,6 +1221,94 @@ private struct FocusShift: ViewModifier {
     }
 }
 
+/// Réglages › Grand lecteur › Aperçu : la pochette pleine largeur du titre en cours avec son fond, comme dans le lecteur, et
+/// en bas, à la place des commandes, la hauteur et les curseurs du flou. Chaque changement refait le fond tout de suite.
+/// Le recadrage auto n'y est pas appliqué (pochette centrée).
+struct BleedPreview: View {
+    @Environment(Player.self) private var player
+    @AppStorage(BleedShape.key) private var bleedShape = BleedShape.saved
+    @AppStorage("bleedBlurStart") private var blurStart = 20.0
+    @AppStorage("bleedBlurMax") private var blurMax = 90.0
+    /// Haut du titre, mesuré : la pochette haute descend jusque-là, comme dans le lecteur.
+    @State private var titleTop: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { geo in
+            let url = player.cover(player.current)
+            let width = max(geo.size.width, 1)
+            let screen = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
+            let height = (titleTop + geo.safeAreaInsets.top * 0.3).rounded()
+            // Même calcul que le lecteur (voir `NowPlayingView.bleedFit`).
+            let zoom = bleedShape == .tall && titleTop > 0 ? min(max(height * 0.96 / width, 1), 1.8) : 1
+            ZStack(alignment: .top) {
+                if let url {
+                    VStack(spacing: 0) {
+                        CoverView(url: url, side: width * zoom, radius: 0, large: true)
+                            .frame(width: width, height: width * zoom)
+                            .clipped()
+                            .mask { NowPlayingView.bleedMask }
+                        Spacer(minLength: 0)
+                    }
+                    .offset(y: -geo.safeAreaInsets.top * 0.3)
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    Spacer(minLength: 0)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(player.current?.title ?? tr("Aucun titre en cours")).font(.title3.bold()).lineLimit(1)
+                        if let artist = player.current?.artist {
+                            Text(artist).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+                        }
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("preview")).minY } action: { titleTop = $0 }
+                    .padding(.bottom, 22)
+                    controls
+                }
+                .padding(.horizontal, 26)
+                .padding(.bottom, 8)
+            }
+            .coordinateSpace(.named("preview"))
+            .foregroundStyle(.white)
+            .background {
+                if let url, titleTop > 0 {
+                    Backdrop(url: url, open: true, tall: min(max(screen / width, 1), 3), inset: geo.safeAreaInsets.top * 0.7 / width,
+                             zoom: zoom, classic: bleedShape == .whole, blurKey: "\(blurStart)-\(blurMax)")
+                } else {
+                    Color.black.ignoresSafeArea()
+                }
+            }
+        }
+        .navigationTitle(tr("Aperçu"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+    }
+
+    /// À la place des commandes du lecteur : hauteur de la pochette et flou.
+    private var controls: some View {
+        VStack(spacing: 14) {
+            Picker(tr("Hauteur de la pochette"), selection: $bleedShape) {
+                ForEach(BleedShape.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            if bleedShape == .tall { slider(tr("Flou au départ"), $blurStart, 0...100) }
+            slider(tr("Flou maximal"), $blurMax, 10...150)
+        }
+        .padding(16)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func slider(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title).font(.subheadline)
+                Spacer()
+                Text("\(Int(value.wrappedValue)) %").font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+            }
+            Slider(value: value, in: range, step: 5).tint(Theme.accent)
+        }
+    }
+}
+
 /// Hauteur de la pochette pleine largeur. Avant, un interrupteur « Pochette haute ». Les hauteurs moyennes, essayées,
 /// ont été retirées : un choix enregistré resté sur l'une d'elles reprend la valeur de départ ci-dessous.
 enum BleedShape: String, CaseIterable {
@@ -1195,6 +1356,8 @@ private struct Backdrop: View {
     var classic = false
     /// Recadrage auto : centre de la partie montrée de la pochette (0,5 : centrée).
     var center: CGFloat = 0.5
+    /// Aperçu des Réglages : réglages du flou en cours ; en changeant, le fond est refait (en fondu depuis l'ancien).
+    var blurKey = ""
     @Environment(\.scenePhase) private var phase
     /// Fond précédent (dessous) et nouveau (dessus, qui apparaît en fondu) : d'une pochette à l'autre, jamais de
     /// passage par le noir, et un fondu long pour adoucir un passage clair → sombre.
@@ -1207,8 +1370,9 @@ private struct Backdrop: View {
     @State private var fadeStart = Date.distantPast
 
     init(url: String?, open: Bool, tall: CGFloat? = nil, inset: CGFloat = 0, zoom: CGFloat = 1, classic: Bool = false,
-         center: CGFloat = 0.5, blurred: Bool = false) {
+         center: CGFloat = 0.5, blurred: Bool = false, blurKey: String = "") {
         self.url = url
+        self.blurKey = blurKey
         self.open = open
         self.tall = tall
         self.inset = inset
@@ -1246,7 +1410,7 @@ private struct Backdrop: View {
         }
         .ignoresSafeArea()
         // Avec les mesures : un fond fait avec d'autres mesures (rotation, première mise en page) est refait.
-        .task(id: "\(url ?? "")|\(phase == .background)|\(open)|\(tall ?? 0)|\(inset)|\(zoom)|\(classic)|\(center)") {
+        .task(id: "\(url ?? "")|\(phase == .background)|\(open)|\(tall ?? 0)|\(inset)|\(zoom)|\(classic)|\(center)|\(blurKey)") {
             guard phase != .background else { return }
             // Titre sans pochette (image de secours) : fondu vers le noir.
             guard let url else { fadeToBlack(); return }
@@ -1406,7 +1570,9 @@ private struct CoverCarousel: View {
         .contentShape(Rectangle())
         // Annulé dès que le doigt glisse : le défilement des pochettes et le geste de fermeture restent prioritaires.
         .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in onLongPress() })
-        .gesture(drag)
+        // Zoom d'iOS : geste partagé avec le sien, qui ferme le lecteur quand on tire vers le bas (le nôtre ne garde que le
+        // glissement de côté). Sinon, le nôtre seul.
+        .modifier(CoverDrag(gesture: drag, shared: PlayerZoom.native))
         .onChange(of: dragging) { _, on in
             if !on { slide.recover { pull.recover(); steps.settle(slide: slide, player: player) } }
         }
@@ -1421,7 +1587,8 @@ private struct CoverCarousel: View {
                     slide.axis = abs(v.translation.width) > abs(v.translation.height) ? .horizontal : .vertical
                 }
                 if slide.axis == .vertical {
-                    pull.drag(to: max(0, v.translation.height))
+                    // Zoom d'iOS : le geste vertical est le sien (fermeture), la pochette ne fait rien.
+                    if !PlayerZoom.native { pull.drag(to: max(0, v.translation.height)) }
                 } else {
                     follow(v.translation.width)
                 }
@@ -1430,7 +1597,11 @@ private struct CoverCarousel: View {
                 let vertical = slide.axis == .vertical
                 slide.axis = nil
                 // Titres d'avance pris avant ce geste vertical : le lecteur en est prévenu quand même.
-                if vertical { onPullEnd(v); steps.settle(slide: slide, player: player); return }
+                if vertical {
+                    if !PlayerZoom.native { onPullEnd(v) }
+                    steps.settle(slide: slide, player: player)
+                    return
+                }
                 release(fling: v.predictedEndTranslation.width, velocity: v.velocity.width)
             }
     }
@@ -2436,7 +2607,9 @@ struct CreditsView: View {
 
     private var header: some View {
         VStack(spacing: 12) {
-            CoverView(url: player.mp3Cover(track) ?? player.coverFixes[track.id] ?? track.coverUrl, side: 150, radius: 14)
+            // Aussi grande que dans le grand lecteur (même calcul). Avant, 150 points.
+            CoverView(url: player.mp3Cover(track) ?? player.coverFixes[track.id] ?? track.coverUrl,
+                      side: min(UIScreen.main.bounds.width - 48, UIScreen.main.bounds.height * 0.42), radius: 14)
                 .shadow(color: .black.opacity(0.4), radius: 16, y: 8)
             VStack(spacing: 4) {
                 Text(track.title).font(.title3.bold()).multilineTextAlignment(.center)

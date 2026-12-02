@@ -49,11 +49,56 @@ struct PlaylistChooser: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(tr("Annuler")) { dismiss() } }
             }
-            .newPlaylistPrompt(isPresented: $naming, name: $name) { title in
-                Task { if await player.createPlaylist(title, with: [track]) { dismiss() } }
+            .newPlaylistPrompt(isPresented: $naming, name: $name) { title, isPublic in
+                Task { if await player.createPlaylist(title, public: isPublic, with: [track]) { dismiss() } }
             }
         }
         .task { await player.loadLibrary(0, force: false) }
+    }
+}
+
+/// Feuille de création d'une playlist : nom, puis privée ou publique.
+private struct NewPlaylistSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var name: String
+    let create: (String, Bool) -> Void
+    @State private var isPublic = false
+    @FocusState private var focused: Bool
+
+    private var valid: Bool { !name.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField(tr("Nom de la playlist"), text: $name)
+                    .focused($focused)
+                    .submitLabel(.done)
+                    .onSubmit { if valid { done() } }
+                Section {
+                    Picker(tr("Visibilité"), selection: $isPublic) {
+                        Label(tr("Privée"), systemImage: "lock").tag(false)
+                        Label(tr("Publique"), systemImage: "globe").tag(true)
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } footer: {
+                    Text(isPublic ? tr("Tout le monde peut l'ouvrir avec son lien.") : tr("Visible par toi seulement."))
+                }
+            }
+            .navigationTitle(tr("Nouvelle playlist"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(tr("Annuler")) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button(tr("Créer")) { done() }.disabled(!valid) }
+            }
+            .onAppear { focused = true }
+        }
+        .tint(Theme.accent)
+    }
+
+    private func done() {
+        create(name, isPublic)
+        dismiss()
     }
 }
 
@@ -73,12 +118,12 @@ struct DeletePlaylistMenu: View {
 
 extension View {
     /// Fenêtre « Nouvelle playlist » : un nom, puis « Créer ».
-    func newPlaylistPrompt(isPresented: Binding<Bool>, name: Binding<String>, create: @escaping (String) -> Void) -> some View {
-        alert(tr("Nouvelle playlist"), isPresented: isPresented) {
-            TextField(tr("Nom de la playlist"), text: name)
-            Button(tr("Annuler"), role: .cancel) {}
-            Button(tr("Créer")) { create(name.wrappedValue) }
-                .disabled(name.wrappedValue.trimmingCharacters(in: .whitespaces).isEmpty)
+    /// Nouvelle playlist : son nom et sa visibilité (privée par défaut). Avant, une alerte avec le nom seulement (toujours
+    /// privée).
+    func newPlaylistPrompt(isPresented: Binding<Bool>, name: Binding<String>, create: @escaping (String, Bool) -> Void) -> some View {
+        sheet(isPresented: isPresented) {
+            NewPlaylistSheet(name: name, create: create)
+                .presentationDetents([.medium])
         }
     }
 }

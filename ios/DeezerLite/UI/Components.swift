@@ -571,20 +571,24 @@ struct TrackRow: View {
                       onOpenArtist: openArtist)
                 .equatable()
         } preview: {
-            // Aperçu de l'appui long : la ligne sur une carte opaque. Avant, la ligne elle-même, sans fond : en bas de
-            // l'écran, iOS la remonte pour laisser la place au menu, et elle passait par-dessus les lignes voisines (leurs
-            // textes se mêlaient au sien).
-            HStack(spacing: 12) {
-                CoverView(url: rowCover(isCurrent: isCurrent), side: 48, radius: 8)
+            // Aperçu de l'appui long, comme Apple Music : grande pochette, titre en entier (deux lignes), artiste et album,
+            // sur une carte opaque. Avant, la ligne recopiée telle quelle (petite pochette, titre coupé).
+            // Pochette de 80 points : la même image que celle de la ligne (250 px), déjà en mémoire, affichée tout de
+            // suite. Plus grande, il fallait en charger une autre, et l'aperçu restait parfois sans pochette.
+            HStack(spacing: 14) {
+                CoverView(url: rowCover(isCurrent: isCurrent), side: 80, radius: 10)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(number.map { "\($0). \(track.title)" } ?? track.title).font(.body.weight(.medium)).lineLimit(1)
+                    Text(track.title).font(.headline).lineLimit(2)
                     Text(track.unavailable ? unavailableLabel : track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    if !track.album.isEmpty, !track.unavailable {
+                        Text(track.album).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
-                Spacer(minLength: 8)
-                Text(formatTime(Double(track.durationS))).font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(12)
-            .frame(width: UIScreen.main.bounds.width - 32)
+            .padding(14)
+            // Largeur fixe : posée à sa taille idéale, la carte gardait le titre sur une ligne, plus large qu'elle.
+            .frame(width: UIScreen.main.bounds.width - 48, alignment: .leading)
             .background(Color(uiColor: .secondarySystemBackground))
         }
         .task(id: track.id) { player.observeDownloads(downloadStatus, for: track.id) }

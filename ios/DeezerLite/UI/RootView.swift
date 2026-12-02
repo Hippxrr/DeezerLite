@@ -272,8 +272,19 @@ struct LoginView: View {
 
 /// Les trois onglets ; chacun a sa propre pile de navigation et le mini-lecteur au-dessus de la barre d'onglets.
 struct MainTabs: View {
+    /// Onglet ouvert au lancement (Réglages › Barre d'onglets) : Accueil, Recherche, Bibliothèque, ou le dernier ouvert.
+    static var launchTab: Int {
+        let d = UserDefaults.standard
+        switch d.string(forKey: "startTab") ?? "home" {
+        case "search": return 1
+        case "library": return 2
+        case "last": return min(max(d.integer(forKey: "lastTab"), 0), 2)
+        default: return 0
+        }
+    }
+
     @Environment(Player.self) private var player
-    @State private var tab = 0
+    @State private var tab = MainTabs.launchTab
     @State private var picked: PhotosPickerItem?
     @State private var lovedName = ""
     /// Photo choisie, à cadrer avant de devenir la pochette.
@@ -287,12 +298,15 @@ struct MainTabs: View {
     @AppStorage("tabBarSearchApart") private var tabBarSearchApart = false
     /// Nouvel appui sur l'onglet Recherche déjà ouvert : ouvre le clavier.
     @State private var searchFocus = 0
+    /// Zoom vers le grand lecteur (voir `PlayerZoom`), redonné au mini-lecteur de la barre.
+    @Environment(\.playerZoom) private var playerZoom
 
     /// Onglet choisi. iOS passe aussi par ici quand on rappuie sur l'onglet déjà ouvert.
     private var selection: Binding<Int> {
         Binding(get: { tab }, set: { new in
             if new == 1 && tab == 1 { searchFocus += 1 }
             tab = new
+            UserDefaults.standard.set(new, forKey: "lastTab") // pour « Dernier ouvert » au prochain lancement
         })
     }
 
@@ -364,7 +378,9 @@ struct MainTabs: View {
         // la barre restait sinon réduite à l'onglet ouvert, bibliothèque cachée, pour rien.
         .tabBarMinimizeBehavior(player.miniShown ? .onScrollDown : .never)
         .tabViewBottomAccessory(isEnabled: player.miniShown) {
-            BarMiniPlayer().environment(player)
+            // Accessoire de la barre : l'environnement de l'app n'y arrive pas tout seul, il est redonné (avec le zoom vers
+            // le grand lecteur, sans quoi le lecteur ne s'ouvrait pas depuis le mini-lecteur).
+            BarMiniPlayer().environment(player).environment(\.playerZoom, playerZoom)
         }
     }
 
@@ -382,6 +398,7 @@ struct MainTabs: View {
     /// Réglages › Téléchargements : la Bibliothèque, puis sa page Téléchargements une fois la feuille des Réglages fermée.
     private func showDownloadsPage() {
         tab = 2
+        UserDefaults.standard.set(2, forKey: "lastTab")
         Task {
             try? await Task.sleep(for: .milliseconds(400))
             player.requestedSection = .downloads
@@ -473,7 +490,7 @@ struct MainTabs: View {
         }
         // Grand lecteur présenté par iOS : les crédits demandés depuis lui s'ouvrent sur lui (voir `PlayerCover`).
         .sheet(item: Binding(get: { player.coverShown ? nil : player.creditsTrack }, set: { player.creditsTrack = $0 })) { track in
-            CreditsView(track: track).environment(player).presentationDetents([.medium, .large])
+            CreditsView(track: track).environment(player).presentationDetents([.large])
         }
         .sheet(item: Binding(get: { player.playlistTrack }, set: { player.playlistTrack = $0 })) { track in
             PlaylistChooser(track: track).environment(player).presentationDetents([.medium, .large])
@@ -627,15 +644,20 @@ extension View {
 /// saccade, même lentement. Avant, l'app le déplaçait elle-même, image par image.
 private struct PlayerCover: ViewModifier {
     @Environment(Player.self) private var player
+    /// Zoom entre le mini-lecteur et le grand lecteur (iOS 18 et plus, voir `PlayerZoom`).
+    @Namespace private var zoom
 
     func body(content: Content) -> some View {
-        content.fullScreenCover(isPresented: Binding(get: { player.showFullPlayer }, set: { player.showFullPlayer = $0 })) {
+        content
+            .environment(\.playerZoom, zoom)
+            .fullScreenCover(isPresented: Binding(get: { player.showFullPlayer }, set: { player.showFullPlayer = $0 })) {
             PlayerSheet()
+                .modifier(ZoomDestination(zoom: zoom))
                 .environment(player)
                 // Posés sur le lecteur aussi : posés seulement sur l'app, ils restaient cachés dessous.
                 .toastOverlay()
                 .sheet(item: Binding(get: { player.creditsTrack }, set: { player.creditsTrack = $0 })) { track in
-                    CreditsView(track: track).environment(player).presentationDetents([.medium, .large])
+                    CreditsView(track: track).environment(player).presentationDetents([.large])
                 }
                 .alert("Deezer Lite", isPresented: Binding(get: { player.message != nil }, set: { if !$0 { player.message = nil } })) {
                     Button("OK", role: .cancel) {}

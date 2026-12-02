@@ -74,8 +74,8 @@ struct LibraryView: View {
         }
         // Relancé aussi au changement de profil.
         .task(id: player.profileEpoch) { await player.loadLibrary(0, force: false) }
-        .newPlaylistPrompt(isPresented: $creating, name: $newName) { title in
-            Task { await player.createPlaylist(title) }
+        .newPlaylistPrompt(isPresented: $creating, name: $newName) { title, isPublic in
+            Task { await player.createPlaylist(title, public: isPublic) }
         }
     }
 
@@ -366,6 +366,8 @@ struct SettingsView: View {
     /// Onglets du bas sans leur nom (voir `MainTabs`).
     @AppStorage("tabLabelsHidden") private var tabLabelsHidden = false
     @AppStorage("tabBarSearchApart") private var tabBarSearchApart = false
+    /// Onglet ouvert au lancement (voir `MainTabs.launchTab`).
+    @AppStorage("startTab") private var startTab = "home"
     /// iOS 27 ou plus (« Recherche à part » n'a d'effet qu'à partir de là).
     private static var iOS27: Bool {
         if #available(iOS 27.0, *) { return true }
@@ -545,6 +547,18 @@ struct SettingsView: View {
             .padding(14)
         }
         group(tr("Barre d'onglets")) {
+            row("house", tr("Onglet au lancement")) {
+                Picker(tr("Onglet au lancement"), selection: $startTab) {
+                    Text(tr("Accueil")).tag("home")
+                    Text(tr("Recherche")).tag("search")
+                    Text(tr("Bibliothèque")).tag("library")
+                    Text(tr("Dernier ouvert")).tag("last")
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .tint(.secondary)
+            }
+            divider
             toggle("textformat", tr("Masquer le nom des onglets"), $tabLabelsHidden)
             // Barre d'iOS, sur iOS 27 : avant, la recherche y est toujours à part.
             if MiniPlayerMetrics.inTabBar, Self.iOS27 {
@@ -579,6 +593,10 @@ struct SettingsView: View {
                 }
                 divider
                 percentSlider(tr("Flou maximal"), $bleedBlurMax, range: 10...150)
+                divider
+                // Aperçu en direct sur la pochette du titre en cours, curseurs à la place des commandes.
+                NavigationLink { BleedPreview().environment(player) } label: { row("eye", tr("Aperçu")) { chevron } }
+                    .buttonStyle(.plain)
             }
             divider
             toggle("square.and.arrow.down", tr("Appui long : enregistrer la pochette"), $saveCoverOnLongPress)

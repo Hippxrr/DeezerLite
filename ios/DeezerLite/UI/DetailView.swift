@@ -67,6 +67,8 @@ struct DetailView: View {
     @Environment(\.dismiss) private var dismiss
     let route: Route
     @State private var detail: Detail?
+    /// Publique ou privée : changement envoyé à Deezer, réponse attendue.
+    @State private var changingVisibility = false
     /// Numéro des changements de MP3 déjà pris en compte par cette page (voir le rechargement de la page MP3).
     @State private var seenMp3Revision = Player.shared.mp3Revision
     @State private var failed = false
@@ -257,9 +259,22 @@ struct DetailView: View {
         if toolsOpen { pageTools }
     }
 
-    /// Boutons dépliés par « … » : épingler, rechercher et trier (voir `toolsOpen`).
+    /// Boutons dépliés par « … » : publique ou privée (ses playlists), épingler, rechercher et trier (voir `toolsOpen`).
     @ToolbarContentBuilder
     private var pageTools: some ToolbarContent {
+        if let d = detail, d.kind == "playlist", d.owned, !d.offline {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Picker(tr("Visibilité"), selection: Binding(get: { d.isPublic }, set: { setPublic($0) })) {
+                        Label(tr("Publique"), systemImage: "globe").tag(true)
+                        Label(tr("Privée"), systemImage: "lock").tag(false)
+                    }
+                    // Changement en cours : pas d'autre avant sa réponse (deux envois pouvaient arriver dans le désordre).
+                    .disabled(changingVisibility)
+                } label: { Image(systemName: d.isPublic ? "globe" : "lock") }
+                .accessibilityLabel(tr("Visibilité"))
+            }
+        }
         if let card = pinCard {
             ToolbarItem(placement: .topBarTrailing) {
                 let pinned = player.isPinned(card)
@@ -447,7 +462,11 @@ struct DetailView: View {
             if d.tracks.count > 1 {
                 actionIcon("magnifyingglass", label: tr("Rechercher dans la liste")) { withAnimation { searching = true } }
             }
-            if let url = deezerLink(kind: d.kind, id: d.id) {
+            // Titres aimés : leur playlist Deezer a aussi un lien. Ses playlists privées : pas de lien (il ne s'ouvrirait pour
+            // personne d'autre) ; il apparaît dès qu'elle devient publique.
+            // Copie hors ligne : statut inconnu (pas lu), le lien reste comme avant.
+            if !(d.kind == "playlist" && d.owned && !d.isPublic && !d.offline),
+               let url = d.kind == "loved" ? player.lovedLink : deezerLink(kind: d.kind, id: d.id) {
                 actionIcon("square.and.arrow.up", label: tr("Copier le lien")) { player.copyLink(url) }
             }
             if ["album", "playlist", "loved"].contains(d.kind) {
@@ -472,6 +491,17 @@ struct DetailView: View {
             .accessibilityLabel(tr("Aléatoire"))
         }
         .padding(.top, 4)
+    }
+
+    /// Publique ou privée : affiché tout de suite, remis comme avant si Deezer refuse.
+    private func setPublic(_ isPublic: Bool) {
+        guard let d = detail, d.isPublic != isPublic, !changingVisibility else { return }
+        detail?.isPublic = isPublic
+        changingVisibility = true
+        Task {
+            if await !player.setPlaylistPublic(d.id, isPublic), detail?.id == d.id { detail?.isPublic = d.isPublic }
+            changingVisibility = false
+        }
     }
 
     private func actionIcon(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {

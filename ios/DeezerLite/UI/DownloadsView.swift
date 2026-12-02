@@ -4,6 +4,8 @@ struct DownloadsView: View {
     @Environment(Player.self) private var player
     @Environment(\.openRoute) private var openRoute
     @State private var confirmClear = false
+    /// Appuis sur « Aléatoire » : l'icône joue son animation.
+    @State private var shuffleTaps = false
 
     /// Créé une seule fois (un formateur par rendu coûtait pour rien).
     private static let byteFormatter = ByteCountFormatter()
@@ -33,78 +35,93 @@ struct DownloadsView: View {
         }
     }
 
-    /// Haut de la page : téléchargements en cours, place prise, playlists et albums, boutons des titres individuels.
+    /// Haut de la page : téléchargements en cours, puis un résumé (titres et place prise) avec ses actions, les playlists et
+    /// albums en rangée de pochettes, et le titre de la liste. Avant : « Sur ce téléphone », une liste de playlists et deux
+    /// gros boutons « Lecture » et « Aléatoire ».
     private var content: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 22) {
             // Parties qui suivent la progression des téléchargements : à part, seules redessinées à chaque mise à jour
             // (avant, toute la page, liste des titres téléchargés comprise, l'était plusieurs fois par seconde).
             DownloadActivity()
             if isEmpty {
                 DownloadsEmptyNote()
             } else {
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(tr("Sur ce téléphone")).font(.title3.bold())
-                        Text(storage).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button { confirmClear = true } label: {
-                        Image(systemName: "trash")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.red)
-                            .frame(width: 38, height: 38)
-                            .surface(Circle())
-                    }
-                    .buttonStyle(.pressable)
-                    .accessibilityLabel(tr("Effacer tous les téléchargements"))
-                }
-
-                if !player.downloadCollections.isEmpty {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        Text(tr("Playlists et albums")).font(.headline)
-                        ForEach(player.downloadCollections, id: \.key) { collection in
-                            Button { openRoute(route(collection)) } label: {
-                                ItemRow(title: title(collection),
-                                        subtitle: tr("%@/%@ titres disponibles", "\(collection.downloaded)", "\(collection.total)")) {
-                                    CardArt(card: card(collection))
-                                }
-                            }
-                            .buttonStyle(.pressable)
-                            .contextMenu {
-                                Button(role: .destructive) { player.removeDownloadCollection(collection) } label: {
-                                    Label(tr("Supprimer le téléchargement"), systemImage: "trash")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if !player.downloads.isEmpty {
-                    Text(tr("Titres individuels")).font(.headline)
-                    HStack(spacing: 12) {
-                        Button { player.play(player.downloads, at: 0) } label: {
-                            Label(tr("Lecture"), systemImage: "play.fill")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
-                                .foregroundStyle(Theme.onAccent)
-                                .surface(Capsule(), tint: Theme.accent)
-                        }
-                        Button {
-                            if !player.shuffle { player.toggleShuffle() }
-                            player.play(player.downloads, at: Int.random(in: player.downloads.indices))
-                        } label: {
-                            Label(tr("Aléatoire"), systemImage: "shuffle")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
-                                .foregroundStyle(.primary) // blanc : invisible sur fond clair
-                                .surface(Capsule())
-                        }
-                    }
-                    .buttonStyle(.pressable)
-                }
+                summary
+                if !player.downloadCollections.isEmpty { collections }
+                if !player.downloads.isEmpty { tracksHeader }
             }
+        }
+    }
+
+    /// Tout ce qui est sur le téléphone (titres seuls, playlists et albums) et la place prise ; tout effacer.
+    private var summary: some View {
+        HStack(spacing: 18) {
+            VStack(alignment: .leading, spacing: 2) {
+                let count = player.downloadedIds.count
+                Text(count == 1 ? tr("1 titre") : tr("%@ titres", "\(count)")).font(.headline)
+                Text(storage).font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Button { confirmClear = true } label: {
+                Image(systemName: "trash").font(.system(size: 20)).foregroundStyle(.red).frame(width: 40, height: 40).contentShape(Rectangle())
+            }
+            .buttonStyle(.pressable)
+            .accessibilityLabel(tr("Effacer tous les téléchargements"))
+        }
+    }
+
+    /// Titre de la liste des titres téléchargés un par un, avec aléatoire et lecture : ils jouent cette liste-là. Avant, ces
+    /// boutons étaient à côté du total de la page (playlists et albums compris), qu'ils ne jouaient pas.
+    private var tracksHeader: some View {
+        HStack(spacing: 18) {
+            Text(tr("Titres")).font(.title3.bold())
+            Spacer(minLength: 0)
+            Button {
+                shuffleTaps.toggle()
+                if !player.shuffle { player.toggleShuffle() }
+                player.play(player.downloads, at: Int.random(in: player.downloads.indices))
+            } label: {
+                ShuffleIcon(on: shuffleTaps).foregroundStyle(Color.primary).frame(width: 40, height: 40).contentShape(Rectangle())
+            }
+            .accessibilityLabel(tr("Aléatoire"))
+            Button { player.play(player.downloads, at: 0) } label: {
+                Image(systemName: "play.fill").font(.system(size: 18, weight: .bold)).foregroundStyle(Theme.onAccent)
+                    .frame(width: 46, height: 46)
+                    .background(Theme.accent, in: Circle())
+            }
+            .accessibilityLabel(tr("Lecture"))
+        }
+        .buttonStyle(.pressable)
+    }
+
+    /// Playlists et albums téléchargés : une rangée de pochettes, avec le nombre de titres disponibles.
+    private var collections: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(tr("Playlists et albums")).font(.title3.bold())
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(player.downloadCollections, id: \.key) { collection in
+                        Button { openRoute(route(collection)) } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                CardArt(card: card(collection), side: 132)
+                                Text(title(collection)).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                Text(tr("%@/%@ titres", "\(collection.downloaded)", "\(collection.total)"))
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            .frame(width: 132, alignment: .leading)
+                        }
+                        .buttonStyle(.pressable)
+                        .contextMenu {
+                            Button(role: .destructive) { player.removeDownloadCollection(collection) } label: {
+                                Label(tr("Supprimer le téléchargement"), systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+            // Rangée bord à bord, comme celles de l'accueil.
+            .padding(.horizontal, -16)
         }
     }
 

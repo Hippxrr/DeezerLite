@@ -93,7 +93,13 @@ pub struct YearTopArtist {
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
 pub struct YearStats {
     pub year: u32,
-    /// Minutes, classement parmi les auditeurs, titres, artistes (avec les nouveaux).
+    /// Minutes d'écoute de l'année (0 : inconnues), pour les afficher aussi en heures.
+    pub minutes: u32,
+    /// « C'est 1 860 de plus que l'année dernière ».
+    pub minutes_note: Option<String>,
+    /// Classement parmi les auditeurs : « Top 4% des streamers sur Deezer ».
+    pub rank: Option<String>,
+    /// Titres et artistes (avec les nouveaux). Minutes et classement sont à part (voir plus haut).
     pub figures: Vec<YearFigure>,
     /// Moment de la journée, mois et jour de la semaine où tu écoutes le plus.
     pub habits: Vec<YearFigure>,
@@ -216,8 +222,16 @@ fn parse_year_stats(data: &Value) -> Option<YearStats> {
         cards.first().map(|c| first(c, "title")).and_then(|t| t.split_whitespace().find_map(|w| w.parse().ok())).unwrap_or(0)
     });
     // Jours d'écoute : en tête du calendrier, pas dans les chiffres (avant les deux à la fois).
-    let figures = ["minutes-streamed", "top-listeners", "total-tracks"].iter().filter_map(|id| figure(id)).collect();
-    let mut s = YearStats { year, figures, ..Default::default() };
+    // Minutes : le nombre du récap final (« 43521 »), sinon les chiffres du titre (« 43 521 minutes »).
+    let digits = |t: &str| t.chars().filter(char::is_ascii_digit).collect::<String>().parse::<u32>().ok();
+    let minutes = card("final-recap")
+        .and_then(|c| meta(c, "minuteListened").last().and_then(|v| digits(v)))
+        .or_else(|| card("minutes-streamed").and_then(|c| meta(c, "title").last().and_then(|v| digits(v))))
+        .unwrap_or(0);
+    let minutes_note = figure("minutes-streamed").and_then(|f| f.note);
+    let rank = figure("top-listeners").map(|f| f.value);
+    let figures = ["total-tracks"].iter().filter_map(|id| figure(id)).collect();
+    let mut s = YearStats { year, minutes, minutes_note, rank, figures, ..Default::default() };
     // Nouveaux artistes sous le nombre d'artistes (« Dont » / « 34 découvertes » : seuls, ils ne disaient rien).
     let found = figure("new-artists").map(|f| format!("{} {}", f.label, f.value).trim().to_owned());
     match figure("total-artists") {
@@ -470,10 +484,10 @@ mod tests {
         ] } } });
         let s = parse_year_stats(&v).unwrap();
         assert_eq!(s.year, 2026);
+        // Minutes lues dans le titre (pas de récap final ici), écart et classement à part.
+        assert_eq!((s.minutes, s.minutes_note.as_deref(), s.rank.as_deref()), (1234, Some("C'est 10 de plus"), Some("Top 5% des streamers")));
         // Carte non disponible (« available » à false) : laissée de côté.
         assert_eq!(s.figures, vec![
-            YearFigure { label: "Tu as streamé pendant".into(), value: "1 234 minutes".into(), note: Some("C'est 10 de plus".into()) },
-            YearFigure { label: "Tu es dans le".into(), value: "Top 5% des streamers".into(), note: None },
             // Nouveaux artistes rattachés au nombre d'artistes.
             YearFigure { label: "Tu as écouté".into(), value: "40 artistes".into(), note: Some("Dont 3 découvertes".into()) },
         ]);

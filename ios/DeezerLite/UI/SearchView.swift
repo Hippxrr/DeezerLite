@@ -416,9 +416,16 @@ private struct HistoryList: View {
                         .buttonStyle(.pressable)
                         .accessibilityLabel(tr("Retirer de l'historique"))
                     }
+                    // Disparition sur place, en fondu, pour chaque ligne.
+                    .transition(.opacity)
                 }
             }
             .padding(.horizontal, 16)
+            // Dernière ligne retirée : le bloc entier s'efface lui aussi sur place, toute la largeur gardée. Avant, pendant
+            // son départ, il était remis à la largeur de son contenu et glissait vers la droite, au lieu du fondu des
+            // autres lignes.
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .transition(.opacity)
         }
     }
 

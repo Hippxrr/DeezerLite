@@ -172,6 +172,8 @@ pub struct AccountInfo {
     pub offer: Option<String>,
     /// Compte personnel rattaché à une famille : prénom du titulaire.
     pub family_owner: Option<String>,
+    /// Playlist des titres aimés sur Deezer (0 : inconnue), pour copier son lien.
+    pub loved_playlist_id: u64,
 }
 
 /// « Mon année » : un chiffre du récap annuel, avec les mots de Deezer.
@@ -204,6 +206,11 @@ pub struct YearTopArtist {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct YearStats {
     pub year: u32,
+    /// Minutes d'écoute (0 : inconnues), affichées aussi en heures.
+    pub minutes: u32,
+    pub minutes_note: Option<String>,
+    /// « Top 4% des streamers sur Deezer ».
+    pub rank: Option<String>,
     pub figures: Vec<YearFigure>,
     pub habits: Vec<YearFigure>,
     /// En-tête du calendrier (jours d'écoute, jour record).
@@ -229,6 +236,9 @@ impl From<dz_api::YearStats> for YearStats {
         let items = |v: Vec<dz_api::YearItem>| v.into_iter().map(item).collect();
         Self {
             year: s.year,
+            minutes: s.minutes,
+            minutes_note: s.minutes_note,
+            rank: s.rank,
             figures: figures(s.figures),
             habits: figures(s.habits),
             calendar: s.calendar.map(figure),
@@ -392,6 +402,9 @@ pub struct Detail {
     /// comme collection téléchargée, sinon les titres manquants en disparaîtraient.
     #[uniffi(default = false)]
     pub offline: bool,
+    /// Playlist publique sur Deezer : son lien peut être partagé (les siennes, privées, non).
+    #[uniffi(default = false)]
+    pub is_public: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -945,7 +958,7 @@ impl Core {
     pub async fn account_info(&self) -> Option<AccountInfo> {
         let api = self.api.clone();
         let s = self.run(async move { api.session().await }).await.ok()??;
-        Some(AccountInfo { offer: s.offer, family_owner: s.family_owner })
+        Some(AccountInfo { offer: s.offer, family_owner: s.family_owner, loved_playlist_id: s.loved_playlist_id })
     }
 
     /// Profils que l'on peut ouvrir ; compte solo : le compte seul.
@@ -1105,6 +1118,7 @@ impl Core {
                 related: Vec::new(),
                 appears_on: Vec::new(),
                 offline: false,
+                is_public: false,
             }),
             Err(error) => self.offline_detail("loved".into(), 0).ok_or(error),
         }
@@ -1141,10 +1155,16 @@ impl Core {
         Ok(())
     }
 
-    /// Crée une playlist (privée) avec ces titres, éventuellement aucun ; renvoie son identifiant.
-    pub async fn playlist_create(&self, title: String, track_ids: Vec<i64>) -> Result<u64, CoreError> {
+    /// Crée une playlist, publique ou privée, avec ces titres, éventuellement aucun ; renvoie son identifiant.
+    pub async fn playlist_create(&self, title: String, is_public: bool, track_ids: Vec<i64>) -> Result<u64, CoreError> {
         let api = self.api.clone();
-        Ok(self.run(async move { api.playlist_create(&title, &track_ids).await }).await??)
+        Ok(self.run(async move { api.playlist_create(&title, is_public, &track_ids).await }).await??)
+    }
+
+    /// Rend une de ses playlists publique ou privée (titre et description gardés).
+    pub async fn playlist_set_public(&self, playlist_id: u64, is_public: bool) -> Result<(), CoreError> {
+        let api = self.api.clone();
+        Ok(self.run(async move { api.playlist_set_public(playlist_id, is_public).await }).await??)
     }
 
     /// Supprime définitivement une playlist de l'utilisateur.
@@ -1303,6 +1323,7 @@ impl Core {
             related: Vec::new(),
             appears_on: Vec::new(),
             offline: true,
+            is_public: false,
         };
         remember(&self.known, list);
         Some(out)
@@ -1891,6 +1912,7 @@ impl Core {
             related: cards(c.related),
             appears_on: cards(c.appears_on),
             offline: false,
+            is_public: c.public,
         };
         remember(&self.known, c.tracks);
         out

@@ -442,6 +442,9 @@ final class Player {
     }
 
     /// « Partager » : le lien deezer.com copié directement (avant, la feuille de partage d'iOS).
+    /// Lien de la playlist des titres aimés sur Deezer (connue une fois la session ouverte).
+    var lovedLink: URL? { account.flatMap { deezerLink(kind: "playlist", id: $0.lovedPlaylistId) } }
+
     func copyLink(_ url: URL) {
         UIPasteboard.general.string = url.absoluteString
         showToast(tr("Lien copié"))
@@ -1497,8 +1500,11 @@ final class Player {
             // Liste relue ; sinon, la même avec le nouveau profil marqué ouvert.
             let marked = profiles.map { var q = $0; q.current = q.id == p.id; return q }
             let fresh = try? await core.profiles()
+            // Session du nouveau profil : sa playlist de titres aimés (lien à copier). Avant, celle du profil d'avant restait.
+            let info = await core.accountInfo()
             guard loggedIn == true else { return } // déconnecté pendant ce temps
             profiles = fresh ?? marked
+            if let info { account = info }
             showToast(tr("Profil : %@", p.name))
             // Titres aimés téléchargés : ceux de ce profil (le cœur garde ceux de chaque profil à part). Relus hors du fil
             // principal : avec des milliers de titres, l'écran se figeait.
@@ -2773,15 +2779,31 @@ final class Player {
     /// Playlist dont la suppression attend la confirmation.
     var deletingPlaylist: Card?
 
-    /// Crée une playlist (avec ces titres, éventuellement aucun). `false` si Deezer refuse (message affiché).
+    /// Crée une playlist, publique ou privée (avec ces titres, éventuellement aucun). `false` si Deezer refuse (message
+    /// affiché). Avant, toujours privée.
     @discardableResult
-    func createPlaylist(_ title: String, with tracks: [Track] = []) async -> Bool {
+    func createPlaylist(_ title: String, public isPublic: Bool = false, with tracks: [Track] = []) async -> Bool {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let core, !name.isEmpty else { return false }
         do {
-            _ = try await core.playlistCreate(title: name, trackIds: tracks.map(\.id))
+            _ = try await core.playlistCreate(title: name, isPublic: isPublic, trackIds: tracks.map(\.id))
             showToast(tracks.isEmpty ? tr("Playlist « %@ » créée", name) : tr("Ajouté à « %@ »", name))
             await loadLibrary(0, force: true)
+            return true
+        } catch {
+            showToast(describe(error), seconds: 4)
+            return false
+        }
+    }
+
+    /// Rend une de ses playlists publique (lien partageable) ou privée. `true` si Deezer l'a fait ; sinon message affiché.
+    func setPlaylistPublic(_ id: UInt64, _ isPublic: Bool) async -> Bool {
+        guard let core else { return false }
+        do {
+            try await core.playlistSetPublic(playlistId: id, isPublic: isPublic)
+            // Page gardée en mémoire : relue à la prochaine ouverture, avec son nouveau statut.
+            forgetDetail(kind: "playlist", id: id)
+            showToast(isPublic ? tr("Playlist publique") : tr("Playlist privée"))
             return true
         } catch {
             showToast(describe(error), seconds: 4)

@@ -26,6 +26,8 @@ struct YearView: View {
     @State private var phase = Phase.loading
     /// Profil des données affichées : un autre profil ne voit pas le récap du précédent pendant le chargement.
     @State private var epoch = -1
+    /// Classement affiché : artistes, titres ou albums.
+    @State private var ranking = 0
 
     private enum Phase { case loading, empty, failed(String), ready }
 
@@ -72,79 +74,79 @@ struct YearView: View {
             .frame(maxWidth: .infinity).padding(.top, 30)
     }
 
+    /// Dans l'ordre : le temps d'écoute en grand (heures et minutes, écart avec l'an dernier, classement), les chiffres,
+    /// l'artiste n°1, les classements (un à la fois), le rythme (habitudes et calendrier), les moments forts et les genres.
+    /// Avant : tout à la suite, minutes seulement, trois longues listes, on s'y retrouvait mal.
     @ViewBuilder
     private func content(_ s: YearStats) -> some View {
-        VStack(spacing: 2) {
-            Text("My Deezer Year").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-            // Année introuvable dans la réponse : pas de « 0 ».
-            if s.year > 0 { Text(String(s.year)).font(.title.weight(.heavy)) }
-        }
-        .frame(maxWidth: .infinity)
+        hero(s)
 
-        if !s.figures.isEmpty {
+        let numbers = s.figures + (s.calendar.map { [$0] } ?? [])
+        if !numbers.isEmpty {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                ForEach(Array(s.figures.enumerated()), id: \.offset) { _, f in tile(f) }
+                ForEach(Array(numbers.enumerated()), id: \.offset) { _, f in tile(f) }
             }
         }
 
-        // Total des jours affiché même si Deezer ne donne pas le détail jour par jour (il n'est plus dans les chiffres).
-        if s.calendar != nil || !s.days.isEmpty { calendar(s) }
-
-        if !s.habits.isEmpty {
-            section(tr("Tes habitudes")) {
-                VStack(spacing: 0) {
-                    ForEach(Array(s.habits.enumerated()), id: \.offset) { i, h in
-                        if i > 0 { Divider().padding(.leading, 14) }
-                        HStack {
-                            Text(h.label).font(.subheadline).foregroundStyle(.secondary)
-                            Spacer(minLength: 12)
-                            // Majuscule au début seulement (« L'après-midi », pas « L'Après-Midi »).
-                            Text(h.value.prefix(1).uppercased() + h.value.dropFirst()).font(.subheadline.weight(.semibold))
-                        }
-                        .padding(14)
-                    }
-                }
-                .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            }
+        if let top = s.topArtist {
+            section(tr("Ton artiste n°1")) { topArtist(top) }
         }
 
-        if !s.topArtists.isEmpty || s.topArtist != nil {
-            section(tr("Tes artistes de l'année")) {
-                if let top = s.topArtist { topArtist(top) }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 14) {
-                        ForEach(Array(s.topArtists.enumerated()), id: \.offset) { i, a in
-                            VStack(spacing: 6) {
-                                CoverView(url: a.pictureUrl, side: 96, round: true)
-                                Text("\(i + 1). \(a.title)").font(.subheadline.weight(.semibold)).lineLimit(1)
-                                Text(a.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        if !s.topArtists.isEmpty || !s.topTracks.isEmpty || !s.topAlbums.isEmpty { rankings(s) }
+
+        if !s.habits.isEmpty || !s.days.isEmpty {
+            section(tr("Ton rythme")) {
+                VStack(spacing: 12) {
+                    if !s.habits.isEmpty {
+                        VStack(spacing: 0) {
+                            ForEach(Array(s.habits.enumerated()), id: \.offset) { i, h in
+                                if i > 0 { Divider().padding(.leading, 14) }
+                                HStack {
+                                    Text(h.label).font(.subheadline).foregroundStyle(.secondary)
+                                    Spacer(minLength: 12)
+                                    // Majuscule au début seulement (« L'après-midi », pas « L'Après-Midi »).
+                                    Text(h.value.prefix(1).uppercased() + h.value.dropFirst()).font(.subheadline.weight(.semibold))
+                                }
+                                .padding(14)
                             }
-                            .frame(width: 104)
                         }
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
+                    if !s.days.isEmpty { calendar(s) }
                 }
             }
         }
-
-        if !s.topTracks.isEmpty { ranking(tr("Tes titres de l'année"), s.topTracks) }
-        if !s.topAlbums.isEmpty { ranking(tr("Tes albums de l'année"), s.topAlbums) }
 
         if !s.moments.isEmpty {
             section(tr("Tes moments forts")) {
-                VStack(spacing: 10) {
-                    ForEach(Array(s.moments.enumerated()), id: \.offset) { _, m in moment(m) }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 12) {
+                        ForEach(Array(s.moments.enumerated()), id: \.offset) { _, m in moment(m).frame(width: 270) }
+                    }
+                    .padding(.horizontal, 16)
                 }
+                .padding(.horizontal, -16) // rangée bord à bord
             }
         }
 
         if !s.genres.isEmpty || s.topGenre != nil {
             section(s.genresTitle ?? tr("Tes genres")) {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
                     if let top = s.topGenre {
                         Text(tr("Ton genre n°1 : %@", top)).font(.subheadline.weight(.semibold))
                     }
                     if !s.genres.isEmpty {
-                        Text(s.genres.joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(s.genres, id: \.self) { g in
+                                    Text(g).font(.footnote.weight(.semibold))
+                                        .padding(.horizontal, 12).padding(.vertical, 7)
+                                        .background(g == s.topGenre ? Theme.accent.opacity(0.3) : Theme.card, in: Capsule())
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                        .padding(.horizontal, -16)
                     }
                 }
             }
@@ -152,6 +154,68 @@ struct YearView: View {
 
         Text(tr("Statistiques officielles de Deezer (My Deezer Year), mises à jour par Deezer."))
             .font(.caption).foregroundStyle(.tertiary)
+    }
+
+    /// Le temps d'écoute en grand : heures, puis minutes exactes, écart avec l'an dernier et classement parmi les auditeurs.
+    private func hero(_ s: YearStats) -> some View {
+        let locale = LanguageStore.shared.locale
+        let hours = Int((Double(s.minutes) / 60).rounded()).formatted(.number.locale(locale))
+        let minutes = Int(s.minutes).formatted(.number.locale(locale))
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(s.year > 0 ? "MY DEEZER YEAR \(String(s.year))" : "MY DEEZER YEAR")
+                .font(.caption.weight(.heavy)).tracking(1.2).opacity(0.85)
+            if s.minutes > 0 {
+                Text("\(hours) h").font(.system(size: 58, weight: .black)).lineLimit(1).minimumScaleFactor(0.6)
+                Text(tr("d'écoute · %@ minutes", minutes)).font(.subheadline.weight(.semibold)).opacity(0.9)
+            }
+            if let note = s.minutesNote { Text(note).font(.footnote).opacity(0.8) }
+            if let rank = s.rank {
+                Text(rank).font(.footnote.weight(.bold))
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(.white.opacity(0.2), in: Capsule())
+                    .padding(.top, 6)
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(20)
+        .background(LinearGradient(colors: [Theme.accent, Theme.accent.opacity(0.55)], startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    /// Classements : artistes, titres ou albums, un à la fois (choix en haut). Avant, les trois à la suite.
+    @ViewBuilder
+    private func rankings(_ s: YearStats) -> some View {
+        // Nom, lignes, et photos rondes (artistes).
+        let lists: [(String, [YearItem], Bool)] = [(tr("Artistes"), s.topArtists, true), (tr("Titres"), s.topTracks, false),
+                                                   (tr("Albums"), s.topAlbums, false)].filter { !$0.1.isEmpty }
+        let shown = min(ranking, lists.count - 1)
+        section(tr("Tes classements")) {
+            VStack(spacing: 10) {
+                if lists.count > 1 {
+                    Picker(tr("Tes classements"), selection: $ranking) {
+                        ForEach(Array(lists.enumerated()), id: \.offset) { i, l in Text(l.0).tag(i) }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                let round = lists[shown].2
+                VStack(spacing: 4) {
+                    ForEach(Array(lists[shown].1.enumerated()), id: \.offset) { i, t in
+                        HStack(spacing: 12) {
+                            Text("\(i + 1)").font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
+                            CoverView(url: t.pictureUrl, side: 48, radius: 8, round: round)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(t.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                if !t.subtitle.isEmpty { Text(t.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                            }
+                            Spacer(minLength: 8)
+                            Text(t.detail).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+        }
     }
 
     /// Chiffre de l'année : l'intitulé de Deezer au-dessus, la valeur en grand, sa précision dessous.
@@ -175,13 +239,6 @@ struct YearView: View {
         // suivie : les carrés gardaient l'ancienne couleur jusqu'au rechargement, quand les cartes avaient la nouvelle.
         let accent = Theme.accent
         return VStack(alignment: .leading, spacing: 12) {
-            if let c = s.calendar {
-                VStack(alignment: .leading, spacing: 2) {
-                    if !c.label.isEmpty { Text(c.label).font(.subheadline).foregroundStyle(.secondary) }
-                    Text(c.value).font(.title3.weight(.heavy)).foregroundStyle(Theme.accent)
-                    if let note = c.note { Text(note).font(.caption).foregroundStyle(.secondary) }
-                }
-            }
             if !s.days.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(months, id: \.month) { m in
@@ -273,7 +330,6 @@ struct YearView: View {
             HStack(spacing: 14) {
                 CoverView(url: t.artist.pictureUrl, side: 72, round: true)
                 VStack(alignment: .leading, spacing: 2) {
-                    if !t.artist.label.isEmpty { Text(t.artist.label).font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
                     Text(t.artist.title).font(.title3.weight(.heavy)).lineLimit(1)
                     if !t.artist.subtitle.isEmpty { Text(t.artist.subtitle).font(.caption).foregroundStyle(Theme.accent) }
                 }
@@ -291,27 +347,6 @@ struct YearView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    /// Classement (titres, albums) : place, pochette, nom, artiste, et écoutes ou durée.
-    private func ranking(_ title: String, _ items: [YearItem]) -> some View {
-        section(title) {
-            VStack(spacing: 4) {
-                ForEach(Array(items.enumerated()), id: \.offset) { i, t in
-                    HStack(spacing: 12) {
-                        Text("\(i + 1)").font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
-                        CoverView(url: t.pictureUrl, side: 48, radius: 8)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(t.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                            if !t.subtitle.isEmpty { Text(t.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                        }
-                        Spacer(minLength: 8)
-                        Text(t.detail).font(.caption).foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 4)
-                }
-            }
-        }
     }
 
     /// Moment de l'année (premier titre, titre en boucle, superfan…), avec les mots de Deezer.

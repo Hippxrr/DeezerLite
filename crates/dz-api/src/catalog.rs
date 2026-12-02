@@ -87,6 +87,9 @@ pub struct Collection {
     pub id: u64,
     /// Playlist créée par l'utilisateur lui-même : on peut en retirer des titres.
     pub owned: bool,
+    /// Playlist publique (« STATUS » 0) ou collaborative (2) sur Deezer : son lien peut être partagé. Privée (1) ou autre
+    /// page : `false`.
+    pub public: bool,
     pub title: String,
     pub subtitle: String,
     pub cover_url: Option<String>,
@@ -322,6 +325,12 @@ fn tracks(items: &[Value]) -> Vec<TrackInfo> {
         .filter_map(|x| RawTrack::deserialize(x).ok())
         .map(Into::into)
         .collect()
+}
+
+/// « STATUS » d'une playlist (0 publique, 1 privée, 2 collaborative), nombre ou texte ; absent : `None` (jamais pris
+/// pour « publique »).
+fn playlist_status(d: &Value) -> Option<u64> {
+    d.get("STATUS").and_then(|s| s.as_u64().or_else(|| s.as_str()?.trim().parse().ok()))
 }
 
 fn playlist_cards(items: &[Value], uid: u64) -> Vec<Card> {
@@ -701,6 +710,7 @@ impl DeezerClient {
         let md5 = vs(d.get("COVER").unwrap_or(&Value::Null), "MD5");
         let cover_type = vs(d.get("COVER").unwrap_or(&Value::Null), "TYPE");
         Ok(Collection {
+            public: false,
             owned: false,
             kind: "mix".into(),
             id: 0,
@@ -925,6 +935,7 @@ impl DeezerClient {
             "mp3" => {
                 let t = self.personal_songs().await?;
                 Ok(Collection {
+                    public: false,
                     owned: false,
                     kind: kind.into(),
                     id: 0,
@@ -941,6 +952,7 @@ impl DeezerClient {
             "loved" => {
                 let t = self.loved_tracks().await?;
                 Ok(Collection {
+                    public: false,
                     owned: false,
                     kind: kind.into(),
                     id: 0,
@@ -1016,6 +1028,8 @@ impl DeezerClient {
                 };
                 Ok(Collection {
                     owned,
+                    // Collaborative (2) : visible par les autres aussi, comme une publique.
+                    public: matches!(playlist_status(&d), Some(0) | Some(2)),
                     kind: kind.into(),
                     id,
                     title: vs(&d, "TITLE"),
@@ -1038,6 +1052,7 @@ impl DeezerClient {
                     .await?;
                 let d = r.get("DATA").cloned().unwrap_or(Value::Null);
                 Ok(Collection {
+                    public: false,
                     owned: false,
                     kind: kind.into(),
                     id,
@@ -1099,6 +1114,7 @@ impl DeezerClient {
                     .or_else(|| releases.first().cloned());
 
                 Ok(Collection {
+                    public: false,
                     owned: false,
                     kind: kind.into(),
                     id,
@@ -1190,6 +1206,27 @@ impl DeezerClient {
         Ok(Some(Lyrics { synced: false, lines, copyright, source: "deezer" }))
     }
 
+    /// Rend une de ses playlists publique ou privée. Deezer efface la description si elle n'est pas renvoyée (vérifié) :
+    /// titre et description actuels sont relus puis renvoyés tels quels.
+    pub async fn playlist_set_public(&self, playlist_id: u64, public: bool) -> Result<()> {
+        let page: Value = self
+            .gw("deezer.pagePlaylist", &json!({ "playlist_id": playlist_id.to_string(), "nb": 0, "start": 0, "lang": "fr", "tab": 0, "header": true }))
+            .await?;
+        let d = page.get("DATA").cloned().unwrap_or(Value::Null);
+        let title = vs(&d, "TITLE");
+        if title.is_empty() {
+            return Err(DeezerError::EmptyResults);
+        }
+        let _: Value = self
+            .gw(
+                "playlist.update",
+                &json!({ "playlist_id": playlist_id.to_string(), "title": title, "description": vs(&d, "DESCRIPTION"),
+                         "status": if public { 0 } else { 1 } }),
+            )
+            .await?;
+        Ok(())
+    }
+
     /// Supprime définitivement une playlist de l'utilisateur.
     pub async fn playlist_delete(&self, playlist_id: u64) -> Result<()> {
         let _: Value = self.gw("playlist.delete", &json!({ "playlist_id": playlist_id.to_string() })).await?;
@@ -1215,11 +1252,12 @@ impl DeezerClient {
         Ok(())
     }
 
-    /// Crée une playlist (privée) contenant éventuellement des titres ; renvoie son identifiant.
-    pub async fn playlist_create(&self, title: &str, track_ids: &[i64]) -> Result<u64> {
+    /// Crée une playlist, publique ou privée, contenant éventuellement des titres ; renvoie son identifiant.
+    pub async fn playlist_create(&self, title: &str, public: bool, track_ids: &[i64]) -> Result<u64> {
         let songs: Vec<Value> = track_ids.iter().map(|id| json!([id.to_string(), 0])).collect();
+        let status = if public { 0 } else { 1 };
         let r: Value = self
-            .gw("playlist.create", &json!({ "title": title, "description": "", "status": 1, "songs": songs }))
+            .gw("playlist.create", &json!({ "title": title, "description": "", "status": status, "songs": songs }))
             .await?;
         let id = match &r {
             Value::Number(n) => n.as_u64().unwrap_or(0),
@@ -1257,6 +1295,21 @@ impl DeezerClient {
         body.insert(key.into(), Value::String(id.to_string()));
         let _: Value = self.gw(method, &Value::Object(body)).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::playlist_status;
+    use serde_json::json;
+
+    #[test]
+    fn playlist_status_is_read_as_number_or_text() {
+        assert_eq!(playlist_status(&json!({ "STATUS": 0 })), Some(0));
+        assert_eq!(playlist_status(&json!({ "STATUS": "1" })), Some(1));
+        // Absent ou illisible : inconnu, pas « publique ».
+        assert_eq!(playlist_status(&json!({})), None);
+        assert_eq!(playlist_status(&json!({ "STATUS": null })), None);
     }
 }
 
