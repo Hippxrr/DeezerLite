@@ -25,6 +25,8 @@ final class CoverLoader: @unchecked Sendable {
     private let lock = NSLock()
     /// Téléchargements en cours : deux vues qui veulent la même image n'en font qu'un.
     private var running: [String: Task<UIImage?, Never>] = [:]
+    /// Fonds pleine largeur en cours de calcul, par clé (sous `lock`, voir `bleedBackdrop`).
+    private var bleeding: [String: Task<UIImage?, Never>] = [:]
     /// Adresses pour lesquelles Deezer n'a renvoyé que son image vide (pochette supprimée chez lui), sous `lock`.
     private var empty: Set<String> = []
 
@@ -219,9 +221,9 @@ final class CoverLoader: @unchecked Sendable {
     /// Fond déjà fait (voir `backdrop` et `bleedBackdrop`), lu tout de suite : le lecteur s'ouvre avec son fond, sans
     /// passer par le noir le temps d'aller le chercher.
     func cachedBackdrop(url: String, saturation: CGFloat = 1, tall: CGFloat? = nil, inset: CGFloat = 0, zoom: CGFloat = 1,
-                        classic: Bool = false, center: CGFloat = 0.5) -> UIImage? {
+                        classic: Bool = false, center: CGFloat = 0.5, soft: Bool = false) -> UIImage? {
         let test = Self.blurLevels
-        let key = tall.map { "\($0)|\(inset)|\(zoom)|\(classic)|\(center)|\(test.start)|\(test.max)|\(url)" }
+        let key = tall.map { "\($0)|\(inset)|\(zoom)|\(classic)|\(center)|\(test.start)|\(test.max)|\(url)\(soft ? "|soft" : "")" }
             ?? (saturation == 1 ? url : "\(saturation)|\(url)")
         return backdrops.object(forKey: key as NSString)
     }
@@ -273,11 +275,50 @@ final class CoverLoader: @unchecked Sendable {
                 CGFloat(d.object(forKey: "bleedBlurMax") as? Double ?? 90) / 100)
     }
 
+    /// `soft` : le même fond, flouté en entier (paroles et file ouvertes).
     func bleedBackdrop(url: String, download: Bool, tall: CGFloat, inset: CGFloat, zoom: CGFloat = 1, classic: Bool = false,
-                       center: CGFloat = 0.5) async -> UIImage? {
+                       center: CGFloat = 0.5, soft: Bool = false) async -> UIImage? {
         let test = Self.blurLevels
-        let key = "\(tall)|\(inset)|\(zoom)|\(classic)|\(center)|\(test.start)|\(test.max)|\(url)" as NSString
-        if let hit = backdrops.object(forKey: key) { return hit }
+        let key = "\(tall)|\(inset)|\(zoom)|\(classic)|\(center)|\(test.start)|\(test.max)|\(url)\(soft ? "|soft" : "")"
+        if let hit = backdrops.object(forKey: key as NSString) { return hit }
+        // Déjà en cours : le même calcul est attendu, pas refait. Avant, à chaque titre, le fond net était calculé deux fois en
+        // même temps (pour lui-même et comme départ du fond flouté) : il arrivait plus tard.
+        let task: Task<UIImage?, Never> = lock.withLock {
+            if let existing = bleeding[key] { return existing }
+            let task = Task {
+                await self.makeBleedBackdrop(key: key as NSString, url: url, download: download, tall: tall, inset: inset, zoom: zoom,
+                                             classic: classic, center: center, soft: soft)
+            }
+            bleeding[key] = task
+            return task
+        }
+        let image = await task.value
+        lock.withLock { if bleeding[key] == task { bleeding[key] = nil } }
+        return image
+    }
+
+    private func makeBleedBackdrop(key: NSString, url: String, download: Bool, tall: CGFloat, inset: CGFloat, zoom: CGFloat,
+                                   classic: Bool, center: CGFloat, soft: Bool) async -> UIImage? {
+        let test = Self.blurLevels
+        if soft {
+            // Fait une fois par titre, à partir du fond net, hors du thread principal. Avant, flouté en direct par l'interface,
+            // avec un rayon qui changeait à chaque image de la transition vers les paroles ou la file : un flou de tout l'écran
+            // refait à chaque image, l'ouverture tombait à 20 images/s.
+            guard let sharp = await bleedBackdrop(url: url, download: download, tall: tall, inset: inset, zoom: zoom,
+                                                  classic: classic, center: center)?.cgImage else { return nil }
+            let context = blurContext
+            let blurred: UIImage? = await Task.detached(priority: .userInitiated) {
+                let input = CIImage(cgImage: sharp)
+                // Bords étendus avant le flou : pas de halo sombre sur les bords. Rayon : celui d'avant (40 pt, l'image fait à
+                // peu près la largeur de l'écran en points).
+                let smooth = input.clampedToExtent().applyingGaussianBlur(sigma: 40).cropped(to: input.extent)
+                guard let out = context.createCGImage(smooth, from: input.extent) else { return nil }
+                return UIImage(cgImage: out)
+            }.value
+            guard let blurred else { return nil }
+            backdrops.setObject(blurred, forKey: key)
+            return blurred
+        }
         let inMemory = anyCached(url: url).flatMap { ($0.cgImage?.width ?? 0) >= 400 ? $0 : nil }
         let picture: UIImage?
         if let inMemory { picture = inMemory } else if download { picture = await image(url: url, pixels: 500) } else { return nil }

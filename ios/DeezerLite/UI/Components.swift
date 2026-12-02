@@ -752,19 +752,27 @@ struct DownloadCollectionMenu: View {
     @Environment(Player.self) private var player
     let card: Card
 
+    /// Phrases entières, chacune traduite. Avant, la phrase était faite avec le nom de la collection inséré dedans : aucune
+    /// traduction ne la trouvait, le menu restait en français en anglais et en espagnol.
+    private func title(downloaded: Bool) -> String {
+        switch card.kind {
+        case "album": downloaded ? tr("Supprimer l’album des téléchargements") : tr("Télécharger l’album")
+        case "loved": downloaded ? tr("Supprimer les titres aimés des téléchargements") : tr("Télécharger les titres aimés")
+        default: downloaded ? tr("Supprimer la playlist des téléchargements") : tr("Télécharger la playlist")
+        }
+    }
+
     var body: some View {
         if ["album", "playlist", "loved"].contains(card.kind) {
             let downloaded = player.downloadedCollection(kind: card.kind, id: card.id) != nil
             let preparing = player.isPreparingDownload(card)
-            let subject = card.kind == "album" ? "l’album" : card.kind == "loved" ? "les titres aimés" : "la playlist"
             if preparing {
                 // Déjà demandé, la liste des titres arrive de Deezer : pas de second lancement.
                 Button {} label: { Label(tr("Préparation du téléchargement…"), systemImage: "hourglass") }
                     .disabled(true)
             } else {
                 Button(role: downloaded ? .destructive : nil) { player.toggleDownload(card) } label: {
-                    Label(tr(downloaded ? "Supprimer \(subject) des téléchargements" : "Télécharger \(subject)"),
-                          systemImage: downloaded ? "trash" : "arrow.down.circle")
+                    Label(title(downloaded: downloaded), systemImage: downloaded ? "trash" : "arrow.down.circle")
                 }
             }
         }

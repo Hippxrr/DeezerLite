@@ -575,14 +575,18 @@ struct DetailView: View {
         count == 1 ? tr("1 titre") : tr("%@ titres", "\(count)")
     }
 
-    /// Retiré de l'écran tout de suite (la ligne s'efface, voir `TrackList`) ; remis à sa place si Deezer refuse.
+    /// Retiré de l'écran tout de suite (la ligne s'efface, voir `TrackList`) ; remis à sa place si Deezer refuse. Toutes ses
+    /// places : Deezer ne reçoit que le titre, et la copie gardée par l'app le retire aussi partout (voir
+    /// `Player.removeFromPlaylist`). Avant, seule sa première place : retirer le second exemplaire effaçait la ligne du dessus.
     private func remove(_ track: Track) {
-        guard let d = detail, let at = d.tracks.firstIndex(where: { $0.id == track.id }) else { return }
-        detail?.tracks.remove(at: at)
+        guard let d = detail else { return }
+        let places = d.tracks.indices.filter { d.tracks[$0].id == track.id }
+        guard !places.isEmpty else { return }
+        detail?.tracks.removeAll { $0.id == track.id }
         Task {
             guard !(await player.removeFromPlaylist(d.id, track)) else { return }
             if detail?.tracks.contains(where: { $0.id == track.id }) == false {
-                detail?.tracks.insert(track, at: min(at, detail?.tracks.count ?? 0))
+                for at in places { detail?.tracks.insert(track, at: min(at, detail?.tracks.count ?? 0)) }
             }
         }
     }

@@ -2169,14 +2169,15 @@ final class Player {
         // Titres pas encore sortis ou retirés : hors de la file (Deezer les refuse, la lecture s'arrêtait dessus). Le titre
         // demandé lui-même indisponible (« Lecture » d'un album dont le 1er titre n'est pas sorti) : le suivant lisible.
         if tracks.contains(where: \.unavailable) {
-            let order = Array(tracks[index...]) + Array(tracks[..<index])
-            guard let start = order.first(where: { !$0.unavailable }) else {
+            let count = tracks.count
+            guard let shift = (0..<count).first(where: { !tracks[(index + $0) % count].unavailable }) else {
                 showToast(tr("Pas encore disponible sur Deezer"))
                 return
             }
-            let playable = tracks.filter { !$0.unavailable }
-            guard let at = playable.firstIndex(where: { $0.id == start.id }) else { return }
-            play(playable, at: at)
+            // Place comptée parmi les titres lisibles qui le précèdent. Avant, retrouvée par son identifiant : un titre en double
+            // dans la liste lançait son premier exemplaire, pas celui touché.
+            let start = (index + shift) % count
+            play(tracks.filter { !$0.unavailable }, at: tracks[..<start].filter { !$0.unavailable }.count)
             return
         }
         guard let core else { return }

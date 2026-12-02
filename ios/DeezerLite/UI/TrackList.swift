@@ -306,9 +306,16 @@ private struct TrackCollection: UIViewRepresentable {
             list = page.list
             filtered = page.filtered
 
-            // Place de chaque titre affiché dans la liste lue (seulement pendant une recherche, sinon la même).
-            let position: [Int64: Int] = tracks.count == list.count ? [:]
-                : Dictionary(list.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { earliest, _ in earliest })
+            // Place de chaque titre affiché dans la liste lue (seulement pendant une recherche, sinon la même). Par « titre +
+            // nième apparition », comme les lignes : un doublon est trouvé ou écarté avec l'autre, dans le même ordre. Avant, par
+            // titre seul : toucher le second exemplaire dans les résultats lançait le premier.
+            var places: [Int64: Int] = [:]
+            let position: [String: Int] = tracks.count == list.count ? [:]
+                : Dictionary(uniqueKeysWithValues: list.enumerated().map { (i, t) -> (String, Int) in
+                    let nth = places[t.id, default: 0]
+                    places[t.id] = nth + 1
+                    return ("\(t.id)-\(nth)", i)
+                })
             // CD inconnu pour certains titres (copie hors ligne en partie téléchargée avant que l'app note les CD) : ni
             // « CD 0 » ni numéros mélangés, une seule numérotation.
             let disks = Set(tracks.map(\.disk))
@@ -333,7 +340,7 @@ private struct TrackCollection: UIViewRepresentable {
                     counts[disk, default: 0] += 1
                     number = counts[disk]
                 }
-                let index = position[t.id] ?? i
+                let index = position[id] ?? i
                 rows[id] = Row(track: t, index: index, number: number)
                 if rowAt[index] == nil { rowAt[index] = id }
                 trackItems.append(id)

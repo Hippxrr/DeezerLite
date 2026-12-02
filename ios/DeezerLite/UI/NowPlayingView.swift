@@ -753,6 +753,10 @@ struct NowPlayingView: View {
     @State private var heldActive: Bool?
     /// Paroles ou file affichées sous l'en-tête : posées une fois la pochette arrivée sur la vignette (voir `show`).
     @State private var shownPanel: Panel = .cover
+    /// Appuis sur Paroles, File ou la vignette : une pose de paroles ou de file prévue par un appui dépassé est abandonnée.
+    @State private var panelTaps = 0
+    /// Départ de la pochette vers la vignette : paroles ou file sont posées 0,28 s après.
+    @State private var leftCover = Date.distantPast
     var body: some View {
         GeometryReader { geo in
             // Pochette normale presque bord à bord, comme Apple Music (avant : 48 pt de marge, 42 % de la hauteur au plus).
@@ -899,18 +903,24 @@ struct NowPlayingView: View {
         if fullBleed, let fit = bleedFit(geo) {
             let url = player.cover(player.current)
             let _ = focusFound // relu une fois le sujet trouvé
-            Backdrop(url: url, open: player.showFullPlayer, tall: fit.tall, inset: fit.inset, zoom: fit.zoom,
-                     classic: bleedShape == .whole,
-                     center: cropping ? CoverLoader.cropCenter(focus: url.flatMap { CoverLoader.shared.cachedFocus(url: $0) }, zoom: fit.zoom) : 0.5,
-                     blurred: !shown)
-                .animation(.easeInOut(duration: 0.3), value: shown)
-                // Sujet pas encore connu (titre lancé sans passer par le carrousel) : cherché ici, puis le fond est refait.
-                // Toujours attendu puis relu, même déjà trouvé : avant, s'il l'était entre le dessin du lecteur et le début de
-                // cette tâche (par la pochette nette), le fond restait centré sous une pochette décalée.
-                .task(id: "\(url ?? "")|\(cropping)") {
-                    guard cropping, let url else { return }
-                    if await CoverLoader.shared.focus(url: url) != nil, !Task.isCancelled { focusFound += 1 }
-                }
+            let center = cropping ? CoverLoader.cropCenter(focus: url.flatMap { CoverLoader.shared.cachedFocus(url: $0) }, zoom: fit.zoom) : 0.5
+            ZStack {
+                Backdrop(url: url, open: player.showFullPlayer, tall: fit.tall, inset: fit.inset, zoom: fit.zoom,
+                         classic: bleedShape == .whole, center: center)
+                // Paroles ou file : sa version floutée, faite d'avance à chaque titre, posée en fondu par-dessus. Avant, le fond
+                // était flouté en direct pendant la transition (voir `CoverLoader.bleedBackdrop`).
+                Backdrop(url: url, open: player.showFullPlayer, tall: fit.tall, inset: fit.inset, zoom: fit.zoom,
+                         classic: bleedShape == .whole, center: center, blurred: true)
+                    .opacity(shown ? 0 : 1)
+            }
+            .animation(.easeInOut(duration: 0.3), value: shown)
+            // Sujet pas encore connu (titre lancé sans passer par le carrousel) : cherché ici, puis le fond est refait.
+            // Toujours attendu puis relu, même déjà trouvé : avant, s'il l'était entre le dessin du lecteur et le début de
+            // cette tâche (par la pochette nette), le fond restait centré sous une pochette décalée.
+            .task(id: "\(url ?? "")|\(cropping)") {
+                guard cropping, let url else { return }
+                if await CoverLoader.shared.focus(url: url) != nil, !Task.isCancelled { focusFound += 1 }
+            }
         }
     }
 
@@ -1164,16 +1174,34 @@ struct NowPlayingView: View {
     /// au moment de l'appui, en même temps que tout le reste : la première image de la transition prenait du retard (2 à 3
     /// images sautées, la pochette partait d'un coup). Les paroles sont demandées dès l'appui.
     private func show(_ target: Panel) {
+        panelTaps &+= 1
+        let tap = panelTaps
         if panel == .cover {
             if heldActive == nil { heldActive = player.isPlaying || player.loading }
             shownPanel = .cover
-            if target == .lyrics, let track = player.current, track.id != 0 { Task { _ = try? await player.lyrics(track) } }
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(280))
-                if panel == target { shownPanel = target }
+            leftCover = Date()
+        }
+        if target == .lyrics, let track = player.current, track.id != 0 { Task { _ = try? await player.lyrics(track) } }
+        // File : pochettes des premières lignes préparées dès l'appui (aussi en venant des paroles). Avant, chargées une fois
+        // la file affichée, pendant son fondu : elles apparaissaient une à une (scintillement).
+        if target == .queue {
+            let covers = player.queue.dropFirst(player.queueIndex + 1).prefix(15)
+                .compactMap { player.mp3Cover($0) ?? player.coverFixes[$0.id] ?? $0.coverUrl }
+            CoverLoader.shared.prefetch(covers, pixels: Int(44 * UIScreen.main.scale))
+        }
+        if target != .cover {
+            // Pochette encore en route (paroles -> file pendant le trajet, ou pochette -> paroles -> pochette -> paroles) :
+            // posées à son arrivée, par le dernier appui seulement. Avant, une pose prévue par un appui dépassé, ou le
+            // changement paroles <-> file en route, les mettait par-dessus la pochette qui bougeait encore.
+            let wait = 0.28 - Date().timeIntervalSince(leftCover)
+            if shownPanel != .cover || wait <= 0 {
+                shownPanel = target
+            } else {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(wait))
+                    if panelTaps == tap { shownPanel = target }
+                }
             }
-        } else if target != .cover {
-            shownPanel = target
         }
         withAnimation(.spring(response: 0.3, dampingFraction: 1)) { panel = target } completion: {
             if panel == .cover { heldActive = nil }
@@ -1577,7 +1605,7 @@ private struct Backdrop: View {
     var tall: CGFloat? = nil
     /// Hauteur de la barre d'état (heure, batterie) / largeur de l'écran : la pochette pleine largeur commence juste dessous.
     var inset: CGFloat = 0
-    /// Pochette pleine largeur, paroles ou file ouvertes : fond flouté et assombri pour le texte (même image, rien à refaire).
+    /// Pochette pleine largeur, paroles ou file ouvertes : fond flouté (image faite d'avance) et assombri pour le texte.
     var blurred = false
     /// Hauteur de la pochette pleine largeur / largeur de l'écran (plus haute que large : coupée sur les côtés).
     var zoom: CGFloat = 1
@@ -1611,7 +1639,7 @@ private struct Backdrop: View {
         self.blurred = blurred
         // Fond déjà prêt : affiché dès la première image (le lecteur présenté par iOS est construit à l'ouverture).
         _top = State(initialValue: url.flatMap { CoverLoader.shared.cachedBackdrop(url: $0, saturation: tall == nil ? 1.15 : 1, tall: tall, inset: inset, zoom: zoom,
-                                                                                   classic: classic, center: center) })
+                                                                                   classic: classic, center: center, soft: blurred) })
     }
 
     var body: some View {
@@ -1622,8 +1650,6 @@ private struct Backdrop: View {
                 if let top { layer(top).opacity(topOpacity) }
             }
             .opacity(shown)
-            // Bords opaques : sans eux, le flou rendait les bords de l'écran transparents (fond noir dessous).
-            .blur(radius: blurred ? 40 : 0, opaque: true)
             // Voile sombre : les couleurs restent présentes mais les écarts de clarté sont atténués. Pochette pleine largeur :
             // aucun voile jusqu'au bas de la pochette (elle n'en a pas : sur une pochette claire, la jonction faisait une bande
             // sombre), puis il s'assombrit peu à peu sous le titre et les boutons.
@@ -1646,7 +1672,7 @@ private struct Backdrop: View {
             func make() async -> UIImage? {
                 if let tall {
                     return await CoverLoader.shared.bleedBackdrop(url: url, download: open, tall: tall, inset: inset, zoom: zoom, classic: classic,
-                                                                  center: center)
+                                                                  center: center, soft: blurred)
                 }
                 return await CoverLoader.shared.backdrop(url: url, download: open, saturation: 1.15)
             }
