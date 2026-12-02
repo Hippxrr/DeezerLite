@@ -747,8 +747,6 @@ struct NowPlayingView: View {
     @State private var titleTop: CGFloat = 0
     /// Haut de la grande pochette, mesuré : point de départ de son passage vers la vignette (voir `toThumb`).
     @State private var coverTop: CGFloat = 0
-    /// Titre et boutons qui passent de sous la pochette à l'en-tête des paroles et de la file, et inversement.
-    @Namespace private var morph
     var body: some View {
         GeometryReader { geo in
             // Pochette normale presque bord à bord, comme Apple Music (avant : 48 pt de marge, 42 % de la hauteur au plus).
@@ -764,12 +762,19 @@ struct NowPlayingView: View {
             VStack(spacing: 0) {
                 Color.clear.frame(height: 21) // marge du haut (le lecteur se ferme en le tirant vers le bas)
                 if panel != .cover {
+                    // Après la pochette, comme Apple Music : l'en-tête quand elle se pose sur la vignette, puis les paroles
+                    // ou la file. Au retour, ils partent tout de suite : la pochette grandit seule. Avant, tout en même
+                    // temps : les paroles passaient sur la grande pochette.
                     compactHeader
-                        .transition(.opacity)
-                    Group {
+                        .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.12).delay(0.18)),
+                                                removal: Self.quickOut))
+                    // Bloc unique : son entrée retardée ne vaut qu'en venant de la pochette. Paroles <-> file : fondu direct
+                    // à l'intérieur (avec un `Group`, chaque panneau sortait vite et le suivant attendait : une coupure).
+                    ZStack {
                         if panel == .queue { QueuePanel() } else { LyricsPanel() }
                     }
-                    .transition(.opacity)
+                    .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.25).delay(0.22)),
+                                            removal: Self.quickOut))
                 } else {
                     Spacer(minLength: 8)
                     if bleed {
@@ -785,6 +790,9 @@ struct NowPlayingView: View {
                         .legible(grouped: true)
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { titleTop = $0 }
                         .padding(.bottom, 18)
+                        // Part avant la pochette ; au retour, revient une fois la pochette presque en place.
+                        .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.2).delay(0.15)),
+                                                removal: Self.quickOut))
                 }
                 VStack(spacing: 18) {
                     ScrubBar().id(player.current?.id)
@@ -804,8 +812,8 @@ struct NowPlayingView: View {
             .animation(.easeInOut(duration: 0.3), value: clean)
             }
             .coordinateSpace(.named("player"))
-            // Ressort sans rebond : la pochette ralentit en arrivant sur la vignette (avant : 0,3 s à vitesse fixe).
-            .animation(.spring(response: 0.42, dampingFraction: 1), value: panel)
+            // Ressort sans rebond, rapide comme Apple Music : la pochette est sur la vignette en 0,25 s environ.
+            .animation(.spring(response: 0.3, dampingFraction: 1), value: panel)
             .background { bleedBackdrop(geo, shown: bleed) }
             .background { Backdrop(url: player.cover(player.current), open: player.showFullPlayer) }
         }
@@ -874,6 +882,9 @@ struct NowPlayingView: View {
                 }
         }
     }
+
+    /// Sortie éclair (paroles, file, en-tête, titre) : rien ne reste par-dessus la pochette qui bouge.
+    private static let quickOut = AnyTransition.opacity.animation(.easeIn(duration: 0.1))
 
     /// Paroles ou file ouvertes : la grande pochette rétrécit et glisse jusqu'à la vignette de l'en-tête, posée pile dessus
     /// (comme Apple Music) ; au retour, elle en repart. Avant, elle rétrécissait vers son propre coin, loin de la vignette et
@@ -992,10 +1003,8 @@ struct NowPlayingView: View {
             .id(player.current?.id)
             .transition(.opacity)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .matchedGeometryEffect(id: "title", in: morph)
             // « + » et cœur masqués en mode épuré.
-            HStack(spacing: 10) { trackButtons(size: 22, plus: !clean, heart: !clean) }
-                .matchedGeometryEffect(id: "buttons", in: morph)
+            trackButtons(size: 22, plus: !clean, heart: !clean)
                 .allowsHitTesting(!clean)
         }
         .animation(.easeOut(duration: 0.25), value: player.current?.id)
@@ -1022,15 +1031,13 @@ struct NowPlayingView: View {
                         Text(player.current?.artist ?? "").font(.subheadline).foregroundStyle(.white.opacity(0.65)).lineLimit(1).minimumScaleFactor(0.7)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .matchedGeometryEffect(id: "title", in: morph)
                 }
                 // Toute la zone réagit, espace vide à droite du titre compris.
                 .contentShape(Rectangle())
             }
             .buttonStyle(.pressable)
             .accessibilityHint(tr("Revient à la pochette"))
-            HStack(spacing: 14) { trackButtons(size: 20, plus: true, heart: true) }
-                .matchedGeometryEffect(id: "buttons", in: morph)
+            trackButtons(size: 20, plus: true, heart: true)
         }
         .padding(.bottom, 14)
     }
@@ -1243,11 +1250,15 @@ private struct SkipArrows: View {
     var body: some View {
         Color.clear
             .frame(width: arrow.width * 2, height: arrow.height)
-            // Rejoué depuis 0 à chaque appui, même en pleine animation : à 0 comme à 1, les flèches visibles sont au même endroit.
+            // Ramené à 0 à chaque appui (à 0 comme à 1, les flèches visibles sont au même endroit ; en pleine animation, elle
+            // repart du début). Avant, elle repartait de la valeur atteinte (1) : après le premier appui, de 1 à 1, sans bouger.
             .keyframeAnimator(initialValue: CGFloat(0), trigger: taps) { content, shift in
                 content.overlay(alignment: .leading) { arrows(shift) }
             } keyframes: { _ in
-                KeyframeTrack { SpringKeyframe(1, duration: 0.34, spring: .smooth) }
+                KeyframeTrack {
+                    MoveKeyframe(0)
+                    SpringKeyframe(1, duration: 0.34, spring: .smooth)
+                }
             }
             .scaleEffect(x: forward ? 1 : -1)
     }
