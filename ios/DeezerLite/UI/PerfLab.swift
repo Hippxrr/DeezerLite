@@ -6,7 +6,7 @@ import OSLog
 
 /// Diagnostic temporaire de fluidité (Réglages › Diagnostic de fluidité), à retirer une fois la cause des images perdues
 /// trouvée. Le grand lecteur s'ouvre sur le titre en cours, mis en pause, puis la file et les paroles s'ouvrent et se
-/// ferment toutes seules, de quatre façons à tour de rôle (voir `run`). Les images vraiment
+/// ferment toutes seules, en cachant à tour de rôle chaque partie du lecteur (voir `run`). Les images vraiment
 /// affichées sont comptées sur l'écran enregistré (ReplayKit) ; le fil principal
 /// est suivi en même temps (horloge de l'écran, tours, CPU), et le tour de l'appui est chronométré repère par repère : notre
 /// `show`, chaque partie du lecteur refaite et ce qui l'a fait refaire (voir `saw`), l'envoi à l'écran (Core Animation).
@@ -27,10 +27,15 @@ final class PerfLab {
     /// Posé par le grand lecteur quand il apparaît : montre la pochette (0), la file (1) ou les paroles (2), comme un appui.
     @ObservationIgnored var drive: (@MainActor (Int) -> Void)?
     private let meter = PerfMeter()
-    /// Paroles jamais posées (voir `NowPlayingView`, `LyricsPanel`) : la file ↑ perd une image une fois sur deux juste après
-    /// paroles ↓, une fois sur six après file ↓ ; ni ses pochettes préparées à l'appui, ni sa couche cachée n'y changeaient
-    /// rien. Changé seulement entre deux essais, le lecteur sur la pochette (paroles absentes) : rien à observer.
-    @ObservationIgnored private(set) var noLyrics = false
+    /// Parties du lecteur cachées pendant l'essai (voir `hides`). Les essais un à un (ombres, fond flou, pochette pleine
+    /// largeur, découpe, pochettes de la file, file cachée, paroles, ordre et attente) n'ont rien montré de sûr : les écarts
+    /// changeaient d'un compte rendu à l'autre. Ici, toutes les parties qui bougent ou apparaissent à l'appui, chacune
+    /// cachée à son tour, et toutes ensemble (la pochette seule bouge). Observées : cachées pendant l'attente avant l'essai.
+    private(set) var hidden: Set<String> = []
+    static let parts = ["en-tête", "titre", "commandes", "flou des boutons", "fond"]
+
+    /// Partie cachée par l'essai en cours (opacité 0 : la place ne change pas, seul le dessin est retiré).
+    func hides(_ part: String) -> Bool { hidden.contains(part) }
 
     /// `player.current` requis (voir `PerfLabView`) : aucun titre n'est lancé à la place de l'utilisateur.
     @MainActor
@@ -70,27 +75,23 @@ final class PerfLab {
         // Ouverture finie et file préparée (0,7 s après l'ouverture).
         try? await Task.sleep(for: .seconds(1.5))
         meter.startMain()
-        let total = 20
+        // Façons en alternance : la chaleur et le hasard pèsent autant sur chacune. 5 essais par façon (60 passages chacune) :
+        // une partie responsable se verrait à des trous presque à zéro.
+        let setups = ["normal", "tout caché"] + Self.parts.map { "sans \($0)" }
+        let total = setups.count * 5
         var all: [PerfMeter.Passage] = []
-        // Façons en alternance : la chaleur et le hasard pèsent autant sur chacune. « File seule » : file ↑ après file ↓ et
-        // non après les paroles. « Paroles vides » : les paroles fermées sans rien avoir posé. « Pause avant la file » :
-        // 2,5 s au lieu d'1 s entre paroles ↓ et file ↑ (ce que laissent les paroles s'efface-t-il avec le temps ?).
-        let setups = ["normal", "file seule", "paroles vides", "pause avant la file"]
         var bySetup: [String: [PerfMeter.Passage]] = [:]
         var stopped = false
         essays: for i in 0..<total {
             guard player.showFullPlayer, drive != nil else { stopped = true; break }
             let setup = setups[i % setups.count]
             status = "\(i + 1)/\(total) · \(setup)"
-            noLyrics = setup == "paroles vides"
+            hidden = setup == "tout caché" ? Set(Self.parts) : setup.hasPrefix("sans ") ? Set([String(setup.dropFirst(5))]) : Set()
             try? await Task.sleep(for: .seconds(1.2))
-            let pairs = [(1, "file ↑"), (0, "file ↓"), (2, "paroles ↑"), (0, "paroles ↓")]
-            let order = setup == "file seule" ? Array(pairs[..<2] + pairs[..<2]) : pairs
             var passages: [PerfMeter.Passage] = []
             for _ in 0..<3 {
-                for (target, kind) in order {
+                for (target, kind) in [(1, "file ↑"), (0, "file ↓"), (2, "paroles ↑"), (0, "paroles ↓")] {
                     guard player.showFullPlayer, let drive = self.drive else { stopped = true; break essays }
-                    if setup == "pause avant la file", kind == "file ↑" { try? await Task.sleep(for: .seconds(1.5)) }
                     let start = meter.mark()
                     drive(target)
                     let driven = CACurrentMediaTime() - start.t
@@ -109,7 +110,7 @@ final class PerfLab {
         var control: [PerfMeter.Passage] = []
         if !stopped {
             status = "témoin"
-            noLyrics = false
+            hidden = []
             try? await Task.sleep(for: .seconds(1.2))
             for _ in 0..<24 {
                 guard player.showFullPlayer else { stopped = true; break }
@@ -134,7 +135,7 @@ final class PerfLab {
     private func finish(_ player: Player, _ lines: [String], resume: Bool) {
         meter.stop()
         probe = false
-        noLyrics = false
+        hidden = []
         player.showFullPlayer = false
         if resume, !player.isPlaying { player.toggle() }
         report = lines.joined(separator: "\n")
@@ -164,8 +165,8 @@ final class PerfLab {
             "titre en cours : en pause pendant le diagnostic\(player.isFlow ? " (Flow)" : "")",
             "écran enregistré : \(meter.screenState)",
             "",
-            "Par essai : 12 passages (3 fois file ↑ ↓ puis paroles ↑ ↓, un par seconde), de quatre façons à tour de rôle (5 essais",
-            "chacune) : normal, file seule, paroles vides, pause avant la file (2,5 s après paroles ↓). Écran :",
+            "Par essai : 12 passages (3 fois file ↑ ↓ puis paroles ↑ ↓, un par seconde), 7 façons à tour de rôle (5 essais",
+            "chacune) : normal, tout caché sauf la pochette, puis sans une partie : \(Self.parts.joined(separator: ", ")). Écran :",
             "images vraiment affichées dans les 0,35 s après l'appui (enregistrement à 60 images/s : un trou = au moins une image",
             "figée) ; « rendu » = perdue sans tour long du fil principal (iOS, puce graphique). Fil principal : horloge de l'écran",
             "sautée et tours > 8 ms, sur 0,6 s.",
@@ -668,7 +669,7 @@ struct PerfLabView: View {
         let lab = PerfLab.shared
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(tr("Le grand lecteur s'ouvre sur le titre en cours, mis en pause, puis la file et les paroles s'ouvrent et se ferment toutes seules, de quatre façons à tour de rôle (environ 5 minutes ; un essai sur quatre, les paroles restent vides, c'est normal). Ne touche à rien. iOS demande d'abord l'autorisation d'enregistrer l'écran : elle sert seulement à compter les images affichées, rien n'est gardé."))
+                Text(tr("Le grand lecteur s'ouvre sur le titre en cours, mis en pause, puis la file et les paroles s'ouvrent et se ferment toutes seules, en cachant à tour de rôle chaque partie du lecteur (environ 8 minutes ; des parties manquent par moments, c'est normal). Ne touche à rien. iOS demande d'abord l'autorisation d'enregistrer l'écran : elle sert seulement à compter les images affichées, rien n'est gardé."))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Button {

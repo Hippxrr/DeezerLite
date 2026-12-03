@@ -815,6 +815,7 @@ struct NowPlayingView: View {
                     // (0,24 s, en 0,1 s) ; au retour, il part avec elle vers le bas et s'efface tout de suite (au tiers du
                     // trajet). Avant : apparu dès 0,18 s, et parti lentement, sur 160 pt seulement.
                     compactHeader
+                        .opacity(PerfLab.shared.hides("en-tête") ? 0 : 1) // diagnostic (voir `PerfLab`)
                         // Pas pendant son départ (il descend) : la file aurait changé de taille à chaque image.
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).maxY } action: {
                             if panel != .cover { PerfLab.shared.measured("headerBottom", headerBottom, $0); headerBottom = $0 }
@@ -825,7 +826,7 @@ struct NowPlayingView: View {
                     // pochette (voir `show`), sur place (Apple Music). Paroles <-> file : fondu direct. La file est au-dessous
                     // (voir plus haut).
                     ZStack {
-                        if shownPanel == .lyrics, !PerfLab.shared.noLyrics {
+                        if shownPanel == .lyrics {
                             LyricsPanel().transition(.opacity.animation(.easeOut(duration: 0.25)))
                         }
                     }
@@ -858,6 +859,7 @@ struct NowPlayingView: View {
                 // redescendait de l'en-tête avec elle, par-dessus les paroles qui partaient.
                 titleRow
                     .legible(grouped: true)
+                    .opacity(PerfLab.shared.hides("titre") ? 0 : 1) // diagnostic (voir `PerfLab`)
                     .padding(.bottom, 18)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(height: panel == .cover ? nil : 0, alignment: .bottom)
@@ -885,6 +887,7 @@ struct NowPlayingView: View {
                     .opacity(clean ? 0 : 1)
                     .allowsHitTesting(!clean)
                 }
+                .opacity(PerfLab.shared.hides("commandes") ? 0 : 1) // diagnostic (voir `PerfLab`)
                 // Place de la file, qui ne se voit qu'avec paroles ou file : mesurée seulement là (et une première fois à
                 // l'ouverture). Avant, aussi sur la pochette, où les commandes ne sont pas à la même hauteur : chaque appui
                 // changeait la mesure et refaisait tout le lecteur une fois de plus (vu au diagnostic), et la file changeait
@@ -898,11 +901,14 @@ struct NowPlayingView: View {
             .animation(.easeInOut(duration: 0.3), value: clean)
             }
             .coordinateSpace(.named("player"))
-            .background { bleedBackdrop(geo, shown: bleed) }
+            .background { bleedBackdrop(geo, shown: bleed).opacity(PerfLab.shared.hides("fond") ? 0 : 1) }
             .background {
                 // Caché sous le fond pleine largeur (opaque) dès que celui-ci a ses mesures : pas fait pour rien. Avant, il
                 // était préparé et redessiné à chaque titre sans jamais se voir.
-                if !fullBleed || bleedFit(geo) == nil { Backdrop(url: player.cover(player.current), open: player.showFullPlayer) }
+                if !fullBleed || bleedFit(geo) == nil {
+                    Backdrop(url: player.cover(player.current), open: player.showFullPlayer)
+                        .opacity(PerfLab.shared.hides("fond") ? 0 : 1) // diagnostic (voir `PerfLab`)
+                }
             }
         }
         // Retour haptique à l'appui long seulement (pas à la remise en mode normal quand le lecteur se ferme).
@@ -1366,7 +1372,7 @@ struct NowPlayingView: View {
                 .foregroundStyle(on ? Theme.accent : Color.white.opacity(0.75))
                 .frame(width: 44, height: 44)
                 .background {
-                    if on { Color.clear.surface(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: false, material: true) }
+                    if on, !PerfLab.shared.hides("flou des boutons") { Color.clear.surface(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: false, material: true) }
                 }
         }
         .buttonStyle(.pressable)
