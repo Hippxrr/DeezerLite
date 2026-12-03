@@ -759,8 +759,18 @@ struct NowPlayingView: View {
     /// de sa place, avant de revenir.
     @State private var titleUp = false
     @State private var titleDown = false
-    /// Départ de la pochette vers la vignette : paroles ou file sont posées 0,4 s après.
+    /// Départ de la pochette vers la vignette : paroles posées 0,4 s après (la file aussi si elle n'est pas encore prête).
     @State private var leftCover = Date.distantPast
+    /// File d'attente construite (0,7 s après l'ouverture du lecteur), gardée cachée sous sa place : à l'appui, elle n'a plus
+    /// qu'à apparaître. Avant, construite à chaque ouverture (environ 60 ms bloqués), donc montrée seulement une fois la
+    /// pochette arrêtée, vers 0,45 s ; Apple Music la montre dès 0,12 s.
+    @State private var queueReady = false
+    /// File montrée (sinon cachée, 40 pt plus bas) ; en train de partir avec le retour à la pochette.
+    @State private var queueShown = false
+    @State private var queueLeaving = false
+    /// Haut des commandes (barre de lecture) et bas de l'en-tête des paroles et de la file, mesurés : place de la file.
+    @State private var controlsTop: CGFloat = 0
+    @State private var headerBottom: CGFloat = 21 + NowPlayingView.thumb + 14
     var body: some View {
         GeometryReader { geo in
             let _ = FrameProbe.shared.count("lecteur") // diagnostic temporaire, pose aussi ses observateurs (voir `FrameProbe`)
@@ -775,6 +785,8 @@ struct NowPlayingView: View {
             // la vignette apparaissait : selon le moment, les deux se superposaient, ou la pochette passait sur les paroles.
             let thumbMove = ThumbMove(progress: panel == .cover ? 0 : 1, target: toThumb(geo, side: side, bleed: fullBleed))
             ZStack(alignment: .top) {
+            // Sous la pochette : celle-ci passe par-dessus quand elle part vers la vignette ou en revient.
+            queueLayer
             // Sous le titre et les commandes (la pochette pleine largeur descend jusqu'au titre, l'ombre de l'autre aussi).
             Group {
                 if fullBleed {
@@ -797,23 +809,26 @@ struct NowPlayingView: View {
                     // (0,24 s, en 0,1 s) ; au retour, il part avec elle vers le bas et s'efface tout de suite (au tiers du
                     // trajet). Avant : apparu dès 0,18 s, et parti lentement, sur 160 pt seulement.
                     compactHeader
+                        // Pas pendant son départ (il descend) : la file aurait changé de taille à chaque image.
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).maxY } action: {
+                            if panel != .cover { headerBottom = $0 }
+                        }
                         .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.1).delay(0.24)),
                                                 removal: .carried(titleTop - 93, fadeBy: 0.4)))
-                    // Place gardée dès le départ (rien ne bouge quand le contenu arrive) ; paroles ou file posées à
-                    // l'arrivée de la pochette (voir `show`). Paroles <-> file : fondu direct. La file monte en apparaissant,
-                    // les paroles apparaissent sur place (Apple Music). Avant, la file aussi sur place.
+                    // Place gardée dès le départ (rien ne bouge quand le contenu arrive) ; paroles posées à l'arrivée de la
+                    // pochette (voir `show`), sur place (Apple Music). Paroles <-> file : fondu direct. La file est au-dessous
+                    // (voir plus haut).
                     ZStack {
-                        if shownPanel == .queue {
-                            QueuePanel().transition(.opacity.combined(with: .offset(y: 40)).animation(.easeOut(duration: 0.25)))
-                        } else if shownPanel == .lyrics {
+                        if shownPanel == .lyrics {
                             LyricsPanel().transition(.opacity.animation(.easeOut(duration: 0.25)))
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.bottom, 12)
-                    // Au retour : poussées par le bas de la pochette qui grandit (même trajet), effacées aux 7/8. Avant, 160 pt
-                    // seulement : la pochette passait par-dessus.
-                    .transition(.asymmetric(insertion: .identity, removal: .carried(max(titleTop - 93, 160))))
+                    // Au retour : poussées par le bas de la pochette qui grandit (même trajet) et avalées par le bas de leur place,
+                    // juste au-dessus de la barre de lecture, nettes jusque-là, effacées à la fin (Apple Music, vidéo image par
+                    // image). Avant, rien ne les coupait : elles passaient en s'effaçant par-dessus la barre et les boutons.
+                    .transition(.asymmetric(insertion: .identity, removal: .carried(max(titleTop - 93, 160), fadeBy: 1, clips: true)))
                 } else {
                     Spacer(minLength: 8)
                     if bleed {
@@ -856,6 +871,7 @@ struct NowPlayingView: View {
                     .opacity(clean ? 0 : 1)
                     .allowsHitTesting(!clean)
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { controlsTop = $0 }
                 .legible()
             }
             .padding(.horizontal, 26)
@@ -874,6 +890,11 @@ struct NowPlayingView: View {
         .sensoryFeedback(trigger: clean) { _, _ in player.showFullPlayer ? .impact(weight: .medium) : nil }
         // Lecteur fermé : il se rouvre toujours en mode normal.
         .onChange(of: player.showFullPlayer) { _, open in if !open { clean = false } }
+        // File préparée une fois l'ouverture du lecteur finie (rien ne bouge), pas pendant un passage vers les paroles.
+        .task {
+            try? await Task.sleep(for: .seconds(0.7))
+            if panel == .cover { queueReady = true }
+        }
         .foregroundStyle(.white)
         .contentShape(Rectangle())
         // File ou paroles ouvertes : le geste est coupé pour laisser défiler la liste.
@@ -882,6 +903,24 @@ struct NowPlayingView: View {
         .accessibilityAction(.escape) { player.showFullPlayer = false }
         // VoiceOver : fermeture proposée dans les actions (avant, seul le geste d'échappement à deux doigts la permettait).
         .accessibilityAction(named: Text(tr("Fermer le lecteur"))) { player.showFullPlayer = false }
+    }
+
+    /// File d'attente, toujours à sa place une fois prête (voir `queueReady`). Au retour, elle descend avec la pochette, avalée
+    /// par le bas de sa place (comme les paroles, voir `body`). Sortie du `body`, comme `bleedCover`.
+    @ViewBuilder
+    private var queueLayer: some View {
+        if queueReady {
+            QueuePanel()
+                .padding(.bottom, 12)
+                .offset(y: queueShown ? 0 : 40)
+                .opacity(queueShown ? 1 : 0)
+                .frame(maxWidth: .infinity)
+                .frame(height: max(controlsTop - headerBottom, 0))
+                .modifier(Carried(progress: queueLeaving ? 1 : 0, lift: max(titleTop - 93, 160), fadeBy: 1, clips: true))
+                .padding(.top, headerBottom)
+                .padding(.horizontal, 26)
+                .allowsHitTesting(panel == .queue && queueShown)
+        }
     }
 
     /// Pochette pleine largeur, ses bords haut et bas fondus dans le fond. Sortie du `body` : tout dedans, il approchait de
@@ -1186,10 +1225,15 @@ struct NowPlayingView: View {
         defer { FrameProbe.shared.shown() }
         panelTaps &+= 1
         let tap = panelTaps
-        if panel == .cover {
+        let from = panel
+        if from == .cover {
             if heldActive == nil { heldActive = player.isPlaying || player.loading }
             shownPanel = .cover
             leftCover = Date()
+            // File remise cachée à sa place, sans animation : un départ encore en cours (retour puis réouverture aussitôt) est
+            // coupé, elle s'effaçait déjà.
+            queueShown = false
+            queueLeaving = false
         }
         if target == .lyrics, let track = player.current, track.id != 0 { Task { _ = try? await player.lyrics(track) } }
         // File : pochettes des premières lignes préparées dès l'appui (aussi en venant des paroles). Avant, chargées une fois
@@ -1213,12 +1257,39 @@ struct NowPlayingView: View {
                 }
             }
         }
+        // File : déjà prête, elle monte en apparaissant pendant que la pochette part (0,12 s, en 0,15 s, comme Apple Music) ;
+        // depuis les paroles, tout de suite, en fondu avec elles. Pas encore prête (appui juste après l'ouverture du lecteur) :
+        // construite une fois la pochette arrêtée, comme les paroles, et montrée au tour suivant.
+        if target == .queue {
+            Task { @MainActor in
+                if !queueReady {
+                    if from == .cover { try? await Task.sleep(for: .seconds(max(0, 0.4 - Date().timeIntervalSince(leftCover)))) }
+                    guard panelTaps == tap else { return }
+                    queueReady = true
+                    FrameProbe.shared.mark("file construite")
+                    try? await Task.sleep(for: .seconds(0.02))
+                } else if from == .cover {
+                    try? await Task.sleep(for: .seconds(0.12))
+                }
+                guard panelTaps == tap else { return }
+                FrameProbe.shared.mark("file montrée")
+                withAnimation(.easeOut(duration: from == .cover ? 0.15 : 0.25)) { queueShown = true }
+            }
+        } else if from == .queue, target == .lyrics {
+            withAnimation(.easeOut(duration: 0.25)) { queueShown = false }
+        }
         withAnimation(.spring(response: 0.3, dampingFraction: 1)) {
             panel = target
             if target != .cover { titleUp = true }
+            if from == .queue, target == .cover { queueLeaving = true }
         } completion: {
             FrameProbe.shared.mark("ressort fini")
             if panel == .cover { heldActive = nil }
+            // Partie : remise cachée à sa place, sans animation (invisible), par le dernier appui seulement.
+            if target == .cover, panelTaps == tap {
+                queueShown = false
+                queueLeaving = false
+            }
         }
         // Grand titre : revient après la pochette, d'un peu plus haut (Apple Music), par le dernier appui seulement. Attente
         // avant l'animation, pas dans l'animation : avec `.delay`, le fondu gardait l'ancien déplacement (jusqu'à l'en-tête)
@@ -1378,20 +1449,26 @@ private struct Carried: ViewModifier, Animatable {
     let lift: CGFloat
     /// Avancement où il a fini de s'effacer.
     var fadeBy: CGFloat = 0.877
+    /// Coupé à sa place d'origine (le contenu glisse dessous, la découpe ne bouge pas) ; fixe pour une vue donnée.
+    var clips = false
 
     var animatableData: CGFloat {
         get { progress }
         set { progress = newValue }
     }
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content.offset(y: lift * progress).opacity(max(0, 1 - (progress / fadeBy) * (progress / fadeBy)))
+        let moved = content.offset(y: lift * progress).opacity(max(0, 1 - (progress / fadeBy) * (progress / fadeBy)))
+        // Le décalage ne change pas la place de la vue : la découpe reste où elle était.
+        if clips { moved.clipped() } else { moved }
     }
 }
 
 private extension AnyTransition {
-    static func carried(_ lift: CGFloat, fadeBy: CGFloat = 0.877) -> AnyTransition {
-        .modifier(active: Carried(progress: 1, lift: lift, fadeBy: fadeBy), identity: Carried(progress: 0, lift: lift, fadeBy: fadeBy))
+    static func carried(_ lift: CGFloat, fadeBy: CGFloat = 0.877, clips: Bool = false) -> AnyTransition {
+        .modifier(active: Carried(progress: 1, lift: lift, fadeBy: fadeBy, clips: clips),
+                  identity: Carried(progress: 0, lift: lift, fadeBy: fadeBy, clips: clips))
     }
 }
 
