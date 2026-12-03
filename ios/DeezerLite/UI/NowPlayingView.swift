@@ -655,6 +655,7 @@ struct PlayerSheet: View {
     private let screen = PlayerSheet.screenInsets()
 
     var body: some View {
+        let _ = PerfLab.shared.saw("PlayerSheet") { Self.perfChanges() } // diagnostic (voir `PerfLab`)
         NowPlayingView(pull: pull)
             .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: screen.top) }
             .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: screen.bottom) }
@@ -776,7 +777,7 @@ struct NowPlayingView: View {
     @State private var controlsTop: CGFloat = 0
     @State private var headerBottom: CGFloat = 21 + NowPlayingView.thumb + 14
     var body: some View {
-        let _ = PerfLab.shared.saw("NowPlayingView") // diagnostic (voir `PerfLab`)
+        let _ = PerfLab.shared.saw("NowPlayingView") { Self.perfChanges() } // diagnostic (voir `PerfLab`)
         GeometryReader { geo in
             // Pochette normale presque bord à bord, comme Apple Music (avant : 48 pt de marge, 42 % de la hauteur au plus).
             let side = min(geo.size.width - 40, geo.size.height * 0.46)
@@ -815,7 +816,7 @@ struct NowPlayingView: View {
                     compactHeader
                         // Pas pendant son départ (il descend) : la file aurait changé de taille à chaque image.
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).maxY } action: {
-                            if panel != .cover { headerBottom = $0 }
+                            if panel != .cover { PerfLab.shared.measured("headerBottom", headerBottom, $0); headerBottom = $0 }
                         }
                         .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.1).delay(0.24)),
                                                 removal: .carried(titleTop - 93, fadeBy: 0.4)))
@@ -843,12 +844,12 @@ struct NowPlayingView: View {
                     } else {
                         // Place de la pochette (posée par-dessus, voir plus haut) : mesurée pour l'y mettre.
                         Color.clear.frame(height: side)
-                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { coverTop = $0 }
+                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { PerfLab.shared.measured("coverTop", coverTop, $0); coverTop = $0 }
                             .allowsHitTesting(false)
                     }
                     // Son bas est le haut du titre : mesuré ici, à l'abri du déplacement du titre (voir plus bas).
                     Spacer(minLength: 8)
-                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).maxY } action: { titleTop = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).maxY } action: { PerfLab.shared.measured("titleTop", titleTop, $0); titleTop = $0 }
                 }
                 // Toujours là, sans hauteur avec paroles ou file (posé au-dessus des commandes, invisible). Comme Apple Music
                 // (mesuré image par image) : il monte avec la pochette vers l'en-tête en s'effaçant, au même ressort ; au
@@ -884,7 +885,7 @@ struct NowPlayingView: View {
                     .opacity(clean ? 0 : 1)
                     .allowsHitTesting(!clean)
                 }
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { controlsTop = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { PerfLab.shared.measured("controlsTop", controlsTop, $0); controlsTop = $0 }
             }
             .padding(.horizontal, 26)
             .padding(.bottom, 4)
@@ -1945,7 +1946,7 @@ private struct CoverCarousel: View {
     }
 
     var body: some View {
-        let _ = PerfLab.shared.saw("CoverCarousel") // diagnostic (voir `PerfLab`)
+        let _ = PerfLab.shared.saw("CoverCarousel") { Self.perfChanges() } // diagnostic (voir `PerfLab`)
         let base = steps.base(player)
         let active = heldActive ?? (player.isPlaying || player.loading)
         let open = player.showFullPlayer

@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import ReplayKit
 import CoreMedia
+import OSLog
 
 /// Diagnostic temporaire de fluidité (Réglages › Diagnostic de fluidité), à retirer une fois la cause des images perdues
 /// trouvée. Le grand lecteur s'ouvre sur un vrai titre en lecture, puis la file et les paroles s'ouvrent et se ferment
@@ -48,8 +49,15 @@ final class PerfLab {
     }
 
     /// Au début du `body` des vues principales : leurs passages sont notés pendant le diagnostic. Rien d'observé n'est lu
-    /// ni changé ici : noter ne redessine rien.
-    func saw(_ view: String) { meter.saw(view) }
+    /// ni changé ici : noter ne redessine rien. `changes` : `Self.perfChanges` de la vue, l'outil de SwiftUI qui dit ce qui
+    /// l'a fait refaire (seulement pendant la mesure).
+    func saw(_ view: String, changes: (() -> Void)? = nil) { meter.saw(view, changes: changes) }
+
+    /// Mesure de place du grand lecteur (gardée dans son état) qui change : elle le fait refaire. Notée comme une vue, même
+    /// si SwiftUI n'écrit rien (voir `saw`).
+    func measured(_ name: String, _ old: CGFloat, _ new: CGFloat) {
+        if old != new { meter.saw("mesure \(name) changée") }
+    }
 
     @MainActor
     private func run(_ player: Player) async {
@@ -155,7 +163,7 @@ final class PerfLab {
     /// (du début de la 1re au début de la dernière), puis la suite (mise en page, mesures, envoi à l'écran). Et les vues
     /// refaites pendant l'appui et sur toute la seconde (images de l'animation comprises), par appui.
     private func taps(_ ps: [PerfMeter.Passage]) -> [String] {
-        var lines = ["", "Appui découpé (moyennes par appui, tous essais) :"]
+        var lines = ["", "Appui découpé (moyennes par appui, tous essais ; pour le lecteur, ce qui l'a fait refaire d'après SwiftUI) :"]
         for kind in ["file ↑", "file ↓", "paroles ↑", "paroles ↓"] {
             let all = ps.filter { $0.kind == kind }
             guard !all.isEmpty else { continue }
@@ -175,6 +183,20 @@ final class PerfLab {
             lines.append(line)
             lines.append("    vues refaites pendant l'appui : " + views(all.map(\.tapViews), n))
             lines.append("    vues refaites sur la seconde : " + views(all.map(\.secondViews), n))
+            // Seulement si SwiftUI n'a rien écrit sur la sortie standard (voir `PerfMeter.passage`).
+            let logged = all.map(\.loggedCauses)
+            if logged.contains(where: { !$0.isEmpty }) || !all.contains(where: { $0.tapViews.keys.contains { $0.contains(" changed") } }) {
+                lines.append("    causes d'après le journal de SwiftUI, pendant l'appui : " + views(logged, n))
+            }
+            // Moyenne du 1er passage, du 2e… (sur les appuis qui en ont eu autant).
+            let passes = all.map(\.playerPasses)
+            if let most = passes.map(\.count).max(), most > 0 {
+                let at = (0..<most).map { i -> String in
+                    let ts = passes.compactMap { i < $0.count ? $0[i] : nil }
+                    return "\(fine(ts.reduce(0, +) / Double(ts.count))) (\(ts.count)/\(all.count))"
+                }
+                lines.append("    passages du lecteur pendant l'appui, à (depuis l'appui) : " + at.joined(separator: ", "))
+            }
         }
         return lines
     }
@@ -253,6 +275,8 @@ final class PerfMeter: NSObject {
         let t: Double
         let cpuMain: Double
         let cpuApp: Double
+        /// Même instant, à l'heure du journal d'iOS (voir `loggedChanges`).
+        let date: Date
     }
 
     struct Passage {
@@ -279,6 +303,10 @@ final class PerfMeter: NSObject {
         /// Vues refaites (passages de leur `body`) pendant le tour de l'appui, et sur toute la seconde.
         var tapViews: [String: Int] = [:]
         var secondViews: [String: Int] = [:]
+        /// Débuts des passages du grand lecteur pendant le tour de l'appui, depuis l'appui : ce que coûte chacun.
+        var playerPasses: [Double] = []
+        /// Ce qui a refait les vues pendant l'appui, lu dans le journal d'iOS : seulement si rien n'est venu de la sortie standard.
+        var loggedCauses: [String: Int] = [:]
     }
 
     private let lock = NSLock()
@@ -295,9 +323,22 @@ final class PerfMeter: NSObject {
     private var observers: [CFRunLoopObserver] = []
     /// Passages au début du `body` des vues principales (voir `PerfLab.saw`), seulement pendant la mesure.
     private var bodies: [(view: String, t: Double)] = []
+    /// Sortie standard envoyée dans un fichier pendant la mesure, relue à chaque passage : `_printChanges` y écrit.
+    private var changesReader: FileHandle?
+    private var savedStdout: Int32 = -1
 
-    func saw(_ view: String) {
-        if link != nil { bodies.append((view, CACurrentMediaTime())) }
+    func saw(_ view: String, changes: (() -> Void)? = nil) {
+        guard link != nil else { return }
+        let t = CACurrentMediaTime()
+        var name = view
+        if let changes, let reader = changesReader {
+            changes()
+            fflush(stdout)
+            // Ex. « NowPlayingView: _panel, _titleUp changed. » (un `print` ailleurs dans l'app, au même moment, y serait aussi).
+            let text = String(decoding: reader.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { name = text.split(separator: "\n").joined(separator: " | ") }
+        }
+        bodies.append((name, t))
     }
 
     /// Enregistrement de l'écran (iOS demande l'autorisation) : chaque image affichée arrive ici, rien n'est gardé.
@@ -335,6 +376,16 @@ final class PerfMeter: NSObject {
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         self.link = link
+        // Fichier ouvert deux fois (écriture pour la sortie standard, lecture pour nous) : chacun sa position.
+        let path = NSTemporaryDirectory() + "perflab-changes.txt"
+        let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
+        if fd >= 0 {
+            fflush(stdout)
+            savedStdout = dup(STDOUT_FILENO)
+            dup2(fd, STDOUT_FILENO)
+            close(fd)
+            changesReader = FileHandle(forReadingAtPath: path)
+        }
         let wake: CFRunLoopObserver = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue, true, CFIndex.min) { [weak self] _, _ in
             self?.woke = CACurrentMediaTime()
         }
@@ -358,6 +409,15 @@ final class PerfMeter: NSObject {
         ticks = []
         turns = []
         bodies = []
+        if savedStdout >= 0 {
+            fflush(stdout)
+            dup2(savedStdout, STDOUT_FILENO)
+            close(savedStdout)
+            savedStdout = -1
+        }
+        try? changesReader?.close()
+        changesReader = nil
+        try? FileManager.default.removeItem(atPath: NSTemporaryDirectory() + "perflab-changes.txt")
     }
 
     @objc private func tick(_ l: CADisplayLink) {
@@ -367,7 +427,7 @@ final class PerfMeter: NSObject {
 
     /// Juste avant l'appui simulé.
     func mark() -> Start {
-        Start(t: CACurrentMediaTime(), cpuMain: Self.threadCPU(), cpuApp: Self.processCPU())
+        Start(t: CACurrentMediaTime(), cpuMain: Self.threadCPU(), cpuApp: Self.processCPU(), date: Date())
     }
 
     /// Une seconde après l'appui : ce qu'il a coûté.
@@ -387,6 +447,11 @@ final class PerfMeter: NSObject {
         if let tap {
             let inTap = seen.filter { $0.t <= tap.end }
             p.tapViews = Self.count(inTap)
+            p.playerPasses = inTap.filter { $0.view.hasPrefix("NowPlayingView") }.map { $0.t - s.t }
+            // Lu après la seconde de mesure, hors de toute fenêtre mesurée (la lecture du journal est lente).
+            if !inTap.contains(where: { $0.view.contains(" changed") }) {
+                p.loggedCauses = Self.count(Self.loggedChanges(from: s.date, to: s.date.addingTimeInterval(tap.end - s.t)).map { (view: $0, t: 0.0) })
+            }
             if let first = inTap.first, let last = inTap.last {
                 p.split = (first.t - s.t, last.t - first.t, tap.end - last.t)
             }
@@ -416,6 +481,20 @@ final class PerfMeter: NSObject {
             if !turns.contains(where: { $0.start < b && $0.end > a }) { p.renderDrops += missed }
         }
         return p
+    }
+
+    /// Messages « … changed. » de `_logChanges` (journal d'iOS, sous-système SwiftUI) entre ces deux instants.
+    private static func loggedChanges(from start: Date, to end: Date) -> [String] {
+        guard let store = try? OSLogStore(scope: .currentProcessIdentifier),
+              let entries = try? store.getEntries(at: store.position(date: start),
+                                                  matching: NSPredicate(format: "subsystem == %@", "com.apple.SwiftUI"))
+        else { return [] }
+        var found: [String] = []
+        for entry in entries {
+            if entry.date > end { break }
+            if entry.date >= start, entry.composedMessage.contains(" changed") { found.append(entry.composedMessage) }
+        }
+        return found
     }
 
     private static func count(_ list: [(view: String, t: Double)]) -> [String: Int] {
@@ -507,5 +586,15 @@ struct PerfLabView: View {
         }
         .navigationTitle(tr("Diagnostic de fluidité"))
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+extension View {
+    /// Ce qui a fait refaire la vue, d'après SwiftUI (diagnostic, voir `PerfMeter.saw`) : sur la sortie standard et, au cas
+    /// où iOS ne l'y écrirait plus, dans son journal.
+    @MainActor
+    static func perfChanges() {
+        _printChanges()
+        if #available(iOS 17.1, *) { _logChanges() }
     }
 }
