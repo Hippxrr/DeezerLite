@@ -6,7 +6,7 @@ import OSLog
 
 /// Diagnostic temporaire de fluidité (Réglages › Diagnostic de fluidité), à retirer une fois la cause des images perdues
 /// trouvée. Le grand lecteur s'ouvre sur le titre en cours, mis en pause, puis la file et les paroles s'ouvrent et se
-/// ferment toutes seules, avec et sans la découpe de la pochette à tour de rôle (voir `noCut`). Les images vraiment
+/// ferment toutes seules, de quatre façons à tour de rôle (voir `run`). Les images vraiment
 /// affichées sont comptées sur l'écran enregistré (ReplayKit) ; le fil principal
 /// est suivi en même temps (horloge de l'écran, tours, CPU), et le tour de l'appui est chronométré repère par repère : notre
 /// `show`, chaque partie du lecteur refaite et ce qui l'a fait refaire (voir `saw`), l'envoi à l'écran (Core Animation).
@@ -27,10 +27,13 @@ final class PerfLab {
     /// Posé par le grand lecteur quand il apparaît : montre la pochette (0), la file (1) ou les paroles (2), comme un appui.
     @ObservationIgnored var drive: (@MainActor (Int) -> Void)?
     private let meter = PerfMeter()
-    /// Pochette non découpée pendant son trajet vers la vignette (voir `ThumbMove`), un essai sur deux : les trous se font
-    /// au dessin des 2e et 3e images, quand la découpe commence (forme changée à chaque image), et ni les ombres, ni le
-    /// fond flou, ni la pochette pleine largeur n'y changeaient rien. Lu à chaque image du trajet : rien à observer.
-    @ObservationIgnored private(set) var noCut = false
+    /// Pochettes de la file pas préparées à l'appui (voir `NowPlayingView.show`) : les trous sont surtout à l'ouverture de la
+    /// file (22 sur 38), avant son fondu (0,12 s), alors que ni les ombres, ni le fond flou, ni la pochette pleine largeur, ni
+    /// la découpe de la pochette n'y changeaient rien. Lu à l'appui seulement : rien à observer.
+    @ObservationIgnored private(set) var noPrefetch = false
+    /// File absente (voir `NowPlayingView.queueLayer`) : sa couche cachée sous la pochette. Observée : retirée ou refaite
+    /// pendant l'attente avant l'essai, pas au premier appui.
+    private(set) var noQueue = false
 
     /// `player.current` requis (voir `PerfLabView`) : aucun titre n'est lancé à la place de l'utilisateur.
     @MainActor
@@ -70,21 +73,25 @@ final class PerfLab {
         // Ouverture finie et file préparée (0,7 s après l'ouverture).
         try? await Task.sleep(for: .seconds(1.5))
         meter.startMain()
-        let total = 16
+        let total = 20
         var all: [PerfMeter.Passage] = []
-        // Avec et sans découpe en alternance : la chaleur et le hasard pèsent autant sur les deux.
-        let setups = ["avec découpe", "sans découpe"]
+        // Façons en alternance : la chaleur et le hasard pèsent autant sur chacune. « File seule » : file ↑ après file ↓ et
+        // non après les paroles, pour savoir si c'est la file ou ce qui la précède.
+        let setups = ["normal", "sans préchargement", "sans file", "file seule"]
         var bySetup: [String: [PerfMeter.Passage]] = [:]
         var stopped = false
         essays: for i in 0..<total {
             guard player.showFullPlayer, drive != nil else { stopped = true; break }
             let setup = setups[i % setups.count]
             status = "\(i + 1)/\(total) · \(setup)"
-            noCut = setup == "sans découpe"
+            noPrefetch = setup == "sans préchargement"
+            noQueue = setup == "sans file"
             try? await Task.sleep(for: .seconds(1.2))
+            let pairs = [(1, "file ↑"), (0, "file ↓"), (2, "paroles ↑"), (0, "paroles ↓")]
+            let order = setup == "file seule" ? Array(pairs[..<2] + pairs[..<2]) : pairs
             var passages: [PerfMeter.Passage] = []
             for _ in 0..<3 {
-                for (target, kind) in [(1, "file ↑"), (0, "file ↓"), (2, "paroles ↑"), (0, "paroles ↓")] {
+                for (target, kind) in order {
                     guard player.showFullPlayer, let drive = self.drive else { stopped = true; break essays }
                     let start = meter.mark()
                     drive(target)
@@ -104,7 +111,8 @@ final class PerfLab {
         var control: [PerfMeter.Passage] = []
         if !stopped {
             status = "témoin"
-            noCut = false
+            noPrefetch = false
+            noQueue = false
             try? await Task.sleep(for: .seconds(1.2))
             for _ in 0..<24 {
                 guard player.showFullPlayer else { stopped = true; break }
@@ -129,7 +137,8 @@ final class PerfLab {
     private func finish(_ player: Player, _ lines: [String], resume: Bool) {
         meter.stop()
         probe = false
-        noCut = false
+        noPrefetch = false
+        noQueue = false
         player.showFullPlayer = false
         if resume, !player.isPlaying { player.toggle() }
         report = lines.joined(separator: "\n")
@@ -159,8 +168,8 @@ final class PerfLab {
             "titre en cours : en pause pendant le diagnostic\(player.isFlow ? " (Flow)" : "")",
             "écran enregistré : \(meter.screenState)",
             "",
-            "Par essai : 12 passages (3 fois file ↑ ↓ puis paroles ↑ ↓, un par seconde), avec et sans la découpe de la pochette",
-            "pendant son trajet, à tour de rôle (8 essais chacun). Écran :",
+            "Par essai : 12 passages (3 fois file ↑ ↓ puis paroles ↑ ↓, un par seconde), de quatre façons à tour de rôle (5 essais",
+            "chacune) : normal, sans préchargement des pochettes de la file, sans la file (vide), file seule. Écran :",
             "images vraiment affichées dans les 0,35 s après l'appui (enregistrement à 60 images/s : un trou = au moins une image",
             "figée) ; « rendu » = perdue sans tour long du fil principal (iOS, puce graphique). Fil principal : horloge de l'écran",
             "sautée et tours > 8 ms, sur 0,6 s.",
@@ -174,7 +183,12 @@ final class PerfLab {
         let drops = ps.reduce(0) { $0 + $1.drops }
         let touched = ps.filter { $0.drops > 0 }.count
         let early = ps.reduce(0) { $0 + $1.dropTimes.filter { $0 < 0.06 }.count }
-        return "\(title) : \(drops) images perdues sur \(ps.count) passages (\(f(Double(drops) / Double(max(ps.count, 1))))/passage, \(touched) passages touchés, \(early) trous au départ)"
+        // Par sens, images perdues / passages : la file ↑ d'une façon à l'autre se compare directement.
+        let kinds = ["file ↑", "file ↓", "paroles ↑", "paroles ↓"].compactMap { kind -> String? in
+            let these = ps.filter { $0.kind == kind }
+            return these.isEmpty ? nil : "\(kind) \(these.reduce(0) { $0 + $1.drops })/\(these.count)"
+        }
+        return "\(title) : \(drops) images perdues sur \(ps.count) passages (\(f(Double(drops) / Double(max(ps.count, 1))))/passage, \(touched) passages touchés, \(early) trous au départ)" + (kinds.isEmpty ? "" : " ; " + kinds.joined(separator: ", "))
     }
 
     /// Tour de l'appui découpé, par sens (tous essais) : `show` (notre code), jusqu'à la 1re vue refaite, des vues refaites
@@ -356,7 +370,7 @@ final class PerfMeter: NSObject {
         var overhead = 0.0
         /// Détail de chaque trou (voir `PerfLab.holes`).
         var holes: [String] = []
-        /// Réglage de l'essai (voir `PerfLab.noCut`) ; vide pour le témoin.
+        /// Façon de l'essai (voir `PerfLab.run`) ; vide pour le témoin.
         var setup = ""
     }
 
@@ -658,7 +672,7 @@ struct PerfLabView: View {
         let lab = PerfLab.shared
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(tr("Le grand lecteur s'ouvre sur le titre en cours, mis en pause, puis la file et les paroles s'ouvrent et se ferment toutes seules, avec et sans la découpe de la pochette à tour de rôle (environ 4 minutes ; sans découpe, les pochettes voisines suivent en petit, c'est normal). Ne touche à rien. iOS demande d'abord l'autorisation d'enregistrer l'écran : elle sert seulement à compter les images affichées, rien n'est gardé."))
+                Text(tr("Le grand lecteur s'ouvre sur le titre en cours, mis en pause, puis la file et les paroles s'ouvrent et se ferment toutes seules, de quatre façons à tour de rôle (environ 5 minutes ; un essai sur quatre, la file reste vide, c'est normal). Ne touche à rien. iOS demande d'abord l'autorisation d'enregistrer l'écran : elle sert seulement à compter les images affichées, rien n'est gardé."))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Button {

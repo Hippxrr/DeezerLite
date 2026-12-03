@@ -936,7 +936,7 @@ struct NowPlayingView: View {
     @ViewBuilder
     private var queueLayer: some View {
         let _ = PerfLab.shared.saw("queueLayer") // diagnostic (voir `PerfLab`)
-        if queueReady {
+        if queueReady, !PerfLab.shared.noQueue {
             // Recalculée seulement quand la file change (elle suit le lecteur elle-même) : avant, à chaque redessin du lecteur,
             // 3 fois par appui (vu dans le compte rendu), avec toute sa liste remise à jour.
             QueuePanel()
@@ -1277,7 +1277,7 @@ struct NowPlayingView: View {
         if target == .lyrics, let track = player.current, track.id != 0 { Task { _ = try? await player.lyrics(track) } }
         // File : pochettes des premières lignes préparées dès l'appui (aussi en venant des paroles). Avant, chargées une fois
         // la file affichée, pendant son fondu : elles apparaissaient une à une (scintillement).
-        if target == .queue {
+        if target == .queue, !PerfLab.shared.noPrefetch {
             let covers = player.queue.dropFirst(player.queueIndex + 1).prefix(15)
                 .compactMap { player.mp3Cover($0) ?? player.coverFixes[$0.id] ?? $0.coverUrl }
             CoverLoader.shared.prefetch(covers, pixels: Int(44 * UIScreen.main.scale))
@@ -1446,9 +1446,7 @@ private struct ThumbMove: ViewModifier, Animatable {
     func body(content: Content) -> some View {
         let _ = PerfLab.shared.saw("ThumbMove") // diagnostic (voir `PerfLab`)
         // Au repos, rien de découpé : les pochettes voisines entrent en glissant. Dès le départ du trajet : découpe autour d'elle.
-        // Le diagnostic (voir `PerfLab.noCut`) la retire un essai sur deux.
-        let cut = progress > 0 && !PerfLab.shared.noCut
-        let insets = !cut
+        let insets = progress == 0
             ? EdgeInsets(top: -100_000, leading: -100_000, bottom: -100_000, trailing: -100_000)
             : EdgeInsets(top: mix(target.rest.top, target.landed.top), leading: mix(target.rest.leading, target.landed.leading),
                          bottom: mix(target.rest.bottom, target.landed.bottom),
@@ -1471,7 +1469,7 @@ private struct ThumbMove: ViewModifier, Animatable {
                         .allowsHitTesting(false)
                 }
             }
-            .clipShape(Cut(insets: insets, radius: cut ? target.radius * progress : 0))
+            .clipShape(Cut(insets: insets, radius: target.radius * progress))
             .scaleEffect(mix(1, target.scale), anchor: .topLeading)
             .offset(x: target.x * progress, y: target.y * progress)
     }
