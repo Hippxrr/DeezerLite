@@ -759,6 +759,7 @@ struct NowPlayingView: View {
     @State private var leftCover = Date.distantPast
     var body: some View {
         GeometryReader { geo in
+            let _ = FrameProbe.shared.count("lecteur")
             // Pochette normale presque bord à bord, comme Apple Music (avant : 48 pt de marge, 42 % de la hauteur au plus).
             let side = min(geo.size.width - 40, geo.size.height * 0.46)
             // Pochette pleine largeur : juste sous l'heure (au-dessus, le fond prolonge ses couleurs), sans marge sur les côtés,
@@ -788,23 +789,27 @@ struct NowPlayingView: View {
             VStack(spacing: 0) {
                 Color.clear.frame(height: 21) // marge du haut (le lecteur se ferme en le tirant vers le bas)
                 if panel != .cover {
-                    // Après la pochette, comme Apple Music : l'en-tête quand elle se pose sur la vignette, puis les paroles
-                    // ou la file. Au retour, ils descendent avec elle en s'effaçant. Avant, ils s'effaçaient sur place.
+                    // Comme Apple Music (mesuré image par image) : l'en-tête apparaît sur place une fois la pochette posée
+                    // (0,24 s, en 0,1 s) ; au retour, il part avec elle vers le bas et s'efface tout de suite (au tiers du
+                    // trajet). Avant : apparu dès 0,18 s, et parti lentement, sur 160 pt seulement.
                     compactHeader
-                        .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.12).delay(0.18)),
-                                                removal: .carried(160)))
+                        .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.1).delay(0.24)),
+                                                removal: .carried(titleTop - 93, fadeBy: 0.4)))
                     // Place gardée dès le départ (rien ne bouge quand le contenu arrive) ; paroles ou file posées à
-                    // l'arrivée de la pochette (voir `show`). Paroles <-> file : fondu direct.
+                    // l'arrivée de la pochette (voir `show`). Paroles <-> file : fondu direct. La file monte en apparaissant,
+                    // les paroles apparaissent sur place (Apple Music). Avant, la file aussi sur place.
                     ZStack {
                         if shownPanel == .queue {
-                            QueuePanel().transition(.opacity.animation(.easeOut(duration: 0.25)))
+                            QueuePanel().transition(.opacity.combined(with: .offset(y: 40)).animation(.easeOut(duration: 0.25)))
                         } else if shownPanel == .lyrics {
                             LyricsPanel().transition(.opacity.animation(.easeOut(duration: 0.25)))
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.bottom, 12)
-                    .transition(.asymmetric(insertion: .identity, removal: .carried(160)))
+                    // Au retour : poussées par le bas de la pochette qui grandit (même trajet), effacées aux 7/8. Avant, 160 pt
+                    // seulement : la pochette passait par-dessus.
+                    .transition(.asymmetric(insertion: .identity, removal: .carried(max(titleTop - 93, 160))))
                 } else {
                     Spacer(minLength: 8)
                     if bleed {
@@ -822,16 +827,20 @@ struct NowPlayingView: View {
                     Spacer(minLength: 8)
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).maxY } action: { titleTop = $0 }
                 }
-                // Toujours là, sans hauteur avec paroles ou file (posé au-dessus des commandes, invisible) : il monte avec la
-                // pochette vers l'en-tête en s'effaçant et redescend avec elle au retour, au même ressort (comme Apple Music).
-                // Avant, retiré puis remis avec une transition : au retour, il restait invisible pendant tout le trajet et
-                // n'apparaissait qu'une fois la pochette arrivée (0,55 s après l'appui), en fondu sur place.
+                // Toujours là, sans hauteur avec paroles ou file (posé au-dessus des commandes, invisible). Comme Apple Music
+                // (mesuré image par image) : il monte avec la pochette vers l'en-tête en s'effaçant, au même ressort ; au
+                // retour, il arrive après elle (0,15 s), en descendant de 45 pt et en apparaissant (0,14 s). Avant, il
+                // redescendait de l'en-tête avec elle, par-dessus les paroles qui partaient.
                 titleRow
                     .legible(grouped: true)
                     .padding(.bottom, 18)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(height: panel == .cover ? nil : 0, alignment: .bottom)
-                    .modifier(Carried(progress: panel == .cover ? 0 : 1, lift: 31 - titleTop))
+                    // Déplacement changé d'un coup au départ du retour : il est alors invisible. Animation limitée à ce
+                    // déplacement (la hauteur suit le ressort de `show`).
+                    .animation(panel == .cover ? .easeOut(duration: 0.14).delay(0.15) : .spring(response: 0.3, dampingFraction: 1)) {
+                        $0.modifier(Carried(progress: panel == .cover ? 0 : 1, lift: panel == .cover ? -45 : 31 - titleTop))
+                    }
                     .allowsHitTesting(panel == .cover)
                 VStack(spacing: 18) {
                     ScrubBar().id(player.current?.id)
@@ -1167,6 +1176,8 @@ struct NowPlayingView: View {
     /// au moment de l'appui, en même temps que tout le reste : la première image de la transition prenait du retard (2 à 3
     /// images sautées, la pochette partait d'un coup). Les paroles sont demandées dès l'appui.
     private func show(_ target: Panel) {
+        // Diagnostic temporaire (voir `FrameProbe`).
+        FrameProbe.shared.begin("\(panel) -> \(target), pochette \(fullBleed ? bleedShape.rawValue : "normale")\(cropping ? " recadrée" : ""), \(player.isPlaying ? "lecture" : "pause")")
         panelTaps &+= 1
         let tap = panelTaps
         if panel == .cover {
@@ -1192,11 +1203,12 @@ struct NowPlayingView: View {
             } else {
                 Task { @MainActor in
                     try? await Task.sleep(for: .seconds(wait))
-                    if panelTaps == tap { shownPanel = target }
+                    if panelTaps == tap { shownPanel = target; FrameProbe.shared.mark("panneau posé") }
                 }
             }
         }
         withAnimation(.spring(response: 0.3, dampingFraction: 1)) { panel = target } completion: {
+            FrameProbe.shared.mark("ressort fini")
             if panel == .cover { heldActive = nil }
         }
     }
@@ -1288,6 +1300,7 @@ private struct ThumbMove: ViewModifier, Animatable {
     }
 
     func body(content: Content) -> some View {
+        let _ = FrameProbe.shared.count("trajet (une fois par image)")
         // Au repos, rien de découpé : les pochettes voisines entrent en glissant. Dès le départ du trajet : découpe autour d'elle.
         let insets = progress == 0
             ? EdgeInsets(top: -100_000, leading: -100_000, bottom: -100_000, trailing: -100_000)
@@ -1336,6 +1349,8 @@ private struct ThumbMove: ViewModifier, Animatable {
 private struct Carried: ViewModifier, Animatable {
     var progress: CGFloat
     let lift: CGFloat
+    /// Avancement où il a fini de s'effacer.
+    var fadeBy: CGFloat = 0.877
 
     var animatableData: CGFloat {
         get { progress }
@@ -1343,13 +1358,13 @@ private struct Carried: ViewModifier, Animatable {
     }
 
     func body(content: Content) -> some View {
-        content.offset(y: lift * progress).opacity(max(0, 1 - 1.3 * progress * progress))
+        content.offset(y: lift * progress).opacity(max(0, 1 - (progress / fadeBy) * (progress / fadeBy)))
     }
 }
 
 private extension AnyTransition {
-    static func carried(_ lift: CGFloat) -> AnyTransition {
-        .modifier(active: Carried(progress: 1, lift: lift), identity: Carried(progress: 0, lift: lift))
+    static func carried(_ lift: CGFloat, fadeBy: CGFloat = 0.877) -> AnyTransition {
+        .modifier(active: Carried(progress: 1, lift: lift, fadeBy: fadeBy), identity: Carried(progress: 0, lift: lift, fadeBy: fadeBy))
     }
 }
 
@@ -1654,6 +1669,7 @@ private struct Backdrop: View {
     }
 
     var body: some View {
+        let _ = FrameProbe.shared.count("fond")
         ZStack {
             Color.black
             ZStack {
@@ -1798,6 +1814,7 @@ private struct CoverCarousel: View {
     }
 
     var body: some View {
+        let _ = FrameProbe.shared.count("carrousel")
         let base = steps.base(player)
         let active = heldActive ?? (player.isPlaying || player.loading)
         let open = player.showFullPlayer
@@ -2187,6 +2204,7 @@ private struct QueuePanel: View {
     }
 
     var body: some View {
+        let _ = FrameProbe.shared.count("file")
         // Pochettes réparées suivies ici : leurs lignes sont alors refaites (la liste d'iOS ne les suit pas elle-même).
         QueueList(player: player, rows: rows, current: player.queueIndex, fixes: player.coverFixes.count, history: showHistory)
     }
@@ -2218,6 +2236,7 @@ private struct QueueList: UIViewRepresentable {
     func makeUIView(context: Context) -> UICollectionView { context.coordinator.makeView() }
 
     func updateUIView(_ view: UICollectionView, context: Context) {
+        FrameProbe.shared.count("liste de la file")
         context.coordinator.showsHistory = history
         context.coordinator.update(rows: rows, current: current)
     }
@@ -2522,6 +2541,7 @@ private struct LyricsPanel: View {
     @State private var share: LyricsShareRequest?
 
     var body: some View {
+        let _ = FrameProbe.shared.count("paroles")
         Group {
             if !loaded {
                 ProgressView().tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2628,6 +2648,7 @@ private struct LyricsList: UIViewRepresentable {
     func makeUIView(context: Context) -> UICollectionView { context.coordinator.makeView(lyrics) }
 
     func updateUIView(_ view: UICollectionView, context: Context) {
+        FrameProbe.shared.count("liste des paroles")
         context.coordinator.onTap = onTap
         context.coordinator.onShare = onShare
         context.coordinator.show(active)
