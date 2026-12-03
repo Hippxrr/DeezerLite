@@ -38,6 +38,7 @@ final class PerfLab {
     private let meter = PerfMeter()
 
     /// `player.current` requis (voir `PerfLabView`) : aucun titre n'est lancé à la place de l'utilisateur.
+    @MainActor
     func start(player: Player) {
         guard !running, player.current != nil else { return }
         running = true
