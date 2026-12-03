@@ -890,10 +890,12 @@ struct NowPlayingView: View {
         .sensoryFeedback(trigger: clean) { _, _ in player.showFullPlayer ? .impact(weight: .medium) : nil }
         // Lecteur fermé : il se rouvre toujours en mode normal.
         .onChange(of: player.showFullPlayer) { _, open in if !open { clean = false } }
-        // File préparée une fois l'ouverture du lecteur finie (rien ne bouge), pas pendant un passage vers les paroles.
+        // File préparée une fois l'ouverture du lecteur finie (rien ne bouge), pas pendant un passage vers les paroles ni
+        // pendant le retour (`heldActive` gardé jusqu'à la fin du trajet) ; sinon à la fin du retour (voir `show`). Avant,
+        // seulement « pochette affichée » : construite en plein retour des paroles (environ 60 ms bloqués).
         .task {
             try? await Task.sleep(for: .seconds(0.7))
-            if panel == .cover { queueReady = true }
+            if panel == .cover, heldActive == nil { queueReady = true }
         }
         .foregroundStyle(.white)
         .contentShape(Rectangle())
@@ -1012,7 +1014,10 @@ struct NowPlayingView: View {
         } else {
             // Pochette normale, réduite en pause (voir `CoverCarousel`), centrée sur la largeur de l'écran (son cadre). Avant, la
             // réduction n'était pas comptée : en pause, elle arrivait à côté de la vignette.
-            let shown = side * (heldActive ?? (player.isPlaying || player.loading) ? 1 : 0.8)
+            // Lecture ou pause lue seulement pendant le trajet (`heldActive`, posé à son départ) : au repos, la cible ne sert pas
+            // (avancement nul). Avant, lue à chaque affichage : chaque lecture / pause et chaque début de titre redessinait
+            // tout le lecteur.
+            let shown = side * (heldActive ?? true ? 1 : 0.8)
             let inset = (side - shown) / 2
             let margin = (width - side) / 2 // entre le bord de l'écran et la pochette
             let scale = Self.thumb / max(shown, 1)
@@ -1087,7 +1092,8 @@ struct NowPlayingView: View {
             .transition(.opacity)
             .frame(maxWidth: .infinity, alignment: .leading)
             // « + » et cœur masqués en mode épuré.
-            trackButtons(size: 22, plus: !clean, heart: !clean)
+            // Paroles ou file : le titre est caché, la bulle s'ouvre depuis le « + » de l'en-tête (voir `compactHeader`).
+            trackButtons(size: 22, plus: !clean, heart: !clean, presents: panel == .cover)
                 .allowsHitTesting(!clean)
         }
         .animation(.easeOut(duration: 0.25), value: player.current?.id)
@@ -1127,7 +1133,9 @@ struct NowPlayingView: View {
 
     /// « + » (petite bulle de playlists, accrochée au bouton) et cœur.
     @ViewBuilder
-    private func trackButtons(size: CGFloat, plus: Bool, heart: Bool) -> some View {
+    /// `presents` : ce « + » ouvre la bulle (un seul à la fois). Avant, le titre caché (paroles ou file) gardait la sienne,
+    /// reliée au même choix que celle de l'en-tête : les deux s'ouvraient ensemble.
+    private func trackButtons(size: CGFloat, plus: Bool, heart: Bool, presents: Bool = true) -> some View {
         if let t = player.current, t.id != 0 {
             Button { addToPlaylist = t } label: {
                 Image(systemName: "plus.circle.fill")
@@ -1137,7 +1145,7 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.pressable)
             .accessibilityLabel(tr("Ajouter à une playlist"))
-            .popover(item: $addToPlaylist, arrowEdge: .bottom) { picked in
+            .popover(item: presents ? $addToPlaylist : .constant(nil), arrowEdge: .bottom) { picked in
                 PlaylistPicker(track: picked) { addToPlaylist = nil }
                     .environment(player)
                     .presentationCompactAdaptation(.popover)
@@ -1288,10 +1296,12 @@ struct NowPlayingView: View {
         } completion: {
             FrameProbe.shared.mark("ressort fini")
             if panel == .cover { heldActive = nil }
-            // Partie : remise cachée à sa place, sans animation (invisible), par le dernier appui seulement.
+            // Partie : remise cachée à sa place, sans animation (invisible), par le dernier appui seulement. Pas encore prête
+            // (retour pendant les 0,7 s de l'ouverture) : construite maintenant, plus rien ne bouge.
             if target == .cover, panelTaps == tap {
                 queueShown = false
                 queueLeaving = false
+                queueReady = true
             }
         }
         // Grand titre : revient après la pochette, d'un peu plus haut (Apple Music), par le dernier appui seulement. Attente

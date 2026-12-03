@@ -2416,8 +2416,15 @@ final class Player {
 
     func seek(seconds: Double) {
         let ms = UInt64(max(0, seconds) * 1000)
-        // Dernière écoute pas encore relancée : la position choisie servira à la reprise.
-        if pendingRestore == nil { attempt { try $0.seek(ms: ms) } }
+        // Dernière écoute pas encore relancée : la position choisie servira à la reprise, gardée aussi sur le disque (comme
+        // une modification de la file, voir `editPendingQueue`). Avant, seulement en mémoire : l'app fermée par iOS, elle
+        // reprenait à l'ancienne position (`saveLastSession` ne réécrit pas une reprise en attente).
+        if pendingRestore == nil {
+            attempt { try $0.seek(ms: ms) }
+        } else {
+            pendingRestore?.positionMs = ms
+            pendingRestore?.save(wait: false)
+        }
         // Le curseur reste là où on l'a lâché, sans attendre le moteur.
         status = Status(playing: status.playing, positionMs: ms, durationMs: status.durationMs)
         statusAt = Date()

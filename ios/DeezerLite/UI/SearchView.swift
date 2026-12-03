@@ -197,6 +197,9 @@ struct SearchView: View {
                     if !others.isEmpty { ShelfRow(title: tr("Artistes"), cards: others, onOpen: remember).id(resultsQuery) }
                 }
             }
+            // Toute la largeur, même vide : quand la dernière ligne de l'historique part, la colonne ne se réduit plus à rien
+            // (recentrée par la page), la ligne s'efface sur place comme les autres. Avant, elle glissait vers la droite.
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 12)
             // Ici plutôt qu'avec les réactions plus bas : la chaîne de la page reste courte pour le compilateur.
             .navigationDestination(for: SearchTracksPage.self) { _ in AllTracks(tracks: results?.tracks ?? [], onOpen: remember) }
@@ -421,9 +424,8 @@ private struct HistoryList: View {
                 }
             }
             .padding(.horizontal, 16)
-            // Dernière ligne retirée : le bloc entier s'efface lui aussi sur place, toute la largeur gardée. Avant, pendant
-            // son départ, il était remis à la largeur de son contenu et glissait vers la droite, au lieu du fondu des
-            // autres lignes.
+            // Dernière ligne retirée : le bloc entier s'efface lui aussi sur place, toute la largeur gardée (la colonne aussi,
+            // voir `resultsPage`).
             .frame(maxWidth: .infinity, alignment: .leading)
             .transition(.opacity)
         }
