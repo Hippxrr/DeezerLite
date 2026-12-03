@@ -839,7 +839,7 @@ struct NowPlayingView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(height: panel == .cover ? nil : 0, alignment: .bottom)
                     // Déplacement changé d'un coup au départ du retour : il est alors invisible. Sa propre valeur, animée dans
-                    // `show` (ressort au départ, fondu retardé au retour). Avant, une animation limitée à ce modificateur
+                    // `show` (ressort au départ, fondu 0,15 s après l'appui au retour). Avant, une animation limitée à ce modificateur
                     // (`animation(_:body:)`) : il montait opaque jusqu'à l'en-tête, s'y superposait, puis s'effaçait après.
                     .modifier(Carried(progress: titleIn ? 0 : 1, lift: titleIn ? -45 : 31 - titleTop))
                     .allowsHitTesting(panel == .cover)
@@ -1216,8 +1216,16 @@ struct NowPlayingView: View {
             FrameProbe.shared.mark("ressort fini")
             if panel == .cover { heldActive = nil }
         }
-        // Grand titre : revient après la pochette, d'un peu plus haut (Apple Music).
-        if target == .cover { withAnimation(.easeOut(duration: 0.14).delay(0.15)) { titleIn = true } }
+        // Grand titre : revient après la pochette, d'un peu plus haut (Apple Music), par le dernier appui seulement. Attente
+        // avant l'animation, pas dans l'animation : avec `.delay`, le fondu gardait l'ancien déplacement (jusqu'à l'en-tête)
+        // et le titre redescendait de la moitié de l'écran au lieu de 45 pt (vu sur la vidéo).
+        if target == .cover {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(0.15))
+                guard panelTaps == tap else { return }
+                withAnimation(.easeOut(duration: 0.14)) { titleIn = true }
+            }
+        }
     }
 
     /// Paroles / file : un appui ouvre le panneau, un second revient à la pochette.
