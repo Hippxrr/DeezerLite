@@ -25,6 +25,10 @@ jobs:
     env:
       DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
     steps:
+      - name: Début du build
+        # Pour la durée affichée sur Discord (voir scripts/discord.py).
+        run: echo "BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
 
       - name: Xcode le plus récent

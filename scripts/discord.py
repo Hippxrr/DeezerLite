@@ -5,6 +5,7 @@ import glob
 import json
 import os
 import sys
+import time
 
 kind = sys.argv[1]
 env = os.environ
@@ -12,6 +13,11 @@ title = f"Deezer Lite {env['APP_VERSION']} ({env['GITHUB_RUN_NUMBER']})"
 run = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
 commit = env.get("COMMIT", "").split("\n")[0][:300]
 LIMIT = 2000  # caractères par message Discord
+# Durée du build, en petit (texte discret de Discord) sous le premier message ; départ noté par ios.yml.
+start = env.get("BUILD_START", "")
+took = int(time.time()) - int(start) if start.isdigit() else None
+footer = f"
+-# build en {took // 60} min {took % 60:02d} s" if took is not None else ""
 
 
 def read(path):
@@ -55,7 +61,8 @@ else:
     head = f"❌ **{title}** : échec ({', '.join(names.get(k, k) for k in failed) or 'étape inconnue'})\n{commit}\n{run}"
     if errors:
         head += "\nErreurs ci-dessous : appui long sur chaque bloc › Copier le texte."
-    messages = [head[:LIMIT]] + blocks(errors)
+    messages = [head[: LIMIT - len(footer)]] + blocks(errors)
+messages[0] += footer
 
 os.makedirs("build", exist_ok=True)
 for old in glob.glob("build/discord-*.json"):
