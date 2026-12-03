@@ -803,6 +803,7 @@ struct NowPlayingView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.bottom, 12)
                     .transition(.asymmetric(insertion: .identity, removal: .carried(160)))
                 } else {
                     Spacer(minLength: 8)
@@ -817,16 +818,21 @@ struct NowPlayingView: View {
                             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { coverTop = $0 }
                             .allowsHitTesting(false)
                     }
+                    // Son bas est le haut du titre : mesuré ici, à l'abri du déplacement du titre (voir plus bas).
                     Spacer(minLength: 8)
-                    titleRow
-                        .legible(grouped: true)
-                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { titleTop = $0 }
-                        .padding(.bottom, 18)
-                        // Monte avec la pochette vers l'en-tête en s'effaçant (comme Apple Music) ; au retour, arrive d'un peu
-                        // plus haut une fois la pochette presque en place. Avant, il s'effaçait sur place.
-                        .transition(.asymmetric(insertion: AnyTransition.carried(-30).animation(.easeOut(duration: 0.25).delay(0.12)),
-                                                removal: .carried(31 - titleTop)))
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).maxY } action: { titleTop = $0 }
                 }
+                // Toujours là, sans hauteur avec paroles ou file (posé au-dessus des commandes, invisible) : il monte avec la
+                // pochette vers l'en-tête en s'effaçant et redescend avec elle au retour, au même ressort (comme Apple Music).
+                // Avant, retiré puis remis avec une transition : au retour, il restait invisible pendant tout le trajet et
+                // n'apparaissait qu'une fois la pochette arrivée (0,55 s après l'appui), en fondu sur place.
+                titleRow
+                    .legible(grouped: true)
+                    .padding(.bottom, 18)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(height: panel == .cover ? nil : 0, alignment: .bottom)
+                    .modifier(Carried(progress: panel == .cover ? 0 : 1, lift: 31 - titleTop))
+                    .allowsHitTesting(panel == .cover)
                 VStack(spacing: 18) {
                     ScrubBar().id(player.current?.id)
                     // Masqués sans changer la mise en page : la pochette et le titre ne bougent pas.
@@ -838,7 +844,6 @@ struct NowPlayingView: View {
                     .allowsHitTesting(!clean)
                 }
                 .legible()
-                .padding(.top, panel == .cover ? 0 : 12)
             }
             .padding(.horizontal, 26)
             .padding(.bottom, 4)
@@ -908,12 +913,13 @@ struct NowPlayingView: View {
                 Backdrop(url: url, open: player.showFullPlayer, tall: fit.tall, inset: fit.inset, zoom: fit.zoom,
                          classic: bleedShape == .whole, center: center)
                 // Paroles ou file : sa version floutée, faite d'avance à chaque titre, posée en fondu par-dessus. Avant, le fond
-                // était flouté en direct pendant la transition (voir `CoverLoader.bleedBackdrop`).
+                // était flouté en direct pendant la transition (voir `CoverLoader.bleedBackdrop`). Fondu au ressort de la
+                // pochette (voir `show`). Avant, son propre fondu de 0,3 s, lent au départ : au retour, la pochette nette
+                // grandissait aux bords francs sur un fond encore flou, qui finissait de redevenir net après son arrivée.
                 Backdrop(url: url, open: player.showFullPlayer, tall: fit.tall, inset: fit.inset, zoom: fit.zoom,
                          classic: bleedShape == .whole, center: center, blurred: true)
                     .opacity(shown ? 0 : 1)
             }
-            .animation(.easeInOut(duration: 0.3), value: shown)
             // Sujet pas encore connu (titre lancé sans passer par le carrousel) : cherché ici, puis le fond est refait.
             // Toujours attendu puis relu, même déjà trouvé : avant, s'il l'était entre le dessin du lecteur et le début de
             // cette tâche (par la pochette nette), le fond restait centré sous une pochette décalée.
@@ -972,21 +978,8 @@ struct NowPlayingView: View {
     /// Recadrage auto : seulement pour la pochette haute, la seule coupée sur les côtés.
     private var cropping: Bool { autoCrop && bleedShape == .tall }
 
-    /// Mesures du fond pleine largeur (voir `Backdrop`) ; largeur ou titre pas encore mesurés : aucune. La pochette, posée
-    /// sous l'heure, descend jusqu'au titre (comme Apple Music), son reflet commence là. Arrondie au point : une mesure qui
-    /// varie d'une fraction ne refait pas le fond. Avant la mesure du titre (première image du lecteur, refait à chaque
-    /// ouverture), le fond était fait une première fois avec une pochette carrée : un fond calculé pour rien à chaque
-    /// ouverture, et celui déjà prêt (voir `Backdrop.init`) cherché avec ces mauvaises mesures, donc pas trouvé.
-    private func bleedFit(_ geo: GeometryProxy) -> BleedFit? {
-        guard geo.size.width >= 1, titleTop > 0 else { return nil }
-        let screen = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
-        let height = (titleTop + geo.safeAreaInsets.top * 0.3).rounded()
-        // Haute : 4 % moins haute que la place jusqu'au titre (moins coupée sur les côtés, le reflet commence un peu plus haut).
-        // Entière : carrée, sur toute la largeur, son reflet flou descend jusqu'au titre.
-        let zoom = bleedShape == .tall ? min(max(height * 0.96 / geo.size.width, 1), 1.8) : 1
-        return BleedFit(tall: min(max(screen / geo.size.width, 1), 3), inset: geo.safeAreaInsets.top * 0.7 / geo.size.width,
-                        zoom: zoom)
-    }
+    /// Mesures du fond pleine largeur (voir `BleedFit`).
+    private func bleedFit(_ geo: GeometryProxy) -> BleedFit? { BleedFit(geo, titleTop: titleTop, shape: bleedShape) }
 
     /// Lâcher du lecteur tiré vers le bas (voir `PullToClose`) : il se ferme ou revient en place.
     private func pullEnded(_ v: DragGesture.Value) {
@@ -1366,6 +1359,7 @@ private extension AnyTransition {
 private struct SkipArrows: View {
     let forward: Bool
     let taps: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Color.clear
@@ -1373,7 +1367,9 @@ private struct SkipArrows: View {
             // Chaque appui ajoute un cran, animé de l'ancien nombre d'appuis au nouveau (appuis rapides : sans saut, elles
             // continuent d'avancer). Avant, une animation par étapes qui, après le premier appui, ne bougeait plus.
             .modifier(Advance(steps: CGFloat(taps)))
-            .animation(.smooth(duration: 0.3), value: taps)
+            // « Réduire les animations » : flèches immobiles (un cran entier ne change rien à l'écran), comme l'icône Aléatoire.
+            // Avant, elles avançaient quand même.
+            .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: taps)
             .scaleEffect(x: forward ? 1 : -1)
     }
 
@@ -1478,10 +1474,8 @@ struct BleedPreview: View {
         GeometryReader { geo in
             let url = player.cover(player.current)
             let width = max(geo.size.width, 1)
-            let screen = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
-            let height = (titleTop + geo.safeAreaInsets.top * 0.3).rounded()
-            // Même calcul que le lecteur (voir `NowPlayingView.bleedFit`).
-            let zoom = bleedShape == .tall && titleTop > 0 ? min(max(height * 0.96 / width, 1), 1.8) : 1
+            let fit = BleedFit(geo, titleTop: titleTop, shape: bleedShape)
+            let zoom = fit?.zoom ?? 1
             ZStack(alignment: .top) {
                 if let url {
                     VStack(spacing: 0) {
@@ -1512,10 +1506,9 @@ struct BleedPreview: View {
             .coordinateSpace(.named("preview"))
             .foregroundStyle(.white)
             .background {
-                if let url, titleTop > 0 {
+                if let url, let fit {
                     let _ = focusFound // relu une fois le sujet trouvé
-                    Backdrop(url: url, open: true, tall: min(max(screen / width, 1), 3), inset: geo.safeAreaInsets.top * 0.7 / width,
-                             zoom: zoom, classic: bleedShape == .whole,
+                    Backdrop(url: url, open: true, tall: fit.tall, inset: fit.inset, zoom: zoom, classic: bleedShape == .whole,
                              center: cropping ? CoverLoader.cropCenter(focus: CoverLoader.shared.cachedFocus(url: url), zoom: zoom) : 0.5,
                              blurKey: "\(blurStart)-\(blurMax)")
                         // Comme dans le lecteur : sujet cherché, puis le fond refait avec le bon cadrage.
@@ -1587,11 +1580,29 @@ enum BleedShape: String, CaseIterable {
     }
 }
 
-/// Mesures du fond de la pochette pleine largeur, en largeurs d'écran (voir `Backdrop.tall` et `Backdrop.inset`).
+/// Mesures du fond de la pochette pleine largeur, en largeurs d'écran (voir `Backdrop.tall` et `Backdrop.inset`). Un seul
+/// calcul pour le lecteur et l'Aperçu des Réglages. Avant, l'Aperçu avait sa copie : changée d'un côté seulement, il
+/// n'aurait plus montré le vrai lecteur.
 private struct BleedFit {
     let tall: CGFloat
     let inset: CGFloat
     let zoom: CGFloat
+
+    /// Largeur ou titre pas encore mesurés : aucune. La pochette, posée sous l'heure, descend jusqu'au titre (comme Apple
+    /// Music), son reflet commence là. Arrondie au point : une mesure qui varie d'une fraction ne refait pas le fond. Avant la
+    /// mesure du titre (première image du lecteur, refait à chaque ouverture), le fond était fait une première fois avec une
+    /// pochette carrée : un fond calculé pour rien à chaque ouverture, et celui déjà prêt (voir `Backdrop.init`) cherché avec
+    /// ces mauvaises mesures, donc pas trouvé.
+    init?(_ geo: GeometryProxy, titleTop: CGFloat, shape: BleedShape) {
+        guard geo.size.width >= 1, titleTop > 0 else { return nil }
+        let screen = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
+        let height = (titleTop + geo.safeAreaInsets.top * 0.3).rounded()
+        tall = min(max(screen / geo.size.width, 1), 3)
+        inset = geo.safeAreaInsets.top * 0.7 / geo.size.width
+        // Haute : 4 % moins haute que la place jusqu'au titre (moins coupée sur les côtés, le reflet commence un peu plus haut).
+        // Entière : carrée, sur toute la largeur, son reflet flou descend jusqu'au titre.
+        zoom = shape == .tall ? min(max(height * 0.96 / geo.size.width, 1), 1.8) : 1
+    }
 }
 
 /// Fond du lecteur : la pochette floutée en bonne qualité (voir `CoverLoader.backdrop`), assombrie pour le texte.
