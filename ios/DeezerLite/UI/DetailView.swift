@@ -227,9 +227,11 @@ struct DetailView: View {
                          onRemove: d.kind == "playlist" && d.owned ? { (t: Track) in remove(t) } : nil,
                          position: scrollMemory, onRefresh: { await load(force: true) },
                          onDrag: { if toolsOpen { withAnimation(.snappy) { toolsOpen = false } } },
-                         // Tout ce que l'en-tête affiche : titres et ordre (lastKey), noms, pochette, état de l'aléatoire, langue.
+                         // Tout ce que l'en-tête affiche : titres et ordre (lastKey), noms, pochette, état de l'aléatoire, langue,
+                         // visibilité et copie hors ligne (bouton « Copier le lien »). Avant, sans ces deux-là : passée en publique, la
+                         // playlist restait sans lien jusqu'au rechargement de la page.
                          headerKey: "\(sorted.lastKey)|\(d.title)|\(d.subtitle)|\(d.owned)|\(coverURL(d) ?? "")|\(player.lovedTitle)|"
-                             + "\(player.mp3Title)|\(shuffleTaps)|\(LanguageStore.shared.current.rawValue)") {
+                             + "\(player.mp3Title)|\(shuffleTaps)|\(LanguageStore.shared.current.rawValue)|\(d.isPublic)|\(d.offline)") {
             header(d, tracks: ordered).padding(.bottom, 17)
         }
     }

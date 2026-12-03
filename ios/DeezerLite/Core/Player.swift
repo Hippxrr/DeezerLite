@@ -2164,20 +2164,27 @@ final class Player {
 
     // MARK: Lecture
 
+    /// Pas encore sorti ou retiré, et pas téléchargé : Deezer le refuse. Téléchargé, il se lit quand même (le cœur lit le
+    /// fichier du téléphone avant de demander quoi que ce soit à Deezer). Avant, un titre téléchargé puis retiré par Deezer
+    /// était sauté sur sa page en ligne, alors qu'il se lisait hors ligne et depuis les Téléchargements.
+    func blocked(_ track: Track) -> Bool {
+        track.unavailable && !downloadedIds.contains(track.id)
+    }
+
     func play(_ tracks: [Track], at index: Int) {
         guard tracks.indices.contains(index) else { return }
         // Titres pas encore sortis ou retirés : hors de la file (Deezer les refuse, la lecture s'arrêtait dessus). Le titre
         // demandé lui-même indisponible (« Lecture » d'un album dont le 1er titre n'est pas sorti) : le suivant lisible.
-        if tracks.contains(where: \.unavailable) {
+        if tracks.contains(where: { blocked($0) }) {
             let count = tracks.count
-            guard let shift = (0..<count).first(where: { !tracks[(index + $0) % count].unavailable }) else {
+            guard let shift = (0..<count).first(where: { !blocked(tracks[(index + $0) % count]) }) else {
                 showToast(tr("Pas encore disponible sur Deezer"))
                 return
             }
             // Place comptée parmi les titres lisibles qui le précèdent. Avant, retrouvée par son identifiant : un titre en double
             // dans la liste lançait son premier exemplaire, pas celui touché.
             let start = (index + shift) % count
-            play(tracks.filter { !$0.unavailable }, at: tracks[..<start].filter { !$0.unavailable }.count)
+            play(tracks.filter { !blocked($0) }, at: tracks[..<start].filter { !blocked($0) }.count)
             return
         }
         guard let core else { return }

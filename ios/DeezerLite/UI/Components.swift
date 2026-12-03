@@ -388,6 +388,8 @@ struct TrackRow: View {
     @State private var queued = 0
     /// Un glissement vient d'avoir lieu : l'appui qui le termine ne lance pas le titre.
     @State private var swiped = false
+    /// Fin du court instant de `swiped` après un glissement : annulée si un autre glissement commence entre-temps.
+    @State private var unswipe: Task<Void, Never>?
     private static let swipeThreshold: CGFloat = 80
 
     /// État de téléchargement de CE titre. Juste après un changement de titre de la ligne, l'état suivi est encore
@@ -400,6 +402,10 @@ struct TrackRow: View {
         downloadStatus.id == track.id ? downloadStatus.downloaded : player.downloadedIds.contains(track.id)
     }
 
+    /// Grisé et sans effet : pas encore sorti ou retiré, sauf s'il est téléchargé (lu depuis le téléphone, voir
+    /// `Player.blocked`).
+    private var blocked: Bool { track.unavailable && !isDownloaded }
+
     private func openAlbum() {
         onOpen?(Card(kind: "album", id: track.albumId, title: track.album, subtitle: track.artist, coverUrl: track.coverUrl, owned: false, key: ""))
         openRoute(.detail(kind: "album", id: track.albumId, title: track.album))
@@ -411,7 +417,7 @@ struct TrackRow: View {
     private static let tapSlop: CGFloat = 16
 
     private func activate() {
-        guard !track.unavailable else { return }
+        guard !blocked else { return }
         onPlay?()
         player.play(list, at: index)
     }
@@ -447,6 +453,9 @@ struct TrackRow: View {
     }()
 
     private func drag(_ dx: CGFloat) {
+        // Avant, l'attente du glissement précédent (0,35 s) remettait `swiped` à faux pendant celui-ci : doigt immobile puis
+        // levé, la ligne restait décalée et le titre n'était pas mis en file.
+        unswipe?.cancel()
         swiped = true
         let raw = max(0, dx)
         maxSwipe = max(maxSwipe, raw)
@@ -475,8 +484,8 @@ struct TrackRow: View {
             return
         }
         // L'appui du bouton arrive juste après la fin du geste : on l'ignore encore un court instant.
-        Task {
-            try? await Task.sleep(for: .milliseconds(350))
+        unswipe = Task {
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
             swiped = false
         }
     }
@@ -517,7 +526,7 @@ struct TrackRow: View {
                         Text(number.map { "\($0). \(track.title)" } ?? track.title)
                             .font(.body.weight(.medium)).lineLimit(1).foregroundStyle(isCurrent ? Theme.accent : .primary)
                     }
-                    Text(track.unavailable ? unavailableLabel : track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    Text(blocked ? unavailableLabel : track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
                 if let update = downloadUpdate {
@@ -543,10 +552,10 @@ struct TrackRow: View {
             .contentShape(Rectangle())
             .animation(.easeOut(duration: 0.2), value: isCurrent)
             // Pas encore sorti (ou retiré) : grisé, et un appui ne fait rien.
-            .opacity(track.unavailable ? 0.4 : 1)
+            .opacity(blocked ? 0.4 : 1)
         }
         .buttonStyle(.pressable)
-        .disabled(track.unavailable)
+        .disabled(blocked)
         // Aperçu de l'appui long aux coins arrondis, comme dans les apps d'Apple (au lieu d'un rectangle découpé net).
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 10, style: .continuous))
         .offset(x: swipe)
@@ -566,7 +575,7 @@ struct TrackRow: View {
         }
         // Glissement de l'app (seuil court), aussi sur iOS 27 : celui d'iOS demandait de glisser presque jusqu'au bout, et il
         // fallait plusieurs essais. Un glissement annulé ne lance pas le titre (voir `swiped`).
-        .modifier(SwipeRight(enabled: swipeToQueue && !track.unavailable, onChanged: drag, onEnded: { release(completed: $0) }))
+        .modifier(SwipeRight(enabled: swipeToQueue && !blocked, onChanged: drag, onEnded: { release(completed: $0) }))
         .sensoryFeedback(.impact(weight: .medium), trigger: queued)
         .sensoryFeedback(.selection, trigger: swipe >= Self.swipeThreshold) { _, ready in ready }
         .contextMenu {
@@ -591,8 +600,8 @@ struct TrackRow: View {
                 CoverView(url: rowCover(isCurrent: isCurrent), side: 80, radius: 10)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(track.title).font(.headline).lineLimit(2)
-                    Text(track.unavailable ? unavailableLabel : track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                    if !track.album.isEmpty, !track.unavailable {
+                    Text(blocked ? unavailableLabel : track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    if !track.album.isEmpty, !blocked {
                         Text(track.album).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
