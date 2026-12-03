@@ -779,6 +779,7 @@ struct NowPlayingView: View {
     var body: some View {
         let _ = PerfLab.shared.saw("NowPlayingView") { Self.perfChanges() } // diagnostic (voir `PerfLab`)
         GeometryReader { geo in
+            let _ = PerfLab.shared.saw("contenu du lecteur") // diagnostic (voir `PerfLab`)
             // Pochette normale presque bord à bord, comme Apple Music (avant : 48 pt de marge, 42 % de la hauteur au plus).
             let side = min(geo.size.width - 40, geo.size.height * 0.46)
             // Pochette pleine largeur : juste sous l'heure (au-dessus, le fond prolonge ses couleurs), sans marge sur les côtés,
@@ -934,6 +935,7 @@ struct NowPlayingView: View {
     /// effacée seulement à la fin : on la voyait nette sous la grande pochette et le titre. Sortie du `body`, comme `bleedCover`.
     @ViewBuilder
     private var queueLayer: some View {
+        let _ = PerfLab.shared.saw("queueLayer") // diagnostic (voir `PerfLab`)
         if queueReady {
             // Recalculée seulement quand la file change (elle suit le lecteur elle-même) : avant, à chaque redessin du lecteur,
             // 3 fois par appui (vu dans le compte rendu), avec toute sa liste remise à jour.
@@ -1092,7 +1094,9 @@ struct NowPlayingView: View {
         }
     }
 
+    @ViewBuilder
     private var titleRow: some View {
+        let _ = PerfLab.shared.saw("titleRow") // diagnostic (voir `PerfLab`)
         HStack(alignment: .center, spacing: 10) {
             Group {
                 if let t = player.current, t.id != 0 {
@@ -1132,7 +1136,9 @@ struct NowPlayingView: View {
 
     /// En-tête réduit quand la file d'attente ou les paroles sont ouvertes. Un appui sur la petite pochette ou sur le
     /// titre ferme le panneau et revient à la pochette en grand (le « + » et le cœur gardent leur propre action).
+    @ViewBuilder
     private var compactHeader: some View {
+        let _ = PerfLab.shared.saw("compactHeader") // diagnostic (voir `PerfLab`)
         HStack(spacing: 14) {
             Button { show(.cover) } label: {
                 HStack(spacing: 14) {
@@ -1189,7 +1195,9 @@ struct NowPlayingView: View {
         }
     }
 
+    @ViewBuilder
     private var controls: some View {
+        let _ = PerfLab.shared.saw("controls") // diagnostic (voir `PerfLab`)
         HStack {
             // Flow : file sans fin, répéter ou mélanger n'a pas de sens (place gardée pour ne pas décaler les boutons).
             if player.isFlow {
@@ -1235,7 +1243,9 @@ struct NowPlayingView: View {
         .buttonStyle(.pressable)
     }
 
+    @ViewBuilder
     private var bottomRow: some View {
+        let _ = PerfLab.shared.saw("bottomRow") // diagnostic (voir `PerfLab`)
         HStack {
             panelButton(.lyrics, icon: "quote.bubble")
             Spacer()
@@ -2144,6 +2154,7 @@ private struct SoundMenuButton: View {
     @State private var open = false
 
     var body: some View {
+        let _ = PerfLab.shared.saw("SoundMenuButton") // diagnostic (voir `PerfLab`)
         Button { open = true } label: {
             Image(systemName: "slider.horizontal.3")
                 .font(.system(size: 18, weight: .semibold))
@@ -2383,6 +2394,7 @@ private struct QueueList: UIViewRepresentable {
     func makeUIView(context: Context) -> UICollectionView { context.coordinator.makeView() }
 
     func updateUIView(_ view: UICollectionView, context: Context) {
+        PerfLab.shared.saw("QueueList (UIKit)") // diagnostic (voir `PerfLab`)
         context.coordinator.showsHistory = history
         context.coordinator.update(rows: rows, current: current)
     }
@@ -2794,6 +2806,7 @@ private struct LyricsList: UIViewRepresentable {
     func makeUIView(context: Context) -> UICollectionView { context.coordinator.makeView(lyrics) }
 
     func updateUIView(_ view: UICollectionView, context: Context) {
+        PerfLab.shared.saw("LyricsList (UIKit)") // diagnostic (voir `PerfLab`)
         context.coordinator.onTap = onTap
         context.coordinator.onShare = onShare
         context.coordinator.show(active)
@@ -3111,6 +3124,7 @@ private struct TitleMenuButton: UIViewRepresentable {
     }
 
     func updateUIView(_ button: UIButton, context: Context) {
+        PerfLab.shared.saw("TitleMenuButton (UIKit)") // diagnostic (voir `PerfLab`)
         context.coordinator.track = track
         context.coordinator.player = player
     }

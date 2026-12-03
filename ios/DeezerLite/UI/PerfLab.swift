@@ -7,13 +7,17 @@ import OSLog
 /// Diagnostic temporaire de fluidité (Réglages › Diagnostic de fluidité), à retirer une fois la cause des images perdues
 /// trouvée. Le grand lecteur s'ouvre sur le titre en cours, mis en pause, puis la file et les paroles s'ouvrent et se
 /// ferment toutes seules. Les images vraiment affichées sont comptées sur l'écran enregistré (ReplayKit) ; le fil principal
-/// est suivi en même temps (horloge de l'écran, tours longs, CPU), et le tour de l'appui est découpé : notre `show`, les vues
-/// refaites et ce qui les a fait refaire (voir `saw`), puis la suite.
+/// est suivi en même temps (horloge de l'écran, tours, CPU), et le tour de l'appui est chronométré repère par repère : notre
+/// `show`, chaque partie du lecteur refaite et ce qui l'a fait refaire (voir `saw`), l'envoi à l'écran (Core Animation).
+/// Chaque trou est détaillé (fil principal, horloge, envois pendant le trou). À la fin, un témoin : un carré seul animé,
+/// le lecteur immobile, pour savoir ce que perdent l'enregistrement et l'écran sans notre animation.
 @Observable
 final class PerfLab {
     static let shared = PerfLab()
 
     private(set) var running = false
+    /// Témoin de la fin du diagnostic : position du carré animé seul (voir `PerfLabBadge`).
+    private(set) var probe = false
     private(set) var status = ""
     private(set) var report = ""
     /// Compte rendu affiché par-dessus l'app à la fin (voir `RootView`) : les Réglages, d'où il est lancé, sont fermés pendant
@@ -81,11 +85,27 @@ final class PerfLab {
                     passages.append(passage)
                 }
             }
-            lines += summary(i + 1, passages)
+            lines += summary("[\(i + 1)]", passages)
             all += passages
         }
-        lines += ["", overall(all)]
+        // Témoin : même ressort, même enregistrement, mais seulement un carré qui bouge, le lecteur immobile dessous.
+        var control: [PerfMeter.Passage] = []
+        if !stopped {
+            status = "témoin"
+            try? await Task.sleep(for: .seconds(1.2))
+            for _ in 0..<24 {
+                guard player.showFullPlayer else { stopped = true; break }
+                let start = meter.mark()
+                withAnimation(.spring(response: 0.3, dampingFraction: 1)) { probe.toggle() }
+                try? await Task.sleep(for: .seconds(1))
+                control.append(meter.passage(kind: "témoin", from: start))
+            }
+            lines += summary("[témoin] carré seul animé, lecteur immobile", control)
+        }
+        lines += ["", overall("Tous essais réunis", all)]
+        if !control.isEmpty { lines.append(overall("Témoin", control)) }
         lines += taps(all)
+        lines += holes(all + control)
         lines.append("")
         lines.append("fin : chaleur \(thermal()), mémoire \(PerfMeter.memory()) Mo" + (stopped ? " ; arrêté avant la fin (lecteur fermé)" : ""))
         finish(player, lines, resume: wasPlaying)
@@ -94,6 +114,7 @@ final class PerfLab {
     @MainActor
     private func finish(_ player: Player, _ lines: [String], resume: Bool) {
         meter.stop()
+        probe = false
         player.showFullPlayer = false
         if resume, !player.isPlaying { player.toggle() }
         report = lines.joined(separator: "\n")
@@ -127,15 +148,17 @@ final class PerfLab {
             "images vraiment affichées dans les 0,35 s après l'appui (enregistrement à 60 images/s : un trou = au moins une image",
             "figée) ; « rendu » = perdue sans tour long du fil principal (iOS, puce graphique). Fil principal : horloge de l'écran",
             "sautée et tours > 8 ms, sur 0,6 s.",
+            "Chrono du tour de l'appui : de chaque repère au suivant (début d'une partie refaite, début et fin de l'envoi à",
+            "l'écran), le temps pris par le diagnostic lui-même retiré. Trous : ce que faisait l'app pendant chacun.",
         ]
     }
 
     /// Images perdues, tous essais réunis.
-    private func overall(_ ps: [PerfMeter.Passage]) -> String {
+    private func overall(_ title: String, _ ps: [PerfMeter.Passage]) -> String {
         let drops = ps.reduce(0) { $0 + $1.drops }
         let touched = ps.filter { $0.drops > 0 }.count
         let early = ps.reduce(0) { $0 + $1.dropTimes.filter { $0 < 0.06 }.count }
-        return "Tous essais réunis : \(drops) images perdues sur \(ps.count) passages (\(f(Double(drops) / Double(max(ps.count, 1))))/passage, \(touched) passages touchés, \(early) trous au départ)"
+        return "\(title) : \(drops) images perdues sur \(ps.count) passages (\(f(Double(drops) / Double(max(ps.count, 1))))/passage, \(touched) passages touchés, \(early) trous au départ)"
     }
 
     /// Tour de l'appui découpé, par sens (tous essais) : `show` (notre code), jusqu'à la 1re vue refaite, des vues refaites
@@ -176,6 +199,21 @@ final class PerfLab {
                 }
                 lines.append("    passages du lecteur pendant l'appui, à (depuis l'appui) : " + at.joined(separator: ", "))
             }
+            // Parties dans l'ordre où elles arrivent en moyenne.
+            let timed = all.filter { !$0.chrono.isEmpty }
+            if !timed.isEmpty {
+                let k = Double(timed.count)
+                var total: [String: Double] = [:], at: [String: [Double]] = [:]
+                for p in timed {
+                    for (part, d) in p.chrono { total[part, default: 0] += d }
+                    for (part, t) in p.chronoAt { at[part, default: []].append(t) }
+                }
+                func mean(_ ts: [Double]?) -> Double { ts.map { $0.reduce(0, +) / Double(max($0.count, 1)) } ?? 0 }
+                let parts = total.keys.sorted { mean(at[$0]) < mean(at[$1]) }
+                let overhead = timed.reduce(0) { $0 + $1.overhead } / k
+                lines.append("    chrono du tour : " + parts.map { "\($0) \(fine(total[$0]! / k))" }.joined(separator: ", ")
+                             + " ; diagnostic retiré \(fine(overhead))")
+            }
         }
         return lines
     }
@@ -188,8 +226,15 @@ final class PerfLab {
         return total.sorted { $0.value > $1.value }.map { "\($0.key) \(String(format: "%.1f", Double($0.value) / n))" }.joined(separator: ", ")
     }
 
-    private func summary(_ index: Int, _ ps: [PerfMeter.Passage]) -> [String] {
-        guard !ps.isEmpty else { return ["", "[\(index)] aucun passage"] }
+    /// Chaque trou : ce que faisaient le fil principal, l'horloge de l'écran et les envois à l'écran pendant qu'il durait.
+    private func holes(_ ps: [PerfMeter.Passage]) -> [String] {
+        let notes = ps.flatMap { p in p.holes.map { "  \(p.kind) : \($0)" } }
+        guard !notes.isEmpty else { return [] }
+        return ["", "Trous (de la dernière image avant à la suivante, depuis l'appui) :"] + notes.prefix(60)
+    }
+
+    private func summary(_ title: String, _ ps: [PerfMeter.Passage]) -> [String] {
+        guard !ps.isEmpty else { return ["", "\(title) aucun passage"] }
         let n = Double(ps.count)
         var drops = 0, render = 0, early = 0, touched = 0, shots = 0, stalls = 0, long = 0
         var worstGap = 0.0, worstStall = 0.0, worstTurn = 0.0, cpuMain = 0.0, cpuApp = 0.0
@@ -211,15 +256,17 @@ final class PerfLab {
             if p.tapTurn > 0 { taps.append(p.tapTurn) }
             if p.shots >= 4 { cadences.append(p.cadence) }
         }
+        var order: [String] = []
+        for p in ps where !order.contains(p.kind) { order.append(p.kind) }
         var kinds: [String] = []
-        for kind in ["file ↑", "file ↓", "paroles ↑", "paroles ↓"] {
+        for kind in order {
             let count = ps.filter { $0.kind == kind }.reduce(0) { $0 + $1.drops }
             kinds.append("\(kind) \(count)")
         }
         let firstAverage = firsts.isEmpty ? 0 : firsts.reduce(0, +) / Double(firsts.count)
         let cadence = cadences.sorted().dropFirst(cadences.count / 2).first ?? 0
         let tapText = taps.isEmpty ? "≤ 8 ms" : "\(ms(taps.reduce(0, +) / Double(taps.count))) en moyenne (\(taps.count)/\(ps.count) > 8 ms)"
-        var lines = ["", "[\(index)]"]
+        var lines = ["", title]
         if shots == 0 {
             lines.append("  écran : aucune image reçue (enregistrement refusé ou indisponible)")
         } else {
@@ -286,6 +333,13 @@ final class PerfMeter: NSObject {
         var playerPasses: [Double] = []
         /// Ce qui a refait les vues pendant l'appui, lu dans le journal d'iOS : seulement si rien n'est venu de la sortie standard.
         var loggedCauses: [String: Int] = [:]
+        /// Chrono du tour de l'appui : temps de chaque partie (de son repère au suivant), et quand elle arrive, depuis l'appui.
+        var chrono: [String: Double] = [:]
+        var chronoAt: [String: Double] = [:]
+        /// Temps pris par le diagnostic lui-même pendant le tour (lecture de `_printChanges`), retiré du chrono.
+        var overhead = 0.0
+        /// Détail de chaque trou (voir `PerfLab.holes`).
+        var holes: [String] = []
     }
 
     private let lock = NSLock()
@@ -300,8 +354,14 @@ final class PerfMeter: NSObject {
     private var turns: [(start: Double, end: Double)] = []
     private var woke = 0.0
     private var observers: [CFRunLoopObserver] = []
-    /// Passages au début du `body` des vues principales (voir `PerfLab.saw`), seulement pendant la mesure.
-    private var bodies: [(view: String, t: Double)] = []
+    /// Passages au début du `body` des vues principales (voir `PerfLab.saw`), seulement pendant la mesure ; `cost` : temps
+    /// pris par le diagnostic lui-même (lecture de `_printChanges`).
+    private var bodies: [(view: String, t: Double, cost: Double)] = []
+    /// Tours du fil principal de plus de 1 ms (les longs, plus de 8 ms, sont aussi dans `turns`).
+    private var busy: [(start: Double, end: Double)] = []
+    /// Envois à l'écran de Core Animation (mise en page, dessin, envoi au rendu) : début et fin.
+    private var commits: [(start: Double, end: Double)] = []
+    private var committing = 0.0
     /// Sortie standard envoyée dans un fichier pendant la mesure, relue à chaque passage : `_printChanges` y écrit.
     private var changesReader: FileHandle?
     private var savedStdout: Int32 = -1
@@ -317,7 +377,7 @@ final class PerfMeter: NSObject {
             let text = String(decoding: reader.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty { name = text.split(separator: "\n").joined(separator: " | ") }
         }
-        bodies.append((name, t))
+        bodies.append((name, t, CACurrentMediaTime() - t))
     }
 
     /// Enregistrement de l'écran (iOS demande l'autorisation) : chaque image affichée arrive ici, rien n'est gardé.
@@ -372,9 +432,22 @@ final class PerfMeter: NSObject {
             guard let self, self.woke > 0 else { return }
             let now = CACurrentMediaTime()
             if now - self.woke > 0.0083 { self.turns.append((self.woke, now)) }
+            if now - self.woke > 0.001 { self.busy.append((self.woke, now)) }
             self.woke = 0
         }
-        observers = [wake, done]
+        // Juste avant et juste après l'envoi à l'écran de Core Animation : son observateur est à l'ordre 2 000 000, sur les
+        // mêmes moments de la boucle.
+        let sendActivities = CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.exit.rawValue
+        let sendStart: CFRunLoopObserver = CFRunLoopObserverCreateWithHandler(nil, sendActivities, true, 1_999_999) { [weak self] _, _ in
+            self?.committing = CACurrentMediaTime()
+        }
+        let sendEnd: CFRunLoopObserver = CFRunLoopObserverCreateWithHandler(nil, sendActivities, true, 2_000_001) { [weak self] _, _ in
+            guard let self, self.committing > 0 else { return }
+            let now = CACurrentMediaTime()
+            if now - self.committing > 0.0002 { self.commits.append((self.committing, now)) }
+            self.committing = 0
+        }
+        observers = [wake, done, sendStart, sendEnd]
         for observer in observers { CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes) }
     }
 
@@ -387,6 +460,8 @@ final class PerfMeter: NSObject {
         lock.withLock { shots = [] }
         ticks = []
         turns = []
+        busy = []
+        commits = []
         bodies = []
         if savedStdout >= 0 {
             fflush(stdout)
@@ -422,14 +497,28 @@ final class PerfMeter: NSObject {
         let tap = long.first { $0.start <= s.t && $0.end >= s.t }
         p.tapTurn = tap.map { $0.end - $0.start } ?? 0
         let seen = bodies.filter { $0.t >= s.t && $0.t <= now }
-        p.secondViews = Self.count(seen)
+        p.secondViews = Self.count(seen.map { $0.view })
         if let tap {
             let inTap = seen.filter { $0.t <= tap.end }
-            p.tapViews = Self.count(inTap)
+            p.tapViews = Self.count(inTap.map { $0.view })
             p.playerPasses = inTap.filter { $0.view.hasPrefix("NowPlayingView") }.map { $0.t - s.t }
+            // Chrono : de chaque repère au suivant (le dernier jusqu'à la fin du tour), le temps du diagnostic retiré.
+            var marks = inTap.map { (name: String($0.view.prefix { $0 != ":" }), t: $0.t, cost: $0.cost) }
+            for c in commits where c.start >= s.t && c.start <= tap.end {
+                marks.append(("envoi à l'écran", c.start, 0))
+                marks.append(("après l'envoi", c.end, 0))
+            }
+            marks.sort { $0.t < $1.t }
+            marks.insert(("show() et début du tour", s.t, 0), at: 0)
+            for (i, m) in marks.enumerated() {
+                let next = i + 1 < marks.count ? marks[i + 1].t : tap.end
+                p.chrono[m.name, default: 0] += max(next - m.t - m.cost, 0)
+                if p.chronoAt[m.name] == nil { p.chronoAt[m.name] = m.t - s.t }
+            }
+            p.overhead = inTap.reduce(0) { $0 + $1.cost }
             // Lu après la seconde de mesure, hors de toute fenêtre mesurée (la lecture du journal est lente).
             if !inTap.contains(where: { $0.view.contains(" changed") }) {
-                p.loggedCauses = Self.count(Self.loggedChanges(from: s.date, to: s.date.addingTimeInterval(tap.end - s.t)).map { (view: $0, t: 0.0) })
+                p.loggedCauses = Self.count(Self.loggedChanges(from: s.date, to: s.date.addingTimeInterval(tap.end - s.t)))
             }
             if let first = inTap.first, let last = inTap.last {
                 p.split = (first.t - s.t, last.t - first.t, tap.end - last.t)
@@ -458,7 +547,20 @@ final class PerfMeter: NSObject {
             p.dropTimes.append(a - s.t)
             p.worstGap = max(p.worstGap, b - a)
             if !turns.contains(where: { $0.start < b && $0.end > a }) { p.renderDrops += missed }
+            // Pendant le trou : fil principal occupé (tours de plus de 1 ms), horloge de l'écran reçue (sautée = fil principal
+            // pris), envois à l'écran. Horloge complète et fil libre : l'image s'est perdue après l'app (rendu d'iOS, puce graphique).
+            let inHole = busy.filter { $0.end > a && $0.start < b }
+            let occupied = inHole.reduce(0) { $0 + min($1.end, b) - max($1.start, a) }
+            let worst = inHole.map { $0.end - $0.start }.max() ?? 0
+            let got = ticks.filter { $0 > a && $0 <= b }.count
+            let expected = max(Int(((b - a) / period).rounded()), 1)
+            let sends = commits.filter { $0.end > a && $0.start < b }
+            let worstSend = sends.map { $0.end - $0.start }.max() ?? 0
+            let tapEnd = tap.map { " ; tour de l'appui fini à \(Self.ms($0.end - s.t))" } ?? ""
+            p.holes.append("\(Self.ms(a - s.t)) → \(Self.ms(b - s.t)) ; fil principal occupé \(Self.ms(occupied)) (\(inHole.count) tours, pire \(Self.ms(worst))) ; horloge \(got)/\(expected) ; envois à l'écran \(sends.count) (pire \(Self.ms(worstSend)))\(tapEnd)")
         }
+        busy.removeAll { $0.end < s.t }
+        commits.removeAll { $0.end < s.t }
         return p
     }
 
@@ -476,9 +578,11 @@ final class PerfMeter: NSObject {
         return found
     }
 
-    private static func count(_ list: [(view: String, t: Double)]) -> [String: Int] {
-        list.reduce(into: [:]) { $0[$1.view, default: 0] += 1 }
+    private static func count(_ names: [String]) -> [String: Int] {
+        names.reduce(into: [:]) { $0[$1, default: 0] += 1 }
     }
+
+    private static func ms(_ d: Double) -> String { String(format: "%.0f ms", d * 1000) }
 
     /// Temps de calcul du fil appelant (le fil principal ici), en secondes.
     private static func threadCPU() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9 }
@@ -508,6 +612,12 @@ struct PerfLabBadge: View {
     var body: some View {
         let lab = PerfLab.shared
         if lab.running {
+            // Témoin (voir `PerfLab.run`) : immobile pendant les essais.
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(.white)
+                .frame(width: 36, height: 36)
+                .offset(x: lab.probe ? 110 : -110, y: 40)
+                .allowsHitTesting(false)
             Text(lab.status)
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.white)
