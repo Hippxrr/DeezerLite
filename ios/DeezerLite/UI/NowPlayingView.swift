@@ -825,7 +825,7 @@ struct NowPlayingView: View {
                     // pochette (voir `show`), sur place (Apple Music). Paroles <-> file : fondu direct. La file est au-dessous
                     // (voir plus haut).
                     ZStack {
-                        if shownPanel == .lyrics {
+                        if shownPanel == .lyrics, !PerfLab.shared.noLyrics {
                             LyricsPanel().transition(.opacity.animation(.easeOut(duration: 0.25)))
                         }
                     }
@@ -936,7 +936,7 @@ struct NowPlayingView: View {
     @ViewBuilder
     private var queueLayer: some View {
         let _ = PerfLab.shared.saw("queueLayer") // diagnostic (voir `PerfLab`)
-        if queueReady, !PerfLab.shared.noQueue {
+        if queueReady {
             // Recalculée seulement quand la file change (elle suit le lecteur elle-même) : avant, à chaque redessin du lecteur,
             // 3 fois par appui (vu dans le compte rendu), avec toute sa liste remise à jour.
             QueuePanel()
@@ -1277,7 +1277,7 @@ struct NowPlayingView: View {
         if target == .lyrics, let track = player.current, track.id != 0 { Task { _ = try? await player.lyrics(track) } }
         // File : pochettes des premières lignes préparées dès l'appui (aussi en venant des paroles). Avant, chargées une fois
         // la file affichée, pendant son fondu : elles apparaissaient une à une (scintillement).
-        if target == .queue, !PerfLab.shared.noPrefetch {
+        if target == .queue {
             let covers = player.queue.dropFirst(player.queueIndex + 1).prefix(15)
                 .compactMap { player.mp3Cover($0) ?? player.coverFixes[$0.id] ?? $0.coverUrl }
             CoverLoader.shared.prefetch(covers, pixels: Int(44 * UIScreen.main.scale))

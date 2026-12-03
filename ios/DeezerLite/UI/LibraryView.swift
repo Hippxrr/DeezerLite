@@ -404,8 +404,10 @@ struct SettingsView: View {
         }
     }
 
+    /// Version et build (numéro du run de la CI) : deux IPA de la même version se distinguent.
     private var version: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let info = Bundle.main.infoDictionary
+        return "\(info?["CFBundleShortVersionString"] as? String ?? "") (\(info?["CFBundleVersion"] as? String ?? ""))"
     }
 
     var body: some View {

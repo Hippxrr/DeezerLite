@@ -27,13 +27,10 @@ final class PerfLab {
     /// Posé par le grand lecteur quand il apparaît : montre la pochette (0), la file (1) ou les paroles (2), comme un appui.
     @ObservationIgnored var drive: (@MainActor (Int) -> Void)?
     private let meter = PerfMeter()
-    /// Pochettes de la file pas préparées à l'appui (voir `NowPlayingView.show`) : les trous sont surtout à l'ouverture de la
-    /// file (22 sur 38), avant son fondu (0,12 s), alors que ni les ombres, ni le fond flou, ni la pochette pleine largeur, ni
-    /// la découpe de la pochette n'y changeaient rien. Lu à l'appui seulement : rien à observer.
-    @ObservationIgnored private(set) var noPrefetch = false
-    /// File absente (voir `NowPlayingView.queueLayer`) : sa couche cachée sous la pochette. Observée : retirée ou refaite
-    /// pendant l'attente avant l'essai, pas au premier appui.
-    private(set) var noQueue = false
+    /// Paroles jamais posées (voir `NowPlayingView`, `LyricsPanel`) : la file ↑ perd une image une fois sur deux juste après
+    /// paroles ↓, une fois sur six après file ↓ ; ni ses pochettes préparées à l'appui, ni sa couche cachée n'y changeaient
+    /// rien. Changé seulement entre deux essais, le lecteur sur la pochette (paroles absentes) : rien à observer.
+    @ObservationIgnored private(set) var noLyrics = false
 
     /// `player.current` requis (voir `PerfLabView`) : aucun titre n'est lancé à la place de l'utilisateur.
     @MainActor
@@ -76,16 +73,16 @@ final class PerfLab {
         let total = 20
         var all: [PerfMeter.Passage] = []
         // Façons en alternance : la chaleur et le hasard pèsent autant sur chacune. « File seule » : file ↑ après file ↓ et
-        // non après les paroles, pour savoir si c'est la file ou ce qui la précède.
-        let setups = ["normal", "sans préchargement", "sans file", "file seule"]
+        // non après les paroles. « Paroles vides » : les paroles fermées sans rien avoir posé. « Pause avant la file » :
+        // 2,5 s au lieu d'1 s entre paroles ↓ et file ↑ (ce que laissent les paroles s'efface-t-il avec le temps ?).
+        let setups = ["normal", "file seule", "paroles vides", "pause avant la file"]
         var bySetup: [String: [PerfMeter.Passage]] = [:]
         var stopped = false
         essays: for i in 0..<total {
             guard player.showFullPlayer, drive != nil else { stopped = true; break }
             let setup = setups[i % setups.count]
             status = "\(i + 1)/\(total) · \(setup)"
-            noPrefetch = setup == "sans préchargement"
-            noQueue = setup == "sans file"
+            noLyrics = setup == "paroles vides"
             try? await Task.sleep(for: .seconds(1.2))
             let pairs = [(1, "file ↑"), (0, "file ↓"), (2, "paroles ↑"), (0, "paroles ↓")]
             let order = setup == "file seule" ? Array(pairs[..<2] + pairs[..<2]) : pairs
@@ -93,6 +90,7 @@ final class PerfLab {
             for _ in 0..<3 {
                 for (target, kind) in order {
                     guard player.showFullPlayer, let drive = self.drive else { stopped = true; break essays }
+                    if setup == "pause avant la file", kind == "file ↑" { try? await Task.sleep(for: .seconds(1.5)) }
                     let start = meter.mark()
                     drive(target)
                     let driven = CACurrentMediaTime() - start.t
@@ -111,8 +109,7 @@ final class PerfLab {
         var control: [PerfMeter.Passage] = []
         if !stopped {
             status = "témoin"
-            noPrefetch = false
-            noQueue = false
+            noLyrics = false
             try? await Task.sleep(for: .seconds(1.2))
             for _ in 0..<24 {
                 guard player.showFullPlayer else { stopped = true; break }
@@ -137,8 +134,7 @@ final class PerfLab {
     private func finish(_ player: Player, _ lines: [String], resume: Bool) {
         meter.stop()
         probe = false
-        noPrefetch = false
-        noQueue = false
+        noLyrics = false
         player.showFullPlayer = false
         if resume, !player.isPlaying { player.toggle() }
         report = lines.joined(separator: "\n")
@@ -169,7 +165,7 @@ final class PerfLab {
             "écran enregistré : \(meter.screenState)",
             "",
             "Par essai : 12 passages (3 fois file ↑ ↓ puis paroles ↑ ↓, un par seconde), de quatre façons à tour de rôle (5 essais",
-            "chacune) : normal, sans préchargement des pochettes de la file, sans la file (vide), file seule. Écran :",
+            "chacune) : normal, file seule, paroles vides, pause avant la file (2,5 s après paroles ↓). Écran :",
             "images vraiment affichées dans les 0,35 s après l'appui (enregistrement à 60 images/s : un trou = au moins une image",
             "figée) ; « rendu » = perdue sans tour long du fil principal (iOS, puce graphique). Fil principal : horloge de l'écran",
             "sautée et tours > 8 ms, sur 0,6 s.",
@@ -672,7 +668,7 @@ struct PerfLabView: View {
         let lab = PerfLab.shared
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(tr("Le grand lecteur s'ouvre sur le titre en cours, mis en pause, puis la file et les paroles s'ouvrent et se ferment toutes seules, de quatre façons à tour de rôle (environ 5 minutes ; un essai sur quatre, la file reste vide, c'est normal). Ne touche à rien. iOS demande d'abord l'autorisation d'enregistrer l'écran : elle sert seulement à compter les images affichées, rien n'est gardé."))
+                Text(tr("Le grand lecteur s'ouvre sur le titre en cours, mis en pause, puis la file et les paroles s'ouvrent et se ferment toutes seules, de quatre façons à tour de rôle (environ 5 minutes ; un essai sur quatre, les paroles restent vides, c'est normal). Ne touche à rien. iOS demande d'abord l'autorisation d'enregistrer l'écran : elle sert seulement à compter les images affichées, rien n'est gardé."))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Button {
