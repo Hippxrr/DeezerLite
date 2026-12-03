@@ -377,9 +377,11 @@ struct SettingsView: View {
     @AppStorage("fullBleedCover") private var fullBleedCover = false
     @AppStorage(BleedShape.key) private var bleedShape = BleedShape.saved
     @AppStorage("autoCrop") private var autoCrop = false
-    /// Flou du fond de la pochette pleine largeur, en % (voir `CoverLoader.blurLevels`).
+    /// Flou du fond de la pochette pleine largeur, en % (voir `CoverLoader.blurLevels`). Flou maximal propre à chaque
+    /// hauteur (Haute, Entière). Avant, un seul pour les deux.
     @AppStorage("bleedBlurStart") private var bleedBlurStart = 20.0
     @AppStorage("bleedBlurMax") private var bleedBlurMax = 90.0
+    @AppStorage("bleedBlurMaxWhole") private var bleedBlurMaxWhole = 90.0
     @AppStorage("saveCoverOnLongPress") private var saveCoverOnLongPress = false
     @AppStorage("downloadCheckGreen") private var downloadCheckGreen = false
     @AppStorage("queueHistory") private var queueHistory = true
@@ -592,7 +594,7 @@ struct SettingsView: View {
                     percentSlider(tr("Flou au départ"), $bleedBlurStart, range: 0...100)
                 }
                 divider
-                percentSlider(tr("Flou maximal"), $bleedBlurMax, range: 10...150)
+                percentSlider(tr("Flou maximal"), bleedShape == .tall ? $bleedBlurMax : $bleedBlurMaxWhole, range: 10...150)
                 divider
                 // Aperçu en direct sur la pochette du titre en cours, curseurs à la place des commandes.
                 NavigationLink { BleedPreview().environment(player) } label: { row("eye", tr("Aperçu")) { chevron } }

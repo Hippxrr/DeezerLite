@@ -443,9 +443,10 @@ private struct MiniInfo: View {
 }
 
 extension View {
-    /// Flèche suivant / précédent grisée et inactive quand il n'y a pas de titre de ce côté.
+    /// Flèche suivant / précédent grisée et inactive quand il n'y a pas de titre de ce côté. Flèches aplaties en une image
+    /// avant d'être pâlies. Avant, chacune était pâlie à part : là où elles se touchent, elles se superposaient en transparence.
     func skipEnabled(_ enabled: Bool) -> some View {
-        disabled(!enabled).opacity(enabled ? 1 : 0.3)
+        disabled(!enabled).compositingGroup().opacity(enabled ? 1 : 0.3)
     }
 }
 
@@ -773,7 +774,6 @@ struct NowPlayingView: View {
     @State private var headerBottom: CGFloat = 21 + NowPlayingView.thumb + 14
     var body: some View {
         GeometryReader { geo in
-            let _ = FrameProbe.shared.count("lecteur") // diagnostic temporaire, pose aussi ses observateurs (voir `FrameProbe`)
             // Pochette normale presque bord à bord, comme Apple Music (avant : 48 pt de marge, 42 % de la hauteur au plus).
             let side = min(geo.size.width - 40, geo.size.height * 0.46)
             // Pochette pleine largeur : juste sous l'heure (au-dessus, le fond prolonge ses couleurs), sans marge sur les côtés,
@@ -1231,9 +1231,6 @@ struct NowPlayingView: View {
     /// construites à l'appui (2 à 3 images sautées au départ), puis à 0,28 s (2 images sautées pendant l'atterrissage et le
     /// fondu de l'en-tête). Les paroles sont demandées dès l'appui.
     private func show(_ target: Panel) {
-        // Diagnostic temporaire (voir `FrameProbe`).
-        FrameProbe.shared.begin("\(panel) -> \(target), pochette \(fullBleed ? bleedShape.rawValue : "normale")\(cropping ? " recadrée" : ""), \(player.isPlaying ? "lecture" : "pause")")
-        defer { FrameProbe.shared.shown() }
         panelTaps &+= 1
         let tap = panelTaps
         let from = panel
@@ -1264,7 +1261,7 @@ struct NowPlayingView: View {
             } else {
                 Task { @MainActor in
                     try? await Task.sleep(for: .seconds(wait))
-                    if panelTaps == tap { shownPanel = target; FrameProbe.shared.mark("panneau posé") }
+                    if panelTaps == tap { shownPanel = target }
                 }
             }
         }
@@ -1277,13 +1274,11 @@ struct NowPlayingView: View {
                     if from == .cover { try? await Task.sleep(for: .seconds(max(0, 0.4 - Date().timeIntervalSince(leftCover)))) }
                     guard panelTaps == tap else { return }
                     queueReady = true
-                    FrameProbe.shared.mark("file construite")
                     try? await Task.sleep(for: .seconds(0.02))
                 } else if from == .cover {
                     try? await Task.sleep(for: .seconds(0.12))
                 }
                 guard panelTaps == tap else { return }
-                FrameProbe.shared.mark("file montrée")
                 withAnimation(.easeOut(duration: from == .cover ? 0.15 : 0.25)) { queueShown = true }
             }
         } else if from == .queue, target == .lyrics {
@@ -1294,7 +1289,6 @@ struct NowPlayingView: View {
             if target != .cover { titleUp = true }
             if from == .queue, target == .cover { queueLeaving = true }
         } completion: {
-            FrameProbe.shared.mark("ressort fini")
             if panel == .cover { heldActive = nil }
             // Partie : remise cachée à sa place, sans animation (invisible), par le dernier appui seulement. Pas encore prête
             // (retour pendant les 0,7 s de l'ouverture) : construite maintenant, plus rien ne bouge.
@@ -1318,7 +1312,6 @@ struct NowPlayingView: View {
                 Task { @MainActor in
                     try? await Task.sleep(for: .seconds(0.15))
                     guard panelTaps == tap else { return }
-                    FrameProbe.shared.mark("retour du titre")
                     withAnimation(.easeOut(duration: 0.14)) { titleDown = false }
                 }
             }
@@ -1599,6 +1592,7 @@ struct BleedPreview: View {
     @State private var focusFound = 0
     @AppStorage("bleedBlurStart") private var blurStart = 20.0
     @AppStorage("bleedBlurMax") private var blurMax = 90.0
+    @AppStorage("bleedBlurMaxWhole") private var blurMaxWhole = 90.0
     /// Haut du titre, mesuré : la pochette haute descend jusque-là, comme dans le lecteur.
     @State private var titleTop: CGFloat = 0
 
@@ -1642,7 +1636,7 @@ struct BleedPreview: View {
                     let _ = focusFound // relu une fois le sujet trouvé
                     Backdrop(url: url, open: true, tall: fit.tall, inset: fit.inset, zoom: zoom, classic: bleedShape == .whole,
                              center: cropping ? CoverLoader.cropCenter(focus: CoverLoader.shared.cachedFocus(url: url), zoom: zoom) : 0.5,
-                             blurKey: "\(blurStart)-\(blurMax)")
+                             blurKey: "\(blurStart)-\(blurMax)-\(blurMaxWhole)")
                         // Comme dans le lecteur : sujet cherché, puis le fond refait avec le bon cadrage.
                         .task(id: "\(url)|\(cropping)") {
                             guard cropping else { return }
@@ -1672,7 +1666,7 @@ struct BleedPreview: View {
                 Toggle(tr("Recadrage auto"), isOn: $autoCrop).font(.subheadline).tint(Theme.accent)
                 slider(tr("Flou au départ"), $blurStart, 0...100)
             }
-            slider(tr("Flou maximal"), $blurMax, 10...150)
+            slider(tr("Flou maximal"), bleedShape == .tall ? $blurMax : $blurMaxWhole, 10...150)
         }
         .padding(16)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -1786,7 +1780,6 @@ private struct Backdrop: View {
     }
 
     var body: some View {
-        let _ = FrameProbe.shared.count("fond")
         ZStack {
             Color.black
             ZStack {
@@ -1931,7 +1924,6 @@ private struct CoverCarousel: View {
     }
 
     var body: some View {
-        let _ = FrameProbe.shared.count("carrousel")
         let base = steps.base(player)
         let active = heldActive ?? (player.isPlaying || player.loading)
         let open = player.showFullPlayer
@@ -2324,7 +2316,6 @@ private struct QueuePanel: View, Equatable {
     nonisolated static func == (a: QueuePanel, b: QueuePanel) -> Bool { true }
 
     var body: some View {
-        let _ = FrameProbe.shared.count("file")
         // Pochettes réparées suivies ici : leurs lignes sont alors refaites (la liste d'iOS ne les suit pas elle-même).
         QueueList(player: player, rows: rows, current: player.queueIndex, fixes: player.coverFixes.count, history: showHistory)
     }
@@ -2386,7 +2377,6 @@ private struct QueueList: UIViewRepresentable {
         init(player: Player) { self.player = player }
 
         func makeView() -> UICollectionView {
-            FrameProbe.shared.count("liste de la file construite")
             var config = UICollectionLayoutListConfiguration(appearance: .plain)
             config.showsSeparators = false
             config.backgroundColor = .clear
@@ -2661,7 +2651,6 @@ private struct LyricsPanel: View {
     @State private var share: LyricsShareRequest?
 
     var body: some View {
-        let _ = FrameProbe.shared.count("paroles")
         Group {
             if !loaded {
                 ProgressView().tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2790,7 +2779,6 @@ private struct LyricsList: UIViewRepresentable {
         private var readingUntil = Date.distantPast
 
         func makeView(_ lyrics: Lyrics) -> UICollectionView {
-            FrameProbe.shared.count("liste des paroles construite")
             synced = lyrics.synced
             var config = UICollectionLayoutListConfiguration(appearance: .plain)
             config.showsSeparators = false

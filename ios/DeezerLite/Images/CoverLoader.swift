@@ -222,7 +222,7 @@ final class CoverLoader: @unchecked Sendable {
     /// passer par le noir le temps d'aller le chercher.
     func cachedBackdrop(url: String, saturation: CGFloat = 1, tall: CGFloat? = nil, inset: CGFloat = 0, zoom: CGFloat = 1,
                         classic: Bool = false, center: CGFloat = 0.5, soft: Bool = false) -> UIImage? {
-        let test = Self.blurLevels
+        let test = Self.blurLevels(classic: classic)
         let key = tall.map { "\($0)|\(inset)|\(zoom)|\(classic)|\(center)|\(test.start)|\(test.max)|\(url)\(soft ? "|soft" : "")" }
             ?? (saturation == 1 ? url : "\(saturation)|\(url)")
         return backdrops.object(forKey: key as NSString)
@@ -268,17 +268,18 @@ final class CoverLoader: @unchecked Sendable {
     /// `center` : centre de la partie montrée, en fraction de la largeur de la pochette (recadrage auto ; 0,5 : centrée).
     /// Réglages › Grand lecteur, de 0 à 1 : flou au départ, sous la pochette (Haute seulement) et flou maximal (part du
     /// rayon de 110). Par défaut 20 % et 90 %, choisis à l'essai (avant : 30 % et 100 %). Lus une fois par fond fait, rien
-    /// à chaque image ; ils font partie de sa clé, donc un fond fait avec d'autres valeurs n'est pas repris.
-    static var blurLevels: (start: CGFloat, max: CGFloat) {
+    /// à chaque image ; ils font partie de sa clé, donc un fond fait avec d'autres valeurs n'est pas repris. Flou maximal
+    /// propre à la pochette entière (`classic`). Avant, le même pour Haute et Entière.
+    static func blurLevels(classic: Bool) -> (start: CGFloat, max: CGFloat) {
         let d = UserDefaults.standard
         return (CGFloat(d.object(forKey: "bleedBlurStart") as? Double ?? 20) / 100,
-                CGFloat(d.object(forKey: "bleedBlurMax") as? Double ?? 90) / 100)
+                CGFloat(d.object(forKey: classic ? "bleedBlurMaxWhole" : "bleedBlurMax") as? Double ?? 90) / 100)
     }
 
     /// `soft` : le même fond, flouté en entier (paroles et file ouvertes).
     func bleedBackdrop(url: String, download: Bool, tall: CGFloat, inset: CGFloat, zoom: CGFloat = 1, classic: Bool = false,
                        center: CGFloat = 0.5, soft: Bool = false) async -> UIImage? {
-        let test = Self.blurLevels
+        let test = Self.blurLevels(classic: classic)
         let key = "\(tall)|\(inset)|\(zoom)|\(classic)|\(center)|\(test.start)|\(test.max)|\(url)\(soft ? "|soft" : "")"
         if let hit = backdrops.object(forKey: key as NSString) { return hit }
         // Déjà en cours : le même calcul est attendu, pas refait. Avant, à chaque titre, le fond net était calculé deux fois en
@@ -299,7 +300,7 @@ final class CoverLoader: @unchecked Sendable {
 
     private func makeBleedBackdrop(key: NSString, url: String, download: Bool, tall: CGFloat, inset: CGFloat, zoom: CGFloat,
                                    classic: Bool, center: CGFloat, soft: Bool) async -> UIImage? {
-        let test = Self.blurLevels
+        let test = Self.blurLevels(classic: classic)
         if soft {
             // Fait une fois par titre, à partir du fond net, hors du thread principal. Avant, flouté en direct par l'interface,
             // avec un rayon qui changeait à chaque image de la transition vers les paroles ou la file : un flou de tout l'écran
