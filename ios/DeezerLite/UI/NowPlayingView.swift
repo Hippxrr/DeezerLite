@@ -755,6 +755,8 @@ struct NowPlayingView: View {
     @State private var shownPanel: Panel = .cover
     /// Appuis sur Paroles, File ou la vignette : une pose de paroles ou de file prévue par un appui dépassé est abandonnée.
     @State private var panelTaps = 0
+    /// Grand titre sous la pochette affiché (voir `titleRow` dans `body`).
+    @State private var titleIn = true
     /// Départ de la pochette vers la vignette : paroles ou file sont posées 0,28 s après.
     @State private var leftCover = Date.distantPast
     var body: some View {
@@ -836,11 +838,10 @@ struct NowPlayingView: View {
                     .padding(.bottom, 18)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(height: panel == .cover ? nil : 0, alignment: .bottom)
-                    // Déplacement changé d'un coup au départ du retour : il est alors invisible. Animation limitée à ce
-                    // déplacement (la hauteur suit le ressort de `show`).
-                    .animation(panel == .cover ? .easeOut(duration: 0.14).delay(0.15) : .spring(response: 0.3, dampingFraction: 1)) {
-                        $0.modifier(Carried(progress: panel == .cover ? 0 : 1, lift: panel == .cover ? -45 : 31 - titleTop))
-                    }
+                    // Déplacement changé d'un coup au départ du retour : il est alors invisible. Sa propre valeur, animée dans
+                    // `show` (ressort au départ, fondu retardé au retour). Avant, une animation limitée à ce modificateur
+                    // (`animation(_:body:)`) : il montait opaque jusqu'à l'en-tête, s'y superposait, puis s'effaçait après.
+                    .modifier(Carried(progress: titleIn ? 0 : 1, lift: titleIn ? -45 : 31 - titleTop))
                     .allowsHitTesting(panel == .cover)
                 VStack(spacing: 18) {
                     ScrubBar().id(player.current?.id)
@@ -1172,9 +1173,10 @@ struct NowPlayingView: View {
     /// Ressort sans rebond, rapide comme Apple Music : la pochette est sur la vignette en 0,25 s environ. Lecture ou pause
     /// figée dès qu'elle quitte la pochette, libérée une fois revenue (la taille suit alors, à sa place).
     ///
-    /// Depuis la pochette, paroles ou file posées une fois la pochette sur la vignette, comme Apple Music. Avant, construites
-    /// au moment de l'appui, en même temps que tout le reste : la première image de la transition prenait du retard (2 à 3
-    /// images sautées, la pochette partait d'un coup). Les paroles sont demandées dès l'appui.
+    /// Depuis la pochette, paroles ou file posées une fois la pochette arrêtée sur la vignette et l'en-tête apparu (0,4 s),
+    /// comme les paroles d'Apple Music (0,46 s). Leur construction bloque environ 65 ms (mesuré) : rien ne bouge alors. Avant,
+    /// construites à l'appui (2 à 3 images sautées au départ), puis à 0,28 s (2 images sautées pendant l'atterrissage et le
+    /// fondu de l'en-tête). Les paroles sont demandées dès l'appui.
     private func show(_ target: Panel) {
         // Diagnostic temporaire (voir `FrameProbe`).
         FrameProbe.shared.begin("\(panel) -> \(target), pochette \(fullBleed ? bleedShape.rawValue : "normale")\(cropping ? " recadrée" : ""), \(player.isPlaying ? "lecture" : "pause")")
@@ -1197,7 +1199,7 @@ struct NowPlayingView: View {
             // Pochette encore en route (paroles -> file pendant le trajet, ou pochette -> paroles -> pochette -> paroles) :
             // posées à son arrivée, par le dernier appui seulement. Avant, une pose prévue par un appui dépassé, ou le
             // changement paroles <-> file en route, les mettait par-dessus la pochette qui bougeait encore.
-            let wait = 0.28 - Date().timeIntervalSince(leftCover)
+            let wait = 0.4 - Date().timeIntervalSince(leftCover)
             if shownPanel != .cover || wait <= 0 {
                 shownPanel = target
             } else {
@@ -1207,10 +1209,15 @@ struct NowPlayingView: View {
                 }
             }
         }
-        withAnimation(.spring(response: 0.3, dampingFraction: 1)) { panel = target } completion: {
+        withAnimation(.spring(response: 0.3, dampingFraction: 1)) {
+            panel = target
+            if target != .cover { titleIn = false }
+        } completion: {
             FrameProbe.shared.mark("ressort fini")
             if panel == .cover { heldActive = nil }
         }
+        // Grand titre : revient après la pochette, d'un peu plus haut (Apple Music).
+        if target == .cover { withAnimation(.easeOut(duration: 0.14).delay(0.15)) { titleIn = true } }
     }
 
     /// Paroles / file : un appui ouvre le panneau, un second revient à la pochette.
