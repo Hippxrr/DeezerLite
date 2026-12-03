@@ -910,7 +910,10 @@ struct NowPlayingView: View {
     @ViewBuilder
     private var queueLayer: some View {
         if queueReady {
+            // Recalculée seulement quand la file change (elle suit le lecteur elle-même) : avant, à chaque redessin du lecteur,
+            // 3 fois par appui (vu dans le compte rendu), avec toute sa liste remise à jour.
             QueuePanel()
+                .equatable()
                 .padding(.bottom, 12)
                 .offset(y: queueShown ? 0 : 40)
                 .opacity(queueShown ? 1 : 0)
@@ -2278,7 +2281,7 @@ private struct QueueRow: Hashable {
 /// File d'attente dans le lecteur, comme Apple Music : titres déjà écoutés au-dessus (cachés à l'ouverture, visibles en
 /// remontant), puis « À suivre ». Appui = lire (un titre déjà écouté est relancé et ceux d'après redeviennent « À suivre ») ;
 /// appui long = déplacer, vers le haut ou le bas seulement ; glissement à gauche = retirer.
-private struct QueuePanel: View {
+private struct QueuePanel: View, Equatable {
     @Environment(Player.self) private var player
     /// Réglages › Apparence : titres déjà écoutés au-dessus d'« À suivre » (activé par défaut).
     @AppStorage("queueHistory") private var showHistory = true
@@ -2306,6 +2309,9 @@ private struct QueuePanel: View {
         cache.rows = rows
         return rows
     }
+
+    /// Rien reçu du lecteur qui la contient : jamais à refaire de ce côté (voir `queueLayer`).
+    nonisolated static func == (a: QueuePanel, b: QueuePanel) -> Bool { true }
 
     var body: some View {
         let _ = FrameProbe.shared.count("file")
