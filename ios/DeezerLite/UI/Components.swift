@@ -906,9 +906,25 @@ struct ItemRow<Art: View>: View {
     let subtitle: String
     /// Icône à droite ; `nil` : aucune.
     var trailing: String? = "chevron.right"
+    /// Grille de l'accueil : côté du carré ; la pochette (à cette taille) et le nom seulement, comme les playlists
+    /// téléchargées. `nil` : en ligne.
+    var tile: CGFloat? = nil
     @ViewBuilder let art: () -> Art
 
     var body: some View {
+        if let tile {
+            VStack(alignment: .leading, spacing: 6) {
+                art()
+                Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+            }
+            .frame(width: tile, alignment: .leading)
+            .contentShape(Rectangle())
+        } else {
+            row
+        }
+    }
+
+    private var row: some View {
         HStack(spacing: 14) {
             art()
             VStack(alignment: .leading, spacing: 3) {
@@ -984,14 +1000,16 @@ struct CardRow: View {
     /// « Réorganiser l'accueil » (ou `reorderLabel`) dans le menu.
     var onReorder: (() -> Void)?
     var reorderLabel: String?
+    /// Côté du carré dans la grille de l'accueil ; `nil` : en ligne.
+    var tile: CGFloat?
 
     var body: some View {
         Button {
             openCard(card, route: openRoute, genre: openGenre)
         } label: {
             ItemRow(title: card.kind == "loved" ? player.lovedTitle : card.kind == "mp3" ? player.mp3Title : card.title,
-                    subtitle: card.subtitle) {
-                CardArt(card: card)
+                    subtitle: card.subtitle, tile: tile) {
+                CardArt(card: card, side: tile ?? 64)
             }
         }
         .buttonStyle(.pressable)

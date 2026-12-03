@@ -4,6 +4,10 @@ struct HomeView: View {
     @Environment(Player.self) private var player
     @Environment(\.openRoute) private var openRoute
     @State private var reordering = false
+    /// Réglages › Accueil : Flow, titres aimés et épinglés en grille de 3 (pochette et nom), au lieu de lignes.
+    @AppStorage("homeGrid") private var homeGrid = false
+    /// Largeur du haut de la page, marges ôtées : taille des carrés de la grille.
+    @State private var width: CGFloat = 0
 
     var body: some View {
         // Calculé une fois par affichage (avant : retrié à chaque lecture, une fois par élément épinglé).
@@ -13,10 +17,24 @@ struct HomeView: View {
                 PageTitleBar(title: tr("Accueil"))
                     .padding(.horizontal, 16)
                     .padding(.bottom, -12)
-                // Flow, titres aimés, épinglés : appui long puis « Réorganiser l'accueil » pour changer l'ordre.
-                VStack(spacing: 12) {
-                    ForEach(items, id: \.id) { item in row(item, count: items.count) }
+                // Flow, titres aimés, épinglés : appui long puis « Réorganiser l'accueil » pour changer l'ordre. En grille : 3 carrés
+                // par ligne à la largeur de l'écran (rien avant sa mesure : pas de lignes affichées un instant). Une pile et non un
+                // `Group` : les modificateurs d'un `Group` vont à chacun de ses enfants, et sans enfant (grille avant la mesure) la
+                // largeur n'était jamais mesurée, la grille ne s'affichait pas au lancement.
+                VStack(alignment: .leading, spacing: 0) {
+                    if !homeGrid {
+                        VStack(spacing: 12) {
+                            ForEach(items, id: \.id) { item in row(item, count: items.count) }
+                        }
+                    } else if width > 0 {
+                        let tile = ((width - 24) / 3).rounded(.down)
+                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(tile), spacing: 12), count: 3), alignment: .leading, spacing: 16) {
+                            ForEach(items, id: \.id) { item in row(item, count: items.count, tile: tile) }
+                        }
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
                 .padding(.horizontal, 16)
                 .animation(.snappy(duration: 0.3), value: items.map(\.id))
                 if !player.reco.anyVisible {
@@ -56,15 +74,18 @@ struct HomeView: View {
         .task { await player.loadHome(force: false) }
     }
 
+    /// `tile` : côté du carré en grille ; `nil` : en ligne.
     @ViewBuilder
-    private func row(_ item: HomeItem, count: Int) -> some View {
+    private func row(_ item: HomeItem, count: Int, tile: CGFloat? = nil) -> some View {
         switch item {
         case .flow:
             Button { player.tapFlow() } label: {
                 // Nuage posé par-dessus la carte, hors de son verre : dedans, le verre était recalculé à chaque image de
-                // l'animation (iOS 26). Même place qu'avant : la pochette de 64 points, à 10 points du bord.
-                ItemRow(title: "Flow", subtitle: "", trailing: nil) { FlowArt() }
-                    .overlay(alignment: .leading) { FlowPulse().frame(width: 64, height: 64).padding(.leading, 10) }
+                // l'animation (iOS 26). Même place qu'avant : la pochette de 64 points, à 10 points du bord (en grille, le carré).
+                ItemRow(title: "Flow", subtitle: "", trailing: nil, tile: tile) { FlowArt(side: tile ?? 64) }
+                    .overlay(alignment: tile == nil ? .leading : .top) {
+                        FlowPulse(side: tile ?? 64).frame(width: tile ?? 64, height: tile ?? 64).padding(.leading, tile == nil ? 10 : 0)
+                    }
             }
             .buttonStyle(.pressable)
             .contextMenu {
@@ -75,7 +96,7 @@ struct HomeView: View {
                 reorderButton(count)
             }
         case .loved:
-            LovedRow { openRoute(.loved) }
+            LovedRow(tile: tile) { openRoute(.loved) }
                 .contextMenu {
                     DownloadCollectionMenu(card: player.lovedMenuCard)
                     Button { withAnimation { player.setLovedOnHome(false) } } label: {
@@ -86,7 +107,7 @@ struct HomeView: View {
                     reorderButton(count)
                 }
         case .pin(let pin):
-            CardRow(card: pin.card, onReorder: count > 1 ? { reordering = true } : nil)
+            CardRow(card: pin.card, onReorder: count > 1 ? { reordering = true } : nil, tile: tile)
         }
     }
 
@@ -157,15 +178,18 @@ private struct HomeOrderView: View {
 /// Titres aimés : la pochette choisie sur Deezer (ou le cœur), comme une playlist.
 private struct LovedRow: View {
     @Environment(Player.self) private var player
+    /// Côté du carré en grille (voir `HomeView`) ; `nil` : en ligne.
+    var tile: CGFloat?
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            ItemRow(title: player.lovedTitle, subtitle: player.lovedIds.count == 1 ? tr("1 titre") : tr("%@ titres", "\(player.lovedIds.count)")) {
+            ItemRow(title: player.lovedTitle, subtitle: player.lovedIds.count == 1 ? tr("1 titre") : tr("%@ titres", "\(player.lovedIds.count)"),
+                    tile: tile) {
                 if let url = player.lovedCover {
-                    CoverView(url: url, side: 64, radius: 10)
+                    CoverView(url: url, side: tile ?? 64, radius: 10)
                 } else {
-                    LovedArt(side: 64, radius: 10)
+                    LovedArt(side: tile ?? 64, radius: 10)
                 }
             }
         }
@@ -199,11 +223,20 @@ private struct TrackMixShelf: View {
     }
 
     private func row(_ card: Card) -> some View {
-        Button { player.playTrackMix(card.id) } label: {
+        // Titre en cours : voile et barres animées sur la pochette, nom à la couleur du thème, comme dans une playlist (voir
+        // `TrackRow`). Avant, rien ne montrait le titre lancé depuis cette rangée.
+        let isCurrent = player.currentId == Int64(bitPattern: card.id)
+        return Button { player.playTrackMix(card.id) } label: {
             HStack(spacing: 12) {
                 CoverView(url: card.coverUrl, side: 64, radius: 8)
+                    .overlay {
+                        if isCurrent {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(0.5))
+                            PlayingBars(playing: player.isPlaying && !player.showFullPlayer)
+                        }
+                    }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(card.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(card.title).font(.subheadline.weight(.semibold)).lineLimit(1).foregroundStyle(isCurrent ? Theme.accent : .primary)
                     Text(card.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
@@ -214,6 +247,7 @@ private struct TrackMixShelf: View {
         .buttonStyle(.pressable)
         // Colonne un peu plus étroite que l'écran : la suivante dépasse, on voit qu'on peut glisser.
         .containerRelativeFrame(.horizontal) { width, _ in width - 56 }
+        .animation(.easeOut(duration: 0.2), value: isCurrent)
     }
 }
 

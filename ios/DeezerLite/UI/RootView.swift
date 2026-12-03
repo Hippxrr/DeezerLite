@@ -443,6 +443,8 @@ struct MainTabs: View {
                 .animation(.spring(response: 0.4, dampingFraction: 0.85), value: !player.miniShown)
             }
         }
+        // Diagnostic de fluidité (voir `PerfLab`) : l'app, dessinée sous le lecteur ouvert (fond transparent), masquée.
+        .opacity(PerfLab.shared.off.contains(.appBehind) && player.showFullPlayer ? 0 : 1)
         // Grand lecteur : présenté par iOS, il monte du bas de l'écran (voir `PlayerCover`).
         .modifier(PlayerCover())
         // Pochette perso : la photo choisie est lue en mémoire, cadrée à la main, puis enregistrée (rien d'autre ne reste).
@@ -483,6 +485,10 @@ struct MainTabs: View {
         // Compte Famille : « Qui écoute ? » à la première connexion (fermée sans choisir : le profil ouvert est gardé).
         .sheet(isPresented: Binding(get: { player.choosingProfile && !player.settingsOpen }, set: { player.choosingProfile = $0 }), onDismiss: { player.keepCurrentProfile() }) {
             ProfilePicker().environment(player).presentationDetents([.medium, .large])
+        }
+        // Diagnostic de fluidité (temporaire, voir `PerfLab`) : compte rendu et bouton « Copier » à la fin.
+        .sheet(isPresented: Binding(get: { PerfLab.shared.presentsReport }, set: { PerfLab.shared.presentsReport = $0 })) {
+            NavigationStack { PerfLabView() }.environment(player)
         }
         // Grand lecteur présenté par iOS : les crédits demandés depuis lui s'ouvrent sur lui (voir `PlayerCover`).
         .sheet(item: Binding(get: { player.coverShown ? nil : player.creditsTrack }, set: { player.creditsTrack = $0 })) { track in

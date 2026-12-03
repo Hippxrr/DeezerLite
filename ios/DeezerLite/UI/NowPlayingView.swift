@@ -596,6 +596,7 @@ final class PullState {
     /// Lecteur tiré par le doigt : vertical seulement, jamais au-dessus de sa place.
     func drag(to y: CGFloat) {
         if target != y { view?.layer.removeAllAnimations() } // ressort en cours rattrapé par le doigt
+        if !held { PerfLab.shared.pullBegan() } // diagnostic (voir `PerfLab`)
         held = true
         round(y > 0)
         self.y = y
@@ -606,6 +607,7 @@ final class PullState {
 
     /// Lâcher : le ressort part à la vitesse des derniers mouvements du doigt.
     func release(open: Bool, fallback: CGFloat, done: (() -> Void)? = nil) {
+        PerfLab.shared.pullEnded() // diagnostic (voir `PerfLab`)
         settle(open: open, velocity: speed.velocity(fallback: fallback), done: done)
     }
 
@@ -905,10 +907,15 @@ struct NowPlayingView: View {
         .accessibilityAction(.escape) { player.showFullPlayer = false }
         // VoiceOver : fermeture proposée dans les actions (avant, seul le geste d'échappement à deux doigts la permettait).
         .accessibilityAction(named: Text(tr("Fermer le lecteur"))) { player.showFullPlayer = false }
+        // Diagnostic de fluidité (temporaire, voir `PerfLab`) : appuis simulés et avancement.
+        .overlay(alignment: .top) { PerfLabBadge() }
+        .onAppear { PerfLab.shared.drive = { show([Panel.cover, .queue, .lyrics][$0]) } }
+        .onDisappear { PerfLab.shared.drive = nil }
     }
 
-    /// File d'attente, toujours à sa place une fois prête (voir `queueReady`). Au retour, elle descend avec la pochette, avalée
-    /// par le bas de sa place (comme les paroles, voir `body`). Sortie du `body`, comme `bleedCover`.
+    /// File d'attente, toujours à sa place une fois prête (voir `queueReady`). Au retour, elle descend avec la pochette et
+    /// s'efface tout de suite : finie à la moitié du trajet (~0,08 s), comme Apple Music (vidéo image par image). Avant,
+    /// effacée seulement à la fin : on la voyait nette sous la grande pochette et le titre. Sortie du `body`, comme `bleedCover`.
     @ViewBuilder
     private var queueLayer: some View {
         if queueReady {
@@ -921,7 +928,7 @@ struct NowPlayingView: View {
                 .opacity(queueShown ? 1 : 0)
                 .frame(maxWidth: .infinity)
                 .frame(height: max(controlsTop - headerBottom, 0))
-                .modifier(Carried(progress: queueLeaving ? 1 : 0, lift: max(titleTop - 93, 160), fadeBy: 1, clips: true))
+                .modifier(Carried(progress: queueLeaving ? 1 : 0, lift: max(titleTop - 93, 160), fadeBy: 0.5, clips: true))
                 .padding(.top, headerBottom)
                 .padding(.horizontal, 26)
                 .allowsHitTesting(panel == .queue && queueShown)
@@ -1786,7 +1793,7 @@ private struct Backdrop: View {
                 if let below { layer(below) }
                 if let top { layer(top).opacity(topOpacity) }
             }
-            .opacity(shown)
+            .opacity(PerfLab.shared.off.contains(.backdrop) ? 0 : shown) // diagnostic (voir `PerfLab`)
             // Voile sombre : les couleurs restent présentes mais les écarts de clarté sont atténués. Pochette pleine largeur :
             // aucun voile jusqu'au bas de la pochette (elle n'en a pas : sur une pochette claire, la jonction faisait une bande
             // sombre), puis il s'assombrit peu à peu sous le titre et les boutons.
@@ -1951,7 +1958,7 @@ private struct CoverCarousel: View {
                 }
                 // Ombre et taille réglées par des valeurs (pas des modificateurs ajoutés ou retirés) : devenir la pochette du
                 // centre ne change pas la structure de la vue, rien n'est reconstruit.
-                .shadow(color: .black.opacity(bleed || !center ? 0 : 0.4), radius: center && active ? 24 : 12, y: center && active ? 14 : 6)
+                .shadow(color: .black.opacity(bleed || !center || PerfLab.shared.off.contains(.coverShadow) ? 0 : 0.4), radius: center && active ? 24 : 12, y: center && active ? 14 : 6)
                 // Pochette réduite en pause, pleine taille en lecture (comme Apple Music). Pleine largeur : aucun effet.
                 .scaleEffect(!center || active || bleed ? 1 : 0.8)
                 .animation(.spring(response: 0.5, dampingFraction: 0.72), value: active)
@@ -3192,7 +3199,9 @@ private extension View {
     /// (vue UIKit), garde un contour par élément pour que ce bouton s'affiche et réponde normalement.
     @ViewBuilder
     func legible(grouped: Bool = false) -> some View {
-        if grouped {
+        if PerfLab.shared.off.contains(.shadows) {
+            self // diagnostic (voir `PerfLab`)
+        } else if grouped {
             compositingGroup()
                 .shadow(color: .black.opacity(0.45), radius: 1.5)
                 .shadow(color: .black.opacity(0.2), radius: 6)

@@ -383,6 +383,7 @@ struct SettingsView: View {
     @AppStorage("bleedBlurMax") private var bleedBlurMax = 90.0
     @AppStorage("bleedBlurMaxWhole") private var bleedBlurMaxWhole = 90.0
     @AppStorage("saveCoverOnLongPress") private var saveCoverOnLongPress = false
+    @AppStorage("homeGrid") private var homeGrid = false
     @AppStorage("downloadCheckGreen") private var downloadCheckGreen = false
     @AppStorage("queueHistory") private var queueHistory = true
     @AppStorage(BackgroundDownloadManager.wifiOnlyKey) private var downloadsWifiOnly = false
@@ -467,9 +468,18 @@ struct SettingsView: View {
                 row("square.grid.2x2", tr("Personnaliser l'accueil")) { chevron }
             }
             .buttonStyle(.plain)
+            divider
+            toggle("square.grid.3x3", tr("Affichage en grille"), $homeGrid, detail: tr("Flow, titres aimés et épinglés"))
         }
         lecture
         account
+        // Temporaire : à retirer avec `PerfLab`.
+        group(tr("Diagnostic")) {
+            NavigationLink { PerfLabView().environment(player) } label: {
+                row("speedometer", tr("Diagnostic de fluidité")) { chevron }
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     /// Langue de l'app : changée tout de suite, sans relancer.
