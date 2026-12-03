@@ -118,8 +118,10 @@ jobs:
         if: success() && env.DISCORD_WEBHOOK != ''
         run: |
           python3 scripts/discord.py ok
-          # IPA jointe ; refusée (plus de 10 Mo sur un serveur sans boost) : le message seul, avec le lien du run.
-          if ! curl -sS -f -o /dev/null -F "payload_json=<build/discord-00.json" -F "files[0]=@build/DeezerLite-$APP_VERSION.ipa" "$DISCORD_WEBHOOK"; then
+          # La carte, puis l'IPA seule dans un second message : jointe au même message, Discord la mettait au-dessus de la
+          # carte. Refusée (plus de 10 Mo sur un serveur sans boost) : une carte avec le lien de téléchargement à la place.
+          curl -sS -f -o /dev/null -F "payload_json=<build/discord-00.json" "$DISCORD_WEBHOOK"
+          if ! curl -sS -f -o /dev/null -F "files[0]=@build/DeezerLite-$APP_VERSION.ipa" "$DISCORD_WEBHOOK"; then
             python3 scripts/discord.py big
             curl -sS -f -o /dev/null -F "payload_json=<build/discord-00.json" "$DISCORD_WEBHOOK"
           fi
