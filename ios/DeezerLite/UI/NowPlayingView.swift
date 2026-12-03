@@ -867,16 +867,15 @@ struct NowPlayingView: View {
                     .modifier(Carried(progress: titleDown ? 1 : 0, lift: -45))
                     .allowsHitTesting(panel == .cover)
                 // Contour d'un seul tenant pour la barre et pour les boutons de lecture, comme le titre : avant, posé sur tout le
-                // bloc, il était dessiné à part sur chaque texte et chaque icône, en double (une image perdue sur quatre
-                // passages vers la file ou les paroles ; presque aucune sans contour, vu au diagnostic). La rangée du bas garde
-                // un contour par élément : ses boutons ont un fond en verre, qui ne s'affiche pas dans un groupe.
-                // Le diagnostic (voir `PerfLab`) remet aussi l'ancien contour pour comparer.
+                // bloc, il était dessiné à part sur chaque texte et chaque icône, en double. Même rendu, moins de dessin (sans
+                // effet mesurable sur les images perdues : d'avant, allégé ou sans contour, pareil au diagnostic). La rangée du
+                // bas garde un contour par élément : ses boutons ont un fond en verre, qui ne s'affiche pas dans un groupe.
                 VStack(spacing: 18) {
                     ScrubBar().id(player.current?.id)
-                        .legible(grouped: PerfLab.shared.shadows != .previous)
+                        .legible(grouped: true)
                     // Masqués sans changer la mise en page : la pochette et le titre ne bougent pas.
                     Group {
-                        controls.legible(grouped: PerfLab.shared.shadows != .previous)
+                        controls.legible(grouped: true)
                             // Lecture / pause hors du groupe, posé sur sa place (au centre, la rangée est symétrique) : son
                             // indicateur de chargement est une vue UIKit, qui ne s'affiche pas dans un groupe (voir `legible`).
                             .overlay { PlayButton(size: 40).legible() }
@@ -885,7 +884,13 @@ struct NowPlayingView: View {
                     .opacity(clean ? 0 : 1)
                     .allowsHitTesting(!clean)
                 }
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { PerfLab.shared.measured("controlsTop", controlsTop, $0); controlsTop = $0 }
+                // Place de la file, qui ne se voit qu'avec paroles ou file : mesurée seulement là (et une première fois à
+                // l'ouverture). Avant, aussi sur la pochette, où les commandes ne sont pas à la même hauteur : chaque appui
+                // changeait la mesure et refaisait tout le lecteur une fois de plus (vu au diagnostic), et la file changeait
+                // de taille en partant.
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: {
+                    if panel != .cover || controlsTop == 0 { PerfLab.shared.measured("controlsTop", controlsTop, $0); controlsTop = $0 }
+                }
             }
             .padding(.horizontal, 26)
             .padding(.bottom, 4)
@@ -1253,8 +1258,6 @@ struct NowPlayingView: View {
         let tap = panelTaps
         let from = panel
         if from == .cover {
-            if heldActive == nil { heldActive = player.isPlaying || player.loading }
-            shownPanel = .cover
             leftCover = Date()
             // File remise cachée à sa place, sans animation : un départ encore en cours (retour puis réouverture aussitôt) est
             // coupé, elle s'effaçait déjà.
@@ -1273,8 +1276,9 @@ struct NowPlayingView: View {
             // Pochette encore en route (paroles -> file pendant le trajet, ou pochette -> paroles -> pochette -> paroles) :
             // posées à son arrivée, par le dernier appui seulement. Avant, une pose prévue par un appui dépassé, ou le
             // changement paroles <-> file en route, les mettait par-dessus la pochette qui bougeait encore.
+            // Depuis la pochette, `shownPanel` est remis à `.cover` plus bas (avec le départ) : la pose attend toujours.
             let wait = 0.4 - Date().timeIntervalSince(leftCover)
-            if shownPanel != .cover || wait <= 0 {
+            if from != .cover, shownPanel != .cover || wait <= 0 {
                 shownPanel = target
             } else {
                 Task { @MainActor in
@@ -1303,6 +1307,13 @@ struct NowPlayingView: View {
             withAnimation(.easeOut(duration: 0.25)) { queueShown = false }
         }
         withAnimation(.spring(response: 0.3, dampingFraction: 1)) {
+            // Ici, avec le départ, et non à part au début : des changements hors de cette animation sont appliqués dans un
+            // passage à eux, le lecteur était refait une fois de plus à l'appui (vu au diagnostic). Sans effet visible : le
+            // panneau entre sans paroles, la lecture ou pause gardée est celle affichée.
+            if from == .cover {
+                if heldActive == nil { heldActive = player.isPlaying || player.loading }
+                shownPanel = .cover
+            }
             panel = target
             if target != .cover { titleUp = true }
             if from == .queue, target == .cover { queueLeaving = true }
@@ -3219,9 +3230,7 @@ private extension View {
     /// verre des boutons du bas).
     @ViewBuilder
     func legible(grouped: Bool = false) -> some View {
-        if PerfLab.shared.shadows == .off {
-            self // diagnostic (voir `PerfLab`)
-        } else if grouped {
+        if grouped {
             compositingGroup()
                 .shadow(color: .black.opacity(0.45), radius: 1.5)
                 .shadow(color: .black.opacity(0.2), radius: 6)

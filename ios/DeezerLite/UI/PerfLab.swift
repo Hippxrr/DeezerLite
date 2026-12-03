@@ -5,29 +5,14 @@ import CoreMedia
 import OSLog
 
 /// Diagnostic temporaire de fluidité (Réglages › Diagnostic de fluidité), à retirer une fois la cause des images perdues
-/// trouvée. Le grand lecteur s'ouvre sur un vrai titre en lecture, puis la file et les paroles s'ouvrent et se ferment
-/// toutes seules, en alternant les ombres des textes et boutons d'avant (dessinées sur chaque élément), allégées (un dessin
-/// par bloc) et coupées : le premier diagnostic (11 essais) n'a vu presque aucune image perdue sans elles. Les images vraiment affichées sont comptées sur l'écran
-/// enregistré (ReplayKit) ; le fil principal est suivi en même temps (horloge de l'écran, tours longs, CPU), et le tour de
-/// l'appui (26 ms à chaque fois) est découpé : notre `show`, les vues refaites (voir `saw`), puis la suite.
+/// trouvée. Le grand lecteur s'ouvre sur le titre en cours, mis en pause, puis la file et les paroles s'ouvrent et se
+/// ferment toutes seules. Les images vraiment affichées sont comptées sur l'écran enregistré (ReplayKit) ; le fil principal
+/// est suivi en même temps (horloge de l'écran, tours longs, CPU), et le tour de l'appui est découpé : notre `show`, les vues
+/// refaites et ce qui les a fait refaire (voir `saw`), puis la suite.
 @Observable
 final class PerfLab {
     static let shared = PerfLab()
 
-    /// Ombres des textes et boutons du grand lecteur pendant l'essai en cours (voir `legible`) : allégées hors diagnostic.
-    enum Shadows {
-        case light, previous, off
-
-        var label: String {
-            switch self {
-            case .light: "ombres allégées"
-            case .previous: "ombres d'avant"
-            case .off: "sans ombres"
-            }
-        }
-    }
-
-    private(set) var shadows = Shadows.light
     private(set) var running = false
     private(set) var status = ""
     private(set) var report = ""
@@ -76,17 +61,12 @@ final class PerfLab {
         // Ouverture finie et file préparée (0,7 s après l'ouverture).
         try? await Task.sleep(for: .seconds(1.5))
         meter.startMain()
-        // Les trois en alternance : la chaleur et le hasard pèsent autant sur chacune.
-        let order: [Shadows] = [.previous, .light, .off]
         let total = 12
-        var byShadows: [Shadows: [PerfMeter.Passage]] = [:]
+        var all: [PerfMeter.Passage] = []
         var stopped = false
         essays: for i in 0..<total {
             guard player.showFullPlayer, drive != nil else { stopped = true; break }
-            let mode = order[i % order.count]
-            let name = mode.label
-            status = "\(i + 1)/\(total) · \(name)"
-            shadows = mode
+            status = "\(i + 1)/\(total)"
             try? await Task.sleep(for: .seconds(1.2))
             var passages: [PerfMeter.Passage] = []
             for _ in 0..<3 {
@@ -101,11 +81,11 @@ final class PerfLab {
                     passages.append(passage)
                 }
             }
-            lines += summary(i + 1, name, passages)
-            byShadows[mode, default: []] += passages
+            lines += summary(i + 1, passages)
+            all += passages
         }
-        lines += ["", "Ombres des textes et boutons (essais alternés, réunis) :"] + order.map { comparison($0.label, byShadows[$0] ?? []) }
-        lines += taps(order.flatMap { byShadows[$0] ?? [] })
+        lines += ["", overall(all)]
+        lines += taps(all)
         lines.append("")
         lines.append("fin : chaleur \(thermal()), mémoire \(PerfMeter.memory()) Mo" + (stopped ? " ; arrêté avant la fin (lecteur fermé)" : ""))
         finish(player, lines, resume: wasPlaying)
@@ -114,7 +94,6 @@ final class PerfLab {
     @MainActor
     private func finish(_ player: Player, _ lines: [String], resume: Bool) {
         meter.stop()
-        shadows = .light
         player.showFullPlayer = false
         if resume, !player.isPlaying { player.toggle() }
         report = lines.joined(separator: "\n")
@@ -144,19 +123,19 @@ final class PerfLab {
             "titre en cours : en pause pendant le diagnostic\(player.isFlow ? " (Flow)" : "")",
             "écran enregistré : \(meter.screenState)",
             "",
-            "Par essai : 12 passages (3 fois file ↑ ↓ puis paroles ↑ ↓, un par seconde), ombres d'avant, allégées, sans, à tour de rôle. Écran :",
+            "Par essai : 12 passages (3 fois file ↑ ↓ puis paroles ↑ ↓, un par seconde). Écran :",
             "images vraiment affichées dans les 0,35 s après l'appui (enregistrement à 60 images/s : un trou = au moins une image",
             "figée) ; « rendu » = perdue sans tour long du fil principal (iOS, puce graphique). Fil principal : horloge de l'écran",
             "sautée et tours > 8 ms, sur 0,6 s.",
         ]
     }
 
-    /// Images perdues avec ces ombres, tous essais réunis.
-    private func comparison(_ name: String, _ ps: [PerfMeter.Passage]) -> String {
+    /// Images perdues, tous essais réunis.
+    private func overall(_ ps: [PerfMeter.Passage]) -> String {
         let drops = ps.reduce(0) { $0 + $1.drops }
         let touched = ps.filter { $0.drops > 0 }.count
         let early = ps.reduce(0) { $0 + $1.dropTimes.filter { $0 < 0.06 }.count }
-        return "  \(name) : \(drops) images perdues sur \(ps.count) passages (\(f(Double(drops) / Double(max(ps.count, 1))))/passage, \(touched) passages touchés, \(early) trous au départ)"
+        return "Tous essais réunis : \(drops) images perdues sur \(ps.count) passages (\(f(Double(drops) / Double(max(ps.count, 1))))/passage, \(touched) passages touchés, \(early) trous au départ)"
     }
 
     /// Tour de l'appui découpé, par sens (tous essais) : `show` (notre code), jusqu'à la 1re vue refaite, des vues refaites
@@ -209,8 +188,8 @@ final class PerfLab {
         return total.sorted { $0.value > $1.value }.map { "\($0.key) \(String(format: "%.1f", Double($0.value) / n))" }.joined(separator: ", ")
     }
 
-    private func summary(_ index: Int, _ name: String, _ ps: [PerfMeter.Passage]) -> [String] {
-        guard !ps.isEmpty else { return ["", "[\(index)] \(name) : aucun passage"] }
+    private func summary(_ index: Int, _ ps: [PerfMeter.Passage]) -> [String] {
+        guard !ps.isEmpty else { return ["", "[\(index)] aucun passage"] }
         let n = Double(ps.count)
         var drops = 0, render = 0, early = 0, touched = 0, shots = 0, stalls = 0, long = 0
         var worstGap = 0.0, worstStall = 0.0, worstTurn = 0.0, cpuMain = 0.0, cpuApp = 0.0
@@ -240,7 +219,7 @@ final class PerfLab {
         let firstAverage = firsts.isEmpty ? 0 : firsts.reduce(0, +) / Double(firsts.count)
         let cadence = cadences.sorted().dropFirst(cadences.count / 2).first ?? 0
         let tapText = taps.isEmpty ? "≤ 8 ms" : "\(ms(taps.reduce(0, +) / Double(taps.count))) en moyenne (\(taps.count)/\(ps.count) > 8 ms)"
-        var lines = ["", "[\(index)] \(name)"]
+        var lines = ["", "[\(index)]"]
         if shots == 0 {
             lines.append("  écran : aucune image reçue (enregistrement refusé ou indisponible)")
         } else {
@@ -551,7 +530,7 @@ struct PerfLabView: View {
         let lab = PerfLab.shared
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(tr("Le grand lecteur s'ouvre sur le titre en cours, mis en pause, puis la file et les paroles s'ouvrent et se ferment toutes seules, en alternant les ombres des textes d'avant, allégées et coupées (environ 3 minutes). Ne touche à rien. iOS demande d'abord l'autorisation d'enregistrer l'écran : elle sert seulement à compter les images affichées, rien n'est gardé."))
+                Text(tr("Le grand lecteur s'ouvre sur le titre en cours, mis en pause, puis la file et les paroles s'ouvrent et se ferment toutes seules (environ 3 minutes). Ne touche à rien. iOS demande d'abord l'autorisation d'enregistrer l'écran : elle sert seulement à compter les images affichées, rien n'est gardé."))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Button {
