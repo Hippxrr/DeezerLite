@@ -755,13 +755,15 @@ struct NowPlayingView: View {
     @State private var shownPanel: Panel = .cover
     /// Appuis sur Paroles, File ou la vignette : une pose de paroles ou de file prévue par un appui dépassé est abandonnée.
     @State private var panelTaps = 0
-    /// Grand titre sous la pochette affiché (voir `titleRow` dans `body`).
-    @State private var titleIn = true
-    /// Départ de la pochette vers la vignette : paroles ou file sont posées 0,28 s après.
+    /// Grand titre sous la pochette (voir `titleRow` dans `body`) : parti vers l'en-tête avec la pochette ; caché 45 pt au-dessus
+    /// de sa place, avant de revenir.
+    @State private var titleUp = false
+    @State private var titleDown = false
+    /// Départ de la pochette vers la vignette : paroles ou file sont posées 0,4 s après.
     @State private var leftCover = Date.distantPast
     var body: some View {
         GeometryReader { geo in
-            let _ = FrameProbe.shared.count("lecteur")
+            let _ = FrameProbe.shared.count("lecteur") // diagnostic temporaire, pose aussi ses observateurs (voir `FrameProbe`)
             // Pochette normale presque bord à bord, comme Apple Music (avant : 48 pt de marge, 42 % de la hauteur au plus).
             let side = min(geo.size.width - 40, geo.size.height * 0.46)
             // Pochette pleine largeur : juste sous l'heure (au-dessus, le fond prolonge ses couleurs), sans marge sur les côtés,
@@ -838,10 +840,11 @@ struct NowPlayingView: View {
                     .padding(.bottom, 18)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(height: panel == .cover ? nil : 0, alignment: .bottom)
-                    // Déplacement changé d'un coup au départ du retour : il est alors invisible. Sa propre valeur, animée dans
-                    // `show` (ressort au départ, fondu 0,15 s après l'appui au retour). Avant, une animation limitée à ce modificateur
-                    // (`animation(_:body:)`) : il montait opaque jusqu'à l'en-tête, s'y superposait, puis s'effaçait après.
-                    .modifier(Carried(progress: titleIn ? 0 : 1, lift: titleIn ? -45 : 31 - titleTop))
+                    // Deux déplacements fixes, animés dans `show` (ressort au départ, fondu 0,15 s après l'appui au retour) : ils
+                    // s'additionnent, rien ne saute quand l'un part pendant que l'autre bouge. Avant, un seul, dont la distance
+                    // changeait à chaque sens : rouvert pendant le retour du titre, il sautait vers le haut.
+                    .modifier(Carried(progress: titleUp ? 1 : 0, lift: 31 - titleTop))
+                    .modifier(Carried(progress: titleDown ? 1 : 0, lift: -45))
                     .allowsHitTesting(panel == .cover)
                 VStack(spacing: 18) {
                     ScrubBar().id(player.current?.id)
@@ -1180,6 +1183,7 @@ struct NowPlayingView: View {
     private func show(_ target: Panel) {
         // Diagnostic temporaire (voir `FrameProbe`).
         FrameProbe.shared.begin("\(panel) -> \(target), pochette \(fullBleed ? bleedShape.rawValue : "normale")\(cropping ? " recadrée" : ""), \(player.isPlaying ? "lecture" : "pause")")
+        defer { FrameProbe.shared.shown() }
         panelTaps &+= 1
         let tap = panelTaps
         if panel == .cover {
@@ -1211,7 +1215,7 @@ struct NowPlayingView: View {
         }
         withAnimation(.spring(response: 0.3, dampingFraction: 1)) {
             panel = target
-            if target != .cover { titleIn = false }
+            if target != .cover { titleUp = true }
         } completion: {
             FrameProbe.shared.mark("ressort fini")
             if panel == .cover { heldActive = nil }
@@ -1220,10 +1224,19 @@ struct NowPlayingView: View {
         // avant l'animation, pas dans l'animation : avec `.delay`, le fondu gardait l'ancien déplacement (jusqu'à l'en-tête)
         // et le titre redescendait de la moitié de l'écran au lieu de 45 pt (vu sur la vidéo).
         if target == .cover {
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(0.15))
-                guard panelTaps == tap else { return }
-                withAnimation(.easeOut(duration: 0.14)) { titleIn = true }
+            if Date().timeIntervalSince(leftCover) < 0.2 {
+                // Retour avant qu'il ait fini de s'effacer (0,17 s) : il redescend avec la pochette, sans disparaître d'un coup.
+                withAnimation(.spring(response: 0.3, dampingFraction: 1)) { titleUp = false; titleDown = false }
+            } else {
+                // Invisible : remis sous la pochette, caché 45 pt plus haut, sans animation.
+                titleUp = false
+                titleDown = true
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(0.15))
+                    guard panelTaps == tap else { return }
+                    FrameProbe.shared.mark("retour du titre")
+                    withAnimation(.easeOut(duration: 0.14)) { titleDown = false }
+                }
             }
         }
     }
@@ -1315,7 +1328,6 @@ private struct ThumbMove: ViewModifier, Animatable {
     }
 
     func body(content: Content) -> some View {
-        let _ = FrameProbe.shared.count("trajet (une fois par image)")
         // Au repos, rien de découpé : les pochettes voisines entrent en glissant. Dès le départ du trajet : découpe autour d'elle.
         let insets = progress == 0
             ? EdgeInsets(top: -100_000, leading: -100_000, bottom: -100_000, trailing: -100_000)
@@ -2251,7 +2263,6 @@ private struct QueueList: UIViewRepresentable {
     func makeUIView(context: Context) -> UICollectionView { context.coordinator.makeView() }
 
     func updateUIView(_ view: UICollectionView, context: Context) {
-        FrameProbe.shared.count("liste de la file")
         context.coordinator.showsHistory = history
         context.coordinator.update(rows: rows, current: current)
     }
@@ -2282,6 +2293,7 @@ private struct QueueList: UIViewRepresentable {
         init(player: Player) { self.player = player }
 
         func makeView() -> UICollectionView {
+            FrameProbe.shared.count("liste de la file construite")
             var config = UICollectionLayoutListConfiguration(appearance: .plain)
             config.showsSeparators = false
             config.backgroundColor = .clear
@@ -2663,7 +2675,6 @@ private struct LyricsList: UIViewRepresentable {
     func makeUIView(context: Context) -> UICollectionView { context.coordinator.makeView(lyrics) }
 
     func updateUIView(_ view: UICollectionView, context: Context) {
-        FrameProbe.shared.count("liste des paroles")
         context.coordinator.onTap = onTap
         context.coordinator.onShare = onShare
         context.coordinator.show(active)
@@ -2686,6 +2697,7 @@ private struct LyricsList: UIViewRepresentable {
         private var readingUntil = Date.distantPast
 
         func makeView(_ lyrics: Lyrics) -> UICollectionView {
+            FrameProbe.shared.count("liste des paroles construite")
             synced = lyrics.synced
             var config = UICollectionLayoutListConfiguration(appearance: .plain)
             config.showsSeparators = false
