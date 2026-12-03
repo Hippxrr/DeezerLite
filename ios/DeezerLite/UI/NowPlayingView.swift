@@ -160,7 +160,6 @@ struct MiniPlayer: View {
 
     @ViewBuilder
     var body: some View {
-        let _ = PerfLab.shared.saw("MiniPlayer") // diagnostic (voir `PerfLab`)
         if inBar {
             opensPlayer(
                 row
@@ -488,7 +487,6 @@ struct PlayButton: View {
     @State private var taps = 0
 
     var body: some View {
-        let _ = PerfLab.shared.saw("PlayButton") // diagnostic (voir `PerfLab`)
         let _ = player.playingSettled // redessin de rattrapage (voir `Player.status`)
         Button {
             taps += 1
@@ -528,7 +526,6 @@ struct LikeButton: View {
     @State private var unlike: Track?
 
     var body: some View {
-        let _ = PerfLab.shared.saw("LikeButton") // diagnostic (voir `PerfLab`)
         let liked = player.lovedIds.contains(track.id)
         Button {
             if liked {
@@ -655,7 +652,6 @@ struct PlayerSheet: View {
     private let screen = PlayerSheet.screenInsets()
 
     var body: some View {
-        let _ = PerfLab.shared.saw("PlayerSheet") { Self.perfChanges() } // diagnostic (voir `PerfLab`)
         NowPlayingView(pull: pull)
             .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: screen.top) }
             .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: screen.bottom) }
@@ -764,6 +760,9 @@ struct NowPlayingView: View {
     /// de sa place, avant de revenir.
     @State private var titleUp = false
     @State private var titleDown = false
+    /// Grand titre effacé (parti avec la pochette, ou pas encore revenu) : son fondu, à part de ses déplacements (voir `titleRow`
+    /// dans `body`).
+    @State private var titleHidden = false
     /// Départ de la pochette vers la vignette : paroles posées 0,4 s après (la file aussi si elle n'est pas encore prête).
     @State private var leftCover = Date.distantPast
     /// File d'attente construite (0,7 s après l'ouverture du lecteur), gardée cachée sous sa place : à l'appui, elle n'a plus
@@ -777,9 +776,7 @@ struct NowPlayingView: View {
     @State private var controlsTop: CGFloat = 0
     @State private var headerBottom: CGFloat = 21 + NowPlayingView.thumb + 14
     var body: some View {
-        let _ = PerfLab.shared.saw("NowPlayingView") { Self.perfChanges() } // diagnostic (voir `PerfLab`)
         GeometryReader { geo in
-            let _ = PerfLab.shared.saw("contenu du lecteur") // diagnostic (voir `PerfLab`)
             // Pochette normale presque bord à bord, comme Apple Music (avant : 48 pt de marge, 42 % de la hauteur au plus).
             let side = min(geo.size.width - 40, geo.size.height * 0.46)
             // Pochette pleine largeur : juste sous l'heure (au-dessus, le fond prolonge ses couleurs), sans marge sur les côtés,
@@ -789,7 +786,7 @@ struct NowPlayingView: View {
             // Paroles ou file : la pochette va se poser sur la vignette de l'en-tête et y reste ; au retour, elle en repart.
             // Une seule pochette, toujours affichée, comme Apple Music. Avant, la grande pochette disparaissait pendant que
             // la vignette apparaissait : selon le moment, les deux se superposaient, ou la pochette passait sur les paroles.
-            let thumbMove = ThumbMove(progress: panel == .cover ? 0 : 1, target: toThumb(geo, side: side, bleed: fullBleed))
+            let thumbMove = ThumbMove(moved: panel != .cover, target: toThumb(geo, side: side, bleed: fullBleed))
             ZStack(alignment: .top) {
             // Sous la pochette : celle-ci passe par-dessus quand elle part vers la vignette ou en revient.
             queueLayer
@@ -815,13 +812,12 @@ struct NowPlayingView: View {
                     // (0,24 s, en 0,1 s) ; au retour, il part avec elle vers le bas et s'efface tout de suite (au tiers du
                     // trajet). Avant : apparu dès 0,18 s, et parti lentement, sur 160 pt seulement.
                     compactHeader
-                        .opacity(PerfLab.shared.hides("en-tête") ? 0 : 1) // diagnostic (voir `PerfLab`)
                         // Pas pendant son départ (il descend) : la file aurait changé de taille à chaque image.
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).maxY } action: {
-                            if panel != .cover { PerfLab.shared.measured("headerBottom", headerBottom, $0); headerBottom = $0 }
+                            if panel != .cover { headerBottom = $0 }
                         }
                         .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.1).delay(0.24)),
-                                                removal: .carried(titleTop - 93, fadeBy: 0.4)))
+                                                removal: .carried(titleTop - 93, fade: .easeIn(duration: 0.066))))
                     // Place gardée dès le départ (rien ne bouge quand le contenu arrive) ; paroles posées à l'arrivée de la
                     // pochette (voir `show`), sur place (Apple Music). Paroles <-> file : fondu direct. La file est au-dessous
                     // (voir plus haut).
@@ -835,7 +831,7 @@ struct NowPlayingView: View {
                     // Au retour : poussées par le bas de la pochette qui grandit (même trajet) et avalées par le bas de leur place,
                     // juste au-dessus de la barre de lecture, nettes jusque-là, effacées à la fin (Apple Music, vidéo image par
                     // image). Avant, rien ne les coupait : elles passaient en s'effaçant par-dessus la barre et les boutons.
-                    .transition(.asymmetric(insertion: .identity, removal: .carried(max(titleTop - 93, 160), fadeBy: 1, clips: true)))
+                    .transition(.asymmetric(insertion: .identity, removal: .carried(max(titleTop - 93, 160), fade: .easeInOut(duration: 0.26), clips: true)))
                 } else {
                     Spacer(minLength: 8)
                     if bleed {
@@ -846,12 +842,12 @@ struct NowPlayingView: View {
                     } else {
                         // Place de la pochette (posée par-dessus, voir plus haut) : mesurée pour l'y mettre.
                         Color.clear.frame(height: side)
-                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { PerfLab.shared.measured("coverTop", coverTop, $0); coverTop = $0 }
+                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { coverTop = $0 }
                             .allowsHitTesting(false)
                     }
                     // Son bas est le haut du titre : mesuré ici, à l'abri du déplacement du titre (voir plus bas).
                     Spacer(minLength: 8)
-                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).maxY } action: { PerfLab.shared.measured("titleTop", titleTop, $0); titleTop = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).maxY } action: { titleTop = $0 }
                 }
                 // Toujours là, sans hauteur avec paroles ou file (posé au-dessus des commandes, invisible). Comme Apple Music
                 // (mesuré image par image) : il monte avec la pochette vers l'en-tête en s'effaçant, au même ressort ; au
@@ -859,15 +855,16 @@ struct NowPlayingView: View {
                 // redescendait de l'en-tête avec elle, par-dessus les paroles qui partaient.
                 titleRow
                     .legible(grouped: true)
-                    .opacity(PerfLab.shared.hides("titre") ? 0 : 1) // diagnostic (voir `PerfLab`)
                     .padding(.bottom, 18)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(height: panel == .cover ? nil : 0, alignment: .bottom)
                     // Deux déplacements fixes, animés dans `show` (ressort au départ, fondu 0,15 s après l'appui au retour) : ils
                     // s'additionnent, rien ne saute quand l'un part pendant que l'autre bouge. Avant, un seul, dont la distance
                     // changeait à chaque sens : rouvert pendant le retour du titre, il sautait vers le haut.
-                    .modifier(Carried(progress: titleUp ? 1 : 0, lift: 31 - titleTop))
-                    .modifier(Carried(progress: titleDown ? 1 : 0, lift: -45))
+                    .modifier(Carried(on: titleUp, lift: 31 - titleTop))
+                    .modifier(Carried(on: titleDown, lift: -45))
+                    // Effacé au tiers du trajet (0,16 s), de plus en plus vite ; revenu en 0,12 s (voir `Carried`).
+                    .animation(titleHidden ? .easeIn(duration: 0.16) : .easeOut(duration: 0.12)) { $0.opacity(titleHidden ? 0 : 1) }
                     .allowsHitTesting(panel == .cover)
                 // Contour d'un seul tenant pour la barre et pour les boutons de lecture, comme le titre : avant, posé sur tout le
                 // bloc, il était dessiné à part sur chaque texte et chaque icône, en double. Même rendu, moins de dessin (sans
@@ -887,13 +884,12 @@ struct NowPlayingView: View {
                     .opacity(clean ? 0 : 1)
                     .allowsHitTesting(!clean)
                 }
-                .opacity(PerfLab.shared.hides("commandes") ? 0 : 1) // diagnostic (voir `PerfLab`)
                 // Place de la file, qui ne se voit qu'avec paroles ou file : mesurée seulement là (et une première fois à
                 // l'ouverture). Avant, aussi sur la pochette, où les commandes ne sont pas à la même hauteur : chaque appui
                 // changeait la mesure et refaisait tout le lecteur une fois de plus (vu au diagnostic), et la file changeait
                 // de taille en partant.
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: {
-                    if panel != .cover || controlsTop == 0 { PerfLab.shared.measured("controlsTop", controlsTop, $0); controlsTop = $0 }
+                    if panel != .cover || controlsTop == 0 { controlsTop = $0 }
                 }
             }
             .padding(.horizontal, 26)
@@ -901,14 +897,11 @@ struct NowPlayingView: View {
             .animation(.easeInOut(duration: 0.3), value: clean)
             }
             .coordinateSpace(.named("player"))
-            .background { bleedBackdrop(geo, shown: bleed).opacity(PerfLab.shared.hides("fond") ? 0 : 1) }
+            .background { bleedBackdrop(geo, shown: bleed) }
             .background {
                 // Caché sous le fond pleine largeur (opaque) dès que celui-ci a ses mesures : pas fait pour rien. Avant, il
                 // était préparé et redessiné à chaque titre sans jamais se voir.
-                if !fullBleed || bleedFit(geo) == nil {
-                    Backdrop(url: player.cover(player.current), open: player.showFullPlayer)
-                        .opacity(PerfLab.shared.hides("fond") ? 0 : 1) // diagnostic (voir `PerfLab`)
-                }
+                if !fullBleed || bleedFit(geo) == nil { Backdrop(url: player.cover(player.current), open: player.showFullPlayer) }
             }
         }
         // Retour haptique à l'appui long seulement (pas à la remise en mode normal quand le lecteur se ferme).
@@ -930,10 +923,6 @@ struct NowPlayingView: View {
         .accessibilityAction(.escape) { player.showFullPlayer = false }
         // VoiceOver : fermeture proposée dans les actions (avant, seul le geste d'échappement à deux doigts la permettait).
         .accessibilityAction(named: Text(tr("Fermer le lecteur"))) { player.showFullPlayer = false }
-        // Diagnostic de fluidité (temporaire, voir `PerfLab`) : appuis simulés et avancement.
-        .overlay(alignment: .top) { PerfLabBadge() }
-        .onAppear { PerfLab.shared.drive = { show([Panel.cover, .queue, .lyrics][$0]) } }
-        .onDisappear { PerfLab.shared.drive = nil }
     }
 
     /// File d'attente, toujours à sa place une fois prête (voir `queueReady`). Au retour, elle descend avec la pochette et
@@ -941,7 +930,6 @@ struct NowPlayingView: View {
     /// effacée seulement à la fin : on la voyait nette sous la grande pochette et le titre. Sortie du `body`, comme `bleedCover`.
     @ViewBuilder
     private var queueLayer: some View {
-        let _ = PerfLab.shared.saw("queueLayer") // diagnostic (voir `PerfLab`)
         if queueReady {
             // Recalculée seulement quand la file change (elle suit le lecteur elle-même) : avant, à chaque redessin du lecteur,
             // 3 fois par appui (vu dans le compte rendu), avec toute sa liste remise à jour.
@@ -952,7 +940,9 @@ struct NowPlayingView: View {
                 .opacity(queueShown ? 1 : 0)
                 .frame(maxWidth: .infinity)
                 .frame(height: max(controlsTop - headerBottom, 0))
-                .modifier(Carried(progress: queueLeaving ? 1 : 0, lift: max(titleTop - 93, 160), fadeBy: 0.5, clips: true))
+                .modifier(Carried(on: queueLeaving, lift: max(titleTop - 93, 160), clips: true))
+                // Effacée à mi-trajet (0,08 s) ; remise à 1 sans se voir (cachée en même temps, voir `show`).
+                .animation(.easeIn(duration: 0.08)) { $0.opacity(queueLeaving ? 0 : 1) }
                 .padding(.top, headerBottom)
                 .padding(.horizontal, 26)
                 .allowsHitTesting(panel == .queue && queueShown)
@@ -1100,9 +1090,7 @@ struct NowPlayingView: View {
         }
     }
 
-    @ViewBuilder
     private var titleRow: some View {
-        let _ = PerfLab.shared.saw("titleRow") // diagnostic (voir `PerfLab`)
         HStack(alignment: .center, spacing: 10) {
             Group {
                 if let t = player.current, t.id != 0 {
@@ -1142,9 +1130,7 @@ struct NowPlayingView: View {
 
     /// En-tête réduit quand la file d'attente ou les paroles sont ouvertes. Un appui sur la petite pochette ou sur le
     /// titre ferme le panneau et revient à la pochette en grand (le « + » et le cœur gardent leur propre action).
-    @ViewBuilder
     private var compactHeader: some View {
-        let _ = PerfLab.shared.saw("compactHeader") // diagnostic (voir `PerfLab`)
         HStack(spacing: 14) {
             Button { show(.cover) } label: {
                 HStack(spacing: 14) {
@@ -1201,9 +1187,7 @@ struct NowPlayingView: View {
         }
     }
 
-    @ViewBuilder
     private var controls: some View {
-        let _ = PerfLab.shared.saw("controls") // diagnostic (voir `PerfLab`)
         HStack {
             // Flow : file sans fin, répéter ou mélanger n'a pas de sens (place gardée pour ne pas décaler les boutons).
             if player.isFlow {
@@ -1249,9 +1233,7 @@ struct NowPlayingView: View {
         .buttonStyle(.pressable)
     }
 
-    @ViewBuilder
     private var bottomRow: some View {
-        let _ = PerfLab.shared.saw("bottomRow") // diagnostic (voir `PerfLab`)
         HStack {
             panelButton(.lyrics, icon: "quote.bubble")
             Spacer()
@@ -1331,7 +1313,10 @@ struct NowPlayingView: View {
                 shownPanel = .cover
             }
             panel = target
-            if target != .cover { titleUp = true }
+            if target != .cover {
+                titleUp = true
+                titleHidden = true
+            }
             if from == .queue, target == .cover { queueLeaving = true }
         } completion: {
             if panel == .cover { heldActive = nil }
@@ -1349,7 +1334,11 @@ struct NowPlayingView: View {
         if target == .cover {
             if Date().timeIntervalSince(leftCover) < 0.2 {
                 // Retour avant qu'il ait fini de s'effacer (0,17 s) : il redescend avec la pochette, sans disparaître d'un coup.
-                withAnimation(.spring(response: 0.3, dampingFraction: 1)) { titleUp = false; titleDown = false }
+                withAnimation(.spring(response: 0.3, dampingFraction: 1)) {
+                    titleUp = false
+                    titleDown = false
+                    titleHidden = false
+                }
             } else {
                 // Invisible : remis sous la pochette, caché 45 pt plus haut, sans animation.
                 titleUp = false
@@ -1357,7 +1346,10 @@ struct NowPlayingView: View {
                 Task { @MainActor in
                     try? await Task.sleep(for: .seconds(0.15))
                     guard panelTaps == tap else { return }
-                    withAnimation(.easeOut(duration: 0.14)) { titleDown = false }
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        titleDown = false
+                        titleHidden = false
+                    }
                 }
             }
         }
@@ -1372,7 +1364,7 @@ struct NowPlayingView: View {
                 .foregroundStyle(on ? Theme.accent : Color.white.opacity(0.75))
                 .frame(width: 44, height: 44)
                 .background {
-                    if on, !PerfLab.shared.hides("flou des boutons") { Color.clear.surface(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: false, material: true) }
+                    if on { Color.clear.surface(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: false, material: true) }
                 }
         }
         .buttonStyle(.pressable)
@@ -1438,108 +1430,128 @@ private struct ThumbTarget {
     }
 }
 
-/// Grande pochette réduite, découpée et déplacée jusqu'à la vignette : tout suit le même avancement, image par image.
-/// Avant, seulement réduite et déplacée, en s'effaçant tout du long.
-private struct ThumbMove: ViewModifier, Animatable {
-    var progress: CGFloat
+/// Grande pochette réduite, découpée et déplacée jusqu'à la vignette. Effets intégrés de SwiftUI (réduction, déplacement,
+/// fondus) et découpe en forme animée : calculés hors du fil principal, sans refaire la vue à chaque image (Apple, WWDC23
+/// « Explore SwiftUI animation »). Avant, un modificateur animé maison, refait sur le fil principal à chaque image (environ 70
+/// fois par trajet) : une image perdue tous les 4 ou 5 trajets, même avec la pochette seule à l'écran, alors qu'un carré
+/// animé par un effet intégré n'en perdait aucune (diagnostic de fluidité). Avant encore, seulement réduite et déplacée, en
+/// s'effaçant tout du long.
+private struct ThumbMove: ViewModifier {
+    let moved: Bool
     let target: ThumbTarget
 
-    var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
-    }
-
     func body(content: Content) -> some View {
-        let _ = PerfLab.shared.saw("ThumbMove") // diagnostic (voir `PerfLab`)
-        // Au repos, rien de découpé : les pochettes voisines entrent en glissant. Dès le départ du trajet : découpe autour d'elle.
-        let insets = progress == 0
-            ? EdgeInsets(top: -100_000, leading: -100_000, bottom: -100_000, trailing: -100_000)
-            : EdgeInsets(top: mix(target.rest.top, target.landed.top), leading: mix(target.rest.leading, target.landed.leading),
-                         bottom: mix(target.rest.bottom, target.landed.bottom),
-                         trailing: mix(target.rest.trailing, target.landed.trailing))
-        // Pleine largeur : la pochette entière, d'abord fondue en haut et en bas comme le carrousel (donc identique à lui),
-        // apparaît par-dessus ; le carrousel s'efface ensuite, dessous ; ses fondus disparaissent peu à peu jusqu'à la
-        // vignette. Avant, elle arrivait sans les fondus, en même temps que le carrousel s'effaçait : son bord net et un
-        // voile (les deux à moitié transparents) se voyaient d'un coup au départ.
-        let shown = target.whole == nil ? 0 : min(progress / 0.12, 1)
-        let gone = target.whole == nil ? 0 : min(max((progress - 0.12) / 0.2, 0), 1)
+        let bleed = target.whole != nil
         content
-            .opacity(1 - gone)
+            // Pleine largeur : la pochette entière, d'abord fondue en haut et en bas comme le carrousel (donc identique à lui),
+            // apparaît par-dessus ; le carrousel s'efface ensuite, dessous ; ses fondus disparaissent peu à peu jusqu'à la
+            // vignette. Avant, elle arrivait sans les fondus, en même temps que le carrousel s'effaçait : son bord net et un
+            // voile (les deux à moitié transparents) se voyaient d'un coup au départ.
+            // Moments du ressort (0,3 s, sans rebond) : à l'aller, pochette entière apparue à 12 % du trajet (28 ms), carrousel
+            // effacé de 12 à 32 % (28 à 55 ms) ; au retour, carrousel revenu de 32 à 12 % (114 à 175 ms), pochette entière
+            // effacée ensuite.
+            .animation(moved ? Animation.linear(duration: 0.027).delay(0.028) : .linear(duration: 0.061).delay(0.114)) {
+                $0.opacity(moved && bleed ? 0 : 1)
+            }
             .overlay(alignment: .topLeading) {
                 if let whole = target.whole {
                     // Même image que le carrousel (même taille demandée) : déjà en mémoire, affichée tout de suite.
                     CoverView(url: whole.url, side: whole.frame.width, radius: 0, large: true)
-                        .mask { NowPlayingView.bleedMask.overlay(Color.black.opacity(progress)) }
+                        .mask { NowPlayingView.bleedMask.overlay(Color.black.opacity(moved ? 1 : 0)) }
                         .offset(x: whole.frame.minX, y: whole.frame.minY)
-                        .opacity(shown)
+                        .animation(moved ? Animation.linear(duration: 0.028) : .easeOut(duration: 0.15).delay(0.175)) {
+                            $0.opacity(moved ? 1 : 0)
+                        }
                         .allowsHitTesting(false)
                 }
             }
-            .clipShape(Cut(insets: insets, radius: target.radius * progress))
-            .scaleEffect(mix(1, target.scale), anchor: .topLeading)
-            .offset(x: target.x * progress, y: target.y * progress)
+            .clipShape(Cut(progress: moved ? 1 : 0, rest: target.rest, landed: target.landed, radius: target.radius))
+            .scaleEffect(moved ? target.scale : 1, anchor: .topLeading)
+            .offset(x: moved ? target.x : 0, y: moved ? target.y : 0)
     }
 
-    private func mix(_ from: CGFloat, _ to: CGFloat) -> CGFloat { from + (to - from) * progress }
-
+    /// Découpe au repos (rien de coupé : les pochettes voisines entrent en glissant), puis, dès le départ du trajet, autour
+    /// d'elle, jusqu'à la pochette seule aux coins de la vignette. Forme animée : seul son tracé est refait à chaque image.
     private struct Cut: Shape {
-        let insets: EdgeInsets
+        var progress: CGFloat
+        let rest: EdgeInsets
+        let landed: EdgeInsets
         let radius: CGFloat
 
+        var animatableData: CGFloat {
+            get { progress }
+            set { progress = newValue }
+        }
+
         func path(in rect: CGRect) -> Path {
-            let r = CGRect(x: rect.minX + insets.leading, y: rect.minY + insets.top,
-                           width: rect.width - insets.leading - insets.trailing, height: rect.height - insets.top - insets.bottom)
-            return Path(roundedRect: r, cornerRadius: radius, style: .continuous)
+            guard progress > 0 else { return Path(rect.insetBy(dx: -100_000, dy: -100_000)) }
+            func mix(_ from: CGFloat, _ to: CGFloat) -> CGFloat { from + (to - from) * progress }
+            let top = mix(rest.top, landed.top), leading = mix(rest.leading, landed.leading)
+            let r = CGRect(x: rect.minX + leading, y: rect.minY + top,
+                           width: rect.width - leading - mix(rest.trailing, landed.trailing),
+                           height: rect.height - top - mix(rest.bottom, landed.bottom))
+            return Path(roundedRect: r, cornerRadius: radius * progress, style: .continuous)
         }
     }
 }
 
-/// Texte qui suit la pochette (titre, en-tête, paroles et file) : déplacé de `lift` et effacé vers la fin du trajet, au même
-/// rythme qu'elle, comme Apple Music.
-private struct Carried: ViewModifier, Animatable {
-    var progress: CGFloat
+/// Texte qui suit la pochette (titre, en-tête, paroles et file) : déplacé de `lift` au même ressort qu'elle, comme Apple
+/// Music. Effet intégré, hors du fil principal (voir `ThumbMove`) ; son fondu est à part, à son propre rythme (effacé à mesure
+/// que la pochette avance, voir ses usages). Avant, un modificateur animé maison qui faisait les deux, refait à chaque image.
+private struct Carried: ViewModifier {
+    let on: Bool
     let lift: CGFloat
-    /// Avancement où il a fini de s'effacer.
-    var fadeBy: CGFloat = 0.877
     /// Coupé à sa place d'origine (le contenu glisse dessous, la découpe ne bouge pas) ; fixe pour une vue donnée.
     var clips = false
 
-    var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
-    }
-
     @ViewBuilder
     func body(content: Content) -> some View {
-        let _ = PerfLab.shared.saw("Carried") // diagnostic (voir `PerfLab`)
-        let moved = content.offset(y: lift * progress).opacity(max(0, 1 - (progress / fadeBy) * (progress / fadeBy)))
+        let moved = content.offset(y: on ? lift : 0)
         // Le décalage ne change pas la place de la vue : la découpe reste où elle était.
         if clips { moved.clipped() } else { moved }
     }
 }
 
 private extension AnyTransition {
-    static func carried(_ lift: CGFloat, fadeBy: CGFloat = 0.877, clips: Bool = false) -> AnyTransition {
-        .modifier(active: Carried(progress: 1, lift: lift, fadeBy: fadeBy, clips: clips),
-                  identity: Carried(progress: 0, lift: lift, fadeBy: fadeBy, clips: clips))
+    /// `fade` : rythme de l'effacement, pendant le déplacement (avant, lié à son avancement).
+    static func carried(_ lift: CGFloat, fade: Animation, clips: Bool = false) -> AnyTransition {
+        AnyTransition.modifier(active: Carried(on: true, lift: lift, clips: clips), identity: Carried(on: false, lift: lift, clips: clips))
+            .combined(with: .opacity.animation(fade))
     }
 }
 
 /// Flèches de précédent / suivant : à chaque appui elles avancent d'un cran, comme Apple Music (celle de devant sort en
 /// rétrécissant, celle de derrière prend sa place, une nouvelle entre derrière en grandissant). Avant, un rebond d'iOS sur
 /// place. Précédent : la même, retournée.
+/// Effets intégrés de SwiftUI (déplacement, taille, fondu des flèches qui entrent et sortent, resserrement en deux temps) :
+/// calculés hors du fil principal, pendant que le titre change. Avant, une animation maison refaite à chaque image sur le
+/// fil principal (voir `ThumbMove`).
 private struct SkipArrows: View {
     let forward: Bool
     let taps: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let _ = PerfLab.shared.saw("SkipArrows") // diagnostic (voir `PerfLab`)
         Color.clear
             .frame(width: Self.arrow.width * 2, height: Self.arrow.height)
-            // Chaque appui ajoute un cran, animé de l'ancien nombre d'appuis au nouveau (appuis rapides : sans saut, elles
-            // continuent d'avancer). Avant, une animation par étapes qui, après le premier appui, ne bougeait plus.
-            .modifier(Advance(steps: CGFloat(taps)))
+            .overlay(alignment: .leading) {
+                ZStack(alignment: .leading) {
+                    // Une flèche par appui : la dernière derrière (à gauche), la précédente devant. Chaque appui en fait entrer
+                    // une derrière et sortir celle de devant ; appuis rapides : sans saut, elles continuent d'avancer.
+                    ForEach([taps, taps - 1], id: \.self) { k in
+                        Arrowhead()
+                            .frame(width: Self.arrow.width, height: Self.arrow.height)
+                            .offset(x: CGFloat(taps - k) * Self.arrow.width)
+                            .transition(reduceMotion ? .identity : .asymmetric(insertion: Self.slot(at: 0, by: -1), removal: Self.slot(at: 1, by: 1)))
+                    }
+                }
+                // Resserré au milieu de l'avancée (jusqu'à 88 %), puis revenu, comme Apple Music. Autour du milieu des deux
+                // flèches visibles (le bord droit de la première place). « Réduire les animations » : jamais resserrées (sans
+                // animation, la phase du milieu pourrait se voir le temps d'une image).
+                .phaseAnimator([false, true], trigger: taps) { arrows, squeezed in
+                    arrows.scaleEffect(squeezed && !reduceMotion ? 0.88 : 1, anchor: .trailing)
+                } animation: { _ in reduceMotion ? nil : .smooth(duration: 0.15) }
+            }
             // « Réduire les animations » : flèches immobiles (un cran entier ne change rien à l'écran), comme l'icône Aléatoire.
             // Avant, elles avançaient quand même.
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: taps)
@@ -1549,37 +1561,25 @@ private struct SkipArrows: View {
     /// Une flèche, à la taille de celles du symbole d'iOS en 32 pt.
     private static let arrow = CGSize(width: 18, height: 21)
 
-    /// Flèches pour un nombre de crans (interpolé pendant l'animation) : seule sa partie après la virgule compte, à 0 comme
-    /// à 1 les flèches visibles sont au même endroit.
-    private struct Advance: ViewModifier, Animatable {
-        var steps: CGFloat
+    /// Flèche qui entre (depuis une place derrière la sienne) ou sort (vers une place devant) : réduite à rien et éteinte. Plus
+    /// pâle que petite (Apple Music) : celle qui entre s'allume tard, celle qui sort s'éteint vite.
+    private static func slot(at place: CGFloat, by shift: CGFloat) -> AnyTransition {
+        AnyTransition.modifier(active: Slot(place: place, shift: shift, size: 0), identity: Slot(place: place, shift: 0, size: 1))
+            .combined(with: .opacity.animation(shift < 0 ? .easeIn(duration: 0.3) : .easeOut(duration: 0.3)))
+    }
 
-        var animatableData: CGFloat {
-            get { steps }
-            set { steps = newValue }
-        }
+    /// Réduite autour de son propre centre, à sa place (0 derrière, 1 devant ; décalée sans que sa place dans la mise en page
+    /// bouge), puis déplacée de `shift` places. Avec la réduction toute faite de SwiftUI, autour de la place de derrière : celle
+    /// qui sort aurait glissé en arrière en rétrécissant.
+    private struct Slot: ViewModifier {
+        let place: CGFloat
+        let shift: CGFloat
+        let size: CGFloat
 
         func body(content: Content) -> some View {
-            let shift = steps - steps.rounded(.down)
-            // Resserré au milieu de l'avancée (jusqu'à 88 %), comme Apple Music ; à 0 et à 1, taille normale.
-            let squeeze = 1 - 0.12 * sin(.pi * shift)
-            content.overlay(alignment: .leading) {
-                // Trois places : celle qui entre (derrière), les deux visibles, celle qui sort (devant).
-                ZStack(alignment: .leading) {
-                    ForEach(0..<3, id: \.self) { i in
-                        let place = CGFloat(i) - 1 + shift
-                        let size = min(max(min(place + 1, 2 - place), 0), 1)
-                        Arrowhead()
-                            .frame(width: SkipArrows.arrow.width, height: SkipArrows.arrow.height)
-                            .scaleEffect(size)
-                            // Plus pâle que petite : celle qui sort s'éteint vite, celle qui entre s'allume tard (Apple Music).
-                            .opacity(size * size)
-                            .offset(x: place * SkipArrows.arrow.width)
-                    }
-                }
-                // Autour du milieu des deux flèches visibles (le bord droit de la première place).
-                .scaleEffect(squeeze, anchor: .trailing)
-            }
+            content
+                .scaleEffect(size, anchor: UnitPoint(x: 0.5 + place, y: 0.5))
+                .offset(x: shift * SkipArrows.arrow.width)
         }
     }
 
@@ -1828,7 +1828,6 @@ private struct Backdrop: View {
     }
 
     var body: some View {
-        let _ = PerfLab.shared.saw("Backdrop") // diagnostic (voir `PerfLab`)
         ZStack {
             Color.black
             ZStack {
@@ -1973,7 +1972,6 @@ private struct CoverCarousel: View {
     }
 
     var body: some View {
-        let _ = PerfLab.shared.saw("CoverCarousel") { Self.perfChanges() } // diagnostic (voir `PerfLab`)
         let base = steps.base(player)
         let active = heldActive ?? (player.isPlaying || player.loading)
         let open = player.showFullPlayer
@@ -2093,7 +2091,6 @@ struct ScrubBar: View {
     @GestureState private var dragging: Double?
 
     var body: some View {
-        let _ = PerfLab.shared.saw("ScrubBar") // diagnostic (voir `PerfLab`)
         TimelineView(.animation(minimumInterval: 0.5, paused: dragging != nil || !player.status.playing || !player.showFullPlayer)) { ctx in
             let total = max(Double(player.status.durationMs) / 1000, 1)
             let shown = min(dragging ?? player.position(at: ctx.date), total)
@@ -2160,7 +2157,6 @@ private struct SoundMenuButton: View {
     @State private var open = false
 
     var body: some View {
-        let _ = PerfLab.shared.saw("SoundMenuButton") // diagnostic (voir `PerfLab`)
         Button { open = true } label: {
             Image(systemName: "slider.horizontal.3")
                 .font(.system(size: 18, weight: .semibold))
@@ -2368,7 +2364,6 @@ private struct QueuePanel: View, Equatable {
     nonisolated static func == (a: QueuePanel, b: QueuePanel) -> Bool { true }
 
     var body: some View {
-        let _ = PerfLab.shared.saw("QueuePanel") // diagnostic (voir `PerfLab`)
         // Pochettes réparées suivies ici : leurs lignes sont alors refaites (la liste d'iOS ne les suit pas elle-même).
         QueueList(player: player, rows: rows, current: player.queueIndex, fixes: player.coverFixes.count, history: showHistory)
     }
@@ -2400,7 +2395,6 @@ private struct QueueList: UIViewRepresentable {
     func makeUIView(context: Context) -> UICollectionView { context.coordinator.makeView() }
 
     func updateUIView(_ view: UICollectionView, context: Context) {
-        PerfLab.shared.saw("QueueList (UIKit)") // diagnostic (voir `PerfLab`)
         context.coordinator.showsHistory = history
         context.coordinator.update(rows: rows, current: current)
     }
@@ -2705,7 +2699,6 @@ private struct LyricsPanel: View {
     @State private var share: LyricsShareRequest?
 
     var body: some View {
-        let _ = PerfLab.shared.saw("LyricsPanel") // diagnostic (voir `PerfLab`)
         Group {
             if !loaded {
                 ProgressView().tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2812,7 +2805,6 @@ private struct LyricsList: UIViewRepresentable {
     func makeUIView(context: Context) -> UICollectionView { context.coordinator.makeView(lyrics) }
 
     func updateUIView(_ view: UICollectionView, context: Context) {
-        PerfLab.shared.saw("LyricsList (UIKit)") // diagnostic (voir `PerfLab`)
         context.coordinator.onTap = onTap
         context.coordinator.onShare = onShare
         context.coordinator.show(active)
@@ -3130,7 +3122,6 @@ private struct TitleMenuButton: UIViewRepresentable {
     }
 
     func updateUIView(_ button: UIButton, context: Context) {
-        PerfLab.shared.saw("TitleMenuButton (UIKit)") // diagnostic (voir `PerfLab`)
         context.coordinator.track = track
         context.coordinator.player = player
     }

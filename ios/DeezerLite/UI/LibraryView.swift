@@ -486,13 +486,6 @@ struct SettingsView: View {
         }
         lecture
         account
-        // Temporaire : à retirer avec `PerfLab`.
-        group(tr("Diagnostic")) {
-            NavigationLink { PerfLabView().environment(player) } label: {
-                row("speedometer", tr("Diagnostic de fluidité")) { chevron }
-            }
-            .buttonStyle(.plain)
-        }
     }
 
     /// Langue de l'app : changée tout de suite, sans relancer.

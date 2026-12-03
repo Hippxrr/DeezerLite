@@ -146,7 +146,6 @@ struct RootView: View {
     @State private var launchCover = UIApplication.shared.applicationState != .background
 
     var body: some View {
-        let _ = PerfLab.shared.saw("RootView") // diagnostic (voir `PerfLab`)
         Group {
             switch player.loggedIn {
             case nil: ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -417,7 +416,6 @@ struct MainTabs: View {
     }
 
     var body: some View {
-        let _ = PerfLab.shared.saw("MainTabs") // diagnostic (voir `PerfLab`)
         ZStack {
             // Grand lecteur ouvert par-dessus : VoiceOver ne lit plus les pages ni le mini-lecteur cachés dessous.
             tabs.accessibilityHidden(player.showFullPlayer)
@@ -485,10 +483,6 @@ struct MainTabs: View {
         // Compte Famille : « Qui écoute ? » à la première connexion (fermée sans choisir : le profil ouvert est gardé).
         .sheet(isPresented: Binding(get: { player.choosingProfile && !player.settingsOpen }, set: { player.choosingProfile = $0 }), onDismiss: { player.keepCurrentProfile() }) {
             ProfilePicker().environment(player).presentationDetents([.medium, .large])
-        }
-        // Diagnostic de fluidité (temporaire, voir `PerfLab`) : compte rendu et bouton « Copier » à la fin.
-        .sheet(isPresented: Binding(get: { PerfLab.shared.presentsReport }, set: { PerfLab.shared.presentsReport = $0 })) {
-            NavigationStack { PerfLabView() }.environment(player)
         }
         // Grand lecteur présenté par iOS : les crédits demandés depuis lui s'ouvrent sur lui (voir `PlayerCover`).
         .sheet(item: Binding(get: { player.coverShown ? nil : player.creditsTrack }, set: { player.creditsTrack = $0 })) { track in
@@ -579,7 +573,6 @@ struct TabStack<Content: View>: View {
     @State private var rebuilds = 0
 
     var body: some View {
-        let _ = PerfLab.shared.saw("TabStack") // diagnostic (voir `PerfLab`)
         NavigationStack(path: $path) {
             content()
                 .miniPlayerSpace()

@@ -110,8 +110,6 @@ struct ProfileButton: View {
         .buttonStyle(.pressable)
         .accessibilityLabel(tr("Réglages"))
         .sheet(isPresented: $showSettings) { SettingsView().environment(player) }
-        // Diagnostic de fluidité lancé depuis les Réglages : ils se ferment, le grand lecteur s'ouvre (voir `PerfLab`).
-        .onChange(of: PerfLab.shared.running) { _, on in if on { showSettings = false } }
     }
 }
 
