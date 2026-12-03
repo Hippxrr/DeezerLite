@@ -1,8 +1,11 @@
 # Messages Discord de la CI (voir .github/workflows/ios.yml), écrits dans build/discord-00.json, -01… pour curl, dans
 # l'ordre d'envoi. Le premier est une carte (version, build, durée ; titre cliquable vers le run) :
-# ok : IPA prête (jointe sous la carte) ; big : IPA trop lourde pour Discord, lien de téléchargement à la place ;
+# ok : IPA prête, jointe en bas de la carte ; big : IPA trop lourde pour Discord, lien de téléchargement à la place ;
 # failed : étape qui a échoué, puis toutes les erreurs en blocs de code, à copier d'un appui long (« Copier le texte » :
 # le texte d'une carte, lui, ne se copie pas).
+# La carte est un seul bloc (composants de Discord, envoyés avec `?with_components=true`) : l'IPA y est en bas, dans le
+# cadre. Avant, une carte classique, avec l'IPA à part (jointe au même message, Discord la mettait au-dessus). Celle-ci
+# est gardée en secours dans build/secours.json, si Discord refuse le bloc.
 import glob
 import json
 import os
@@ -17,6 +20,7 @@ build = env["GITHUB_RUN_NUMBER"]
 run = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
 LIMIT = 2000  # caractères par message Discord
 GREEN, RED = 0x2ECC71, 0xE74C3C
+COMPONENTS_V2 = 1 << 15  # drapeau du message : composants seulement (ni texte ni carte classique à côté)
 
 start = env.get("BUILD_START", "")
 took = int(time.time()) - int(start) if start.isdigit() else None
@@ -44,15 +48,39 @@ def blocks(text):
     return [{"content": "```\n" + "\n".join(b) + "\n```"} for b in out]
 
 
-def card(title, color, description=None, extra=()):
-    fields = [{"name": "Version", "value": version, "inline": True}, {"name": "Build", "value": build, "inline": True}]
+def infos():
+    pairs = [("Version", version), ("Build", build)]
     if took is not None:
-        fields.append({"name": "Durée", "value": f"{took // 60} min {took % 60:02d} s", "inline": True})
+        pairs.append(("Durée", f"{took // 60} min {took % 60:02d} s"))
+    return pairs
+
+
+def card(title, color, description=None, extra=(), ipa=None):
+    """Un seul cadre, barre de couleur à gauche : titre, infos, texte, puis l'IPA (fichier envoyé en `files[0]`) et
+    l'heure en bas."""
+    lines = [f"### [{title}]({run})", " · ".join(f"**{k}** {v}" for k, v in infos())]
+    lines += [f"**{k}** {v}" for k, v in extra]
+    if description:
+        lines.append(description)
+    inside = [{"type": 10, "content": "\n".join(lines)}]
+    if ipa:
+        inside += [{"type": 14}, {"type": 13, "file": {"url": f"attachment://{ipa}"}}]
+    inside.append({"type": 10, "content": f"-# Deezer Lite · build iOS · <t:{int(time.time())}:f>"})
+    payload = {"flags": COMPONENTS_V2, "components": [{"type": 17, "accent_color": color, "components": inside}]}
+    if ipa:
+        payload["attachments"] = [{"id": 0, "filename": ipa}]
+    return payload
+
+
+def legacy(title, color, description=None, extra=()):
+    """Carte classique (secours), sans l'IPA."""
+    fields = [{"name": k, "value": v, "inline": True} for k, v in infos()]
+    fields += [{"name": k, "value": v, "inline": False} for k, v in extra]
     embed = {
         "title": title,
         "url": run,
         "color": color,
-        "fields": fields + list(extra),
+        "fields": fields,
         "footer": {"text": "Deezer Lite · build iOS"},
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
@@ -62,11 +90,13 @@ def card(title, color, description=None, extra=()):
 
 
 if kind == "ok":
-    messages = [card("IPA prête", GREEN)]
+    args = ("IPA prête", GREEN)
+    first = card(*args, ipa=f"DeezerLite-{version}.ipa")
 elif kind == "big":
     ipa = f"build/DeezerLite-{version}.ipa"
     size = f"{os.path.getsize(ipa) / 1_048_576:.1f} Mo" if os.path.exists(ipa) else "?"
-    messages = [card("IPA prête", GREEN, f"Trop lourde pour Discord ({size}) : [la télécharger sur GitHub]({run}).")]
+    args = ("IPA prête", GREEN, f"Trop lourde pour Discord ({size}) : [la télécharger sur GitHub]({run}).")
+    first = card(*args)
 else:
     names = {
         "xcode": "Choix de Xcode", "rust": "Rust pour iPhone", "xcodegen": "XcodeGen", "core": "Cœur Rust",
@@ -80,12 +110,15 @@ else:
     if not errors and "core" in failed:
         errors = "\n".join(read("build/core.log").splitlines()[-80:])
     count = len(read("build/errors.txt").splitlines())
-    step = {"name": "Étape", "value": ", ".join(names.get(k, k) for k in failed) or "Inconnue", "inline": False}
+    step = ("Étape", ", ".join(names.get(k, k) for k in failed) or "Inconnue")
     note = None
     if errors:
         note = (f"{count} erreur{'s' if count > 1 else ''} ci-dessous." if count else "Fin du journal ci-dessous.") \
             + " Appui long sur un bloc › Copier le texte."
-    messages = [card("Build échoué", RED, note, [step])] + blocks(errors)
+    args = ("Build échoué", RED, note, [step])
+    first = card(*args)
+
+messages = [first] + (blocks(errors) if kind == "failed" else [])
 
 os.makedirs("build", exist_ok=True)
 for old in glob.glob("build/discord-*.json"):
@@ -93,3 +126,5 @@ for old in glob.glob("build/discord-*.json"):
 for i, payload in enumerate(messages):
     with open(f"build/discord-{i:02d}.json", "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False)
+with open("build/secours.json", "w", encoding="utf-8") as f:
+    json.dump(legacy(*args), f, ensure_ascii=False)
