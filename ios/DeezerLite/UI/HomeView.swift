@@ -4,8 +4,9 @@ struct HomeView: View {
     @Environment(Player.self) private var player
     @Environment(\.openRoute) private var openRoute
     @State private var reordering = false
-    /// Réglages › Accueil : Flow, titres aimés et épinglés en grille de 3 (pochette et nom), au lieu de lignes.
+    /// Réglages › Accueil : Flow, titres aimés et épinglés en grille (pochette et nom), au lieu de lignes ; 2, 3 ou 4 par ligne.
     @AppStorage("homeGrid") private var homeGrid = false
+    @AppStorage("homeGridColumns") private var columns = 3
     /// Largeur du haut de la page, marges ôtées : taille des carrés de la grille.
     @State private var width: CGFloat = 0
 
@@ -17,8 +18,8 @@ struct HomeView: View {
                 PageTitleBar(title: tr("Accueil"))
                     .padding(.horizontal, 16)
                     .padding(.bottom, -12)
-                // Flow, titres aimés, épinglés : appui long puis « Réorganiser l'accueil » pour changer l'ordre. En grille : 3 carrés
-                // par ligne à la largeur de l'écran (rien avant sa mesure : pas de lignes affichées un instant). Une pile et non un
+                // Flow, titres aimés, épinglés : appui long puis « Réorganiser l'accueil » pour changer l'ordre. En grille : 2, 3 ou
+                // 4 carrés par ligne à la largeur de l'écran (rien avant sa mesure : pas de lignes affichées un instant). Une pile et non un
                 // `Group` : les modificateurs d'un `Group` vont à chacun de ses enfants, et sans enfant (grille avant la mesure) la
                 // largeur n'était jamais mesurée, la grille ne s'affichait pas au lancement.
                 VStack(alignment: .leading, spacing: 0) {
@@ -27,8 +28,8 @@ struct HomeView: View {
                             ForEach(items, id: \.id) { item in row(item, count: items.count) }
                         }
                     } else if width > 0 {
-                        let tile = ((width - 24) / 3).rounded(.down)
-                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(tile), spacing: 12), count: 3), alignment: .leading, spacing: 16) {
+                        let tile = ((width - 12 * CGFloat(columns - 1)) / CGFloat(columns)).rounded(.down)
+                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(tile), spacing: 12), count: columns), alignment: .leading, spacing: 16) {
                             ForEach(items, id: \.id) { item in row(item, count: items.count, tile: tile) }
                         }
                     }

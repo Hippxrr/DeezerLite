@@ -266,6 +266,7 @@ enum Translations {
         "Lance d'abord un titre : il sera mis en pause pendant le diagnostic.": ("Play a track first: it will be paused during the diagnostics.", "Primero pon una canción: se pausará durante el diagnóstico."),
         "Le grand lecteur s'ouvre sur le titre en cours, mis en pause, puis la file et les paroles s'ouvrent et se ferment toutes seules (environ 3 minutes). Ne touche à rien. iOS demande d'abord l'autorisation d'enregistrer l'écran : elle sert seulement à compter les images affichées, rien n'est gardé.": ("The full player opens on the current track, paused, then the queue and lyrics open and close by themselves (about 3 minutes). Don't touch anything. iOS first asks to record the screen: it is only used to count the frames shown, nothing is kept.", "El reproductor se abre con la canción actual, en pausa, luego la cola y la letra se abren y cierran solas (unos 3 minutos). No toques nada. iOS primero pide permiso para grabar la pantalla: solo sirve para contar las imágenes mostradas, no se guarda nada."),
         "Affichage en grille": ("Grid view", "Vista en cuadrícula"),
+        "Par ligne": ("Per row", "Por fila"),
         "Flow, titres aimés et épinglés": ("Flow, liked tracks and pinned items", "Flow, favoritas y elementos fijados"),
         "Mode": ("Mode", "Modo"),
         "Thème": ("Theme", "Tema"),

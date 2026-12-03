@@ -207,6 +207,8 @@ struct CoverView: View {
     @State private var image: UIImage?
     /// Adresse de `image` : une vue réutilisée pour un autre élément ne garde pas l'ancienne pochette.
     @State private var imageURL: String?
+    /// Taille demandée pour `image` (voir `CoverLoader.bucket`) : une pochette agrandie sur place est rechargée plus grande.
+    @State private var imageSide = 0
     @State private var preview: UIImage?
 
     init(url: String?, side: CGFloat, radius: CGFloat = 6, round: Bool = false, load: Bool = true, large: Bool = false) {
@@ -221,8 +223,12 @@ struct CoverView: View {
         let exact = url.flatMap { CoverLoader.shared.cached(url: $0, pixels: pixels) }
         _image = State(initialValue: exact)
         _imageURL = State(initialValue: exact == nil ? nil : url)
+        _imageSide = State(initialValue: exact == nil ? 0 : CoverLoader.bucket(pixels))
         _preview = State(initialValue: exact == nil ? url.flatMap { CoverLoader.shared.anyCached(url: $0) } : nil)
     }
+
+    /// Côté en pixels réels à charger.
+    private var pixels: Int { large ? CoverLoader.large : Int(side * scale) }
 
     var body: some View {
         ZStack {
@@ -239,17 +245,22 @@ struct CoverView: View {
         .frame(width: side, height: side)
         .clipShape(round ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: radius, style: .continuous)))
         // En arrière-plan : seulement ce qui est en mémoire ; la version nette est chargée au retour dans l'app.
-        .task(id: "\(url ?? "")|\(load)|\(phase == .background)") {
+        // Taille comprise : avant, une pochette agrandie sur place (carrés de la grille de l'accueil) gardait l'image de
+        // sa taille d'avant, floue.
+        .task(id: "\(url ?? "")|\(load)|\(phase == .background)|\(CoverLoader.bucket(pixels))") {
             guard let url else { image = nil; imageURL = nil; preview = nil; return }
-            // Déjà affichée nette (retour dans l'app, par exemple) : rien à relire ni à décoder. Avant, chaque pochette
-            // à l'écran était relue et redécodée à chaque retour dans l'app.
-            if imageURL == url, image != nil { return }
+            let pixels = self.pixels
+            let bucket = CoverLoader.bucket(pixels)
+            // Déjà affichée nette, au moins à cette taille (retour dans l'app, par exemple) : rien à relire ni à décoder.
+            // Avant, chaque pochette à l'écran était relue et redécodée à chaque retour dans l'app. Agrandie : la petite
+            // reste affichée jusqu'à l'arrivée de la grande.
+            if imageURL == url, image != nil, imageSide >= bucket { return }
             if imageURL != url { image = nil; imageURL = nil }
             let loader = CoverLoader.shared
-            let pixels = large ? CoverLoader.large : Int(side * scale)
             if let hit = loader.cached(url: url, pixels: pixels) {
                 image = hit
                 imageURL = url
+                imageSide = bucket
                 preview = nil
                 return
             }
@@ -274,6 +285,7 @@ struct CoverView: View {
             guard !Task.isCancelled else { return }
             image = sharp
             imageURL = url
+            imageSide = bucket
             // Aperçu flou retiré une fois la version nette apparue (fondu de 0,25 s) : avant, il restait dessiné dessous,
             // deux images par pochette.
             guard preview != nil else { return }

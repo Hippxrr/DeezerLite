@@ -384,6 +384,7 @@ struct SettingsView: View {
     @AppStorage("bleedBlurMaxWhole") private var bleedBlurMaxWhole = 90.0
     @AppStorage("saveCoverOnLongPress") private var saveCoverOnLongPress = false
     @AppStorage("homeGrid") private var homeGrid = false
+    @AppStorage("homeGridColumns") private var homeGridColumns = 3
     @AppStorage("downloadCheckGreen") private var downloadCheckGreen = false
     @AppStorage("queueHistory") private var queueHistory = true
     @AppStorage(BackgroundDownloadManager.wifiOnlyKey) private var downloadsWifiOnly = false
@@ -470,6 +471,16 @@ struct SettingsView: View {
             .buttonStyle(.plain)
             divider
             toggle("square.grid.3x3", tr("Affichage en grille"), $homeGrid, detail: tr("Flow, titres aimés et épinglés"))
+            if homeGrid {
+                divider
+                row("rectangle.split.3x1", tr("Par ligne")) {
+                    Picker(tr("Par ligne"), selection: $homeGridColumns) {
+                        ForEach(2...4, id: \.self) { Text("\($0)").tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                }
+            }
         }
         lecture
         account
