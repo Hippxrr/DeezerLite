@@ -1,22 +1,25 @@
 # Messages Discord de la CI (voir .github/workflows/ios.yml), écrits dans build/discord-00.json, -01… pour curl, dans
-# l'ordre d'envoi. ok : IPA prête (jointe au message) ; big : IPA trop lourde pour Discord, lien du run à la place ;
-# failed : étape qui a échoué, puis toutes les erreurs en blocs de code, à copier d'un appui long (« Copier le texte »).
+# l'ordre d'envoi. Le premier est une carte (version, build, durée ; titre cliquable vers le run) :
+# ok : IPA prête (jointe sous la carte) ; big : IPA trop lourde pour Discord, lien de téléchargement à la place ;
+# failed : étape qui a échoué, puis toutes les erreurs en blocs de code, à copier d'un appui long (« Copier le texte » :
+# le texte d'une carte, lui, ne se copie pas).
 import glob
 import json
 import os
 import sys
 import time
+from datetime import datetime, timezone
 
 kind = sys.argv[1]
 env = os.environ
-title = f"Deezer Lite {env['APP_VERSION']} ({env['GITHUB_RUN_NUMBER']})"
+version = env["APP_VERSION"]
+build = env["GITHUB_RUN_NUMBER"]
 run = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
-commit = env.get("COMMIT", "").split("\n")[0][:300]
 LIMIT = 2000  # caractères par message Discord
-# Durée du build, en petit (texte discret de Discord) sous le premier message ; départ noté par ios.yml.
+GREEN, RED = 0x2ECC71, 0xE74C3C
+
 start = env.get("BUILD_START", "")
 took = int(time.time()) - int(start) if start.isdigit() else None
-footer = f"\n-# build en {took // 60} min {took % 60:02d} s" if took is not None else ""
 
 
 def read(path):
@@ -38,18 +41,37 @@ def blocks(text):
         cur.append(line)
     if cur:
         out.append(cur)
-    return ["```\n" + "\n".join(b) + "\n```" for b in out]
+    return [{"content": "```\n" + "\n".join(b) + "\n```"} for b in out]
+
+
+def card(title, color, description=None, extra=()):
+    fields = [{"name": "Version", "value": version, "inline": True}, {"name": "Build", "value": build, "inline": True}]
+    if took is not None:
+        fields.append({"name": "Durée", "value": f"{took // 60} min {took % 60:02d} s", "inline": True})
+    embed = {
+        "title": title,
+        "url": run,
+        "color": color,
+        "fields": fields + list(extra),
+        "footer": {"text": "Deezer Lite · build iOS"},
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    if description:
+        embed["description"] = description
+    return {"embeds": [embed]}
 
 
 if kind == "ok":
-    messages = [f"✅ **{title}** prête\n{commit}"]
+    messages = [card("IPA prête", GREEN)]
 elif kind == "big":
-    messages = [f"✅ **{title}** prête, mais trop lourde pour Discord : à télécharger ici\n{commit}\n{run}"]
+    ipa = f"build/DeezerLite-{version}.ipa"
+    size = f"{os.path.getsize(ipa) / 1_048_576:.1f} Mo" if os.path.exists(ipa) else "?"
+    messages = [card("IPA prête", GREEN, f"Trop lourde pour Discord ({size}) : [la télécharger sur GitHub]({run}).")]
 else:
     names = {
-        "xcode": "choix de Xcode", "rust": "Rust pour iPhone", "xcodegen": "XcodeGen", "core": "cœur Rust",
-        "version": "version de l'app", "project": "projet Xcode", "build": "compilation de l'app", "ipa": "IPA",
-        "artifact": "artefact", "discord": "envoi sur Discord",
+        "xcode": "Choix de Xcode", "rust": "Rust pour iPhone", "xcodegen": "XcodeGen", "core": "Cœur Rust",
+        "version": "Version de l'app", "project": "Projet Xcode", "build": "Compilation de l'app", "ipa": "IPA",
+        "artifact": "Artefact", "discord": "Envoi sur Discord",
     }
     steps = json.loads(env.get("STEPS") or "{}")
     failed = [k for k, v in steps.items() if v.get("outcome") == "failure"]
@@ -57,15 +79,17 @@ else:
     errors = read("build/errors.txt")
     if not errors and "core" in failed:
         errors = "\n".join(read("build/core.log").splitlines()[-80:])
-    head = f"❌ **{title}** : échec ({', '.join(names.get(k, k) for k in failed) or 'étape inconnue'})\n{commit}\n{run}"
+    count = len(read("build/errors.txt").splitlines())
+    step = {"name": "Étape", "value": ", ".join(names.get(k, k) for k in failed) or "Inconnue", "inline": False}
+    note = None
     if errors:
-        head += "\nErreurs ci-dessous : appui long sur chaque bloc › Copier le texte."
-    messages = [head[: LIMIT - len(footer)]] + blocks(errors)
-messages[0] += footer
+        note = (f"{count} erreur{'s' if count > 1 else ''} ci-dessous." if count else "Fin du journal ci-dessous.") \
+            + " Appui long sur un bloc › Copier le texte."
+    messages = [card("Build échoué", RED, note, [step])] + blocks(errors)
 
 os.makedirs("build", exist_ok=True)
 for old in glob.glob("build/discord-*.json"):
     os.remove(old)
-for i, text in enumerate(messages):
+for i, payload in enumerate(messages):
     with open(f"build/discord-{i:02d}.json", "w", encoding="utf-8") as f:
-        json.dump({"content": text}, f, ensure_ascii=False)
+        json.dump(payload, f, ensure_ascii=False)

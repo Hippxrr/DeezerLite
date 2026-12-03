@@ -116,8 +116,6 @@ jobs:
       - name: Discord (IPA prête)
         id: discord
         if: success() && env.DISCORD_WEBHOOK != ''
-        env:
-          COMMIT: ${{ github.event.head_commit.message }}
         run: |
           python3 scripts/discord.py ok
           # IPA jointe ; refusée (plus de 10 Mo sur un serveur sans boost) : le message seul, avec le lien du run.
@@ -129,7 +127,6 @@ jobs:
       - name: Discord (build raté)
         if: failure() && env.DISCORD_WEBHOOK != ''
         env:
-          COMMIT: ${{ github.event.head_commit.message }}
           STEPS: ${{ toJSON(steps) }}
         run: |
           python3 scripts/discord.py failed
