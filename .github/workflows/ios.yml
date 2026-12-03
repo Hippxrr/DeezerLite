@@ -10,7 +10,7 @@ on:
 
 env:
   # Version de l'app : changée ici seulement. Le numéro de build est celui du run, toujours croissant.
-  APP_VERSION: "2.6.8"
+  APP_VERSION: "2.6.7"
 
 concurrency:
   group: ios-${{ github.ref }}
