@@ -6,7 +6,8 @@ import OSLog
 
 /// Diagnostic temporaire de fluidité (Réglages › Diagnostic de fluidité), à retirer une fois la cause des images perdues
 /// trouvée. Le grand lecteur s'ouvre sur le titre en cours, mis en pause, puis la file et les paroles s'ouvrent et se
-/// ferment toutes seules, avec la pochette normale et la pleine largeur haute à tour de rôle (voir `Cover`). Les images vraiment affichées sont comptées sur l'écran enregistré (ReplayKit) ; le fil principal
+/// ferment toutes seules, avec et sans la découpe de la pochette à tour de rôle (voir `noCut`). Les images vraiment
+/// affichées sont comptées sur l'écran enregistré (ReplayKit) ; le fil principal
 /// est suivi en même temps (horloge de l'écran, tours, CPU), et le tour de l'appui est chronométré repère par repère : notre
 /// `show`, chaque partie du lecteur refaite et ce qui l'a fait refaire (voir `saw`), l'envoi à l'écran (Core Animation).
 /// Chaque trou est détaillé (fil principal, horloge, envois pendant le trou). À la fin, un témoin : un carré seul animé,
@@ -26,31 +27,10 @@ final class PerfLab {
     /// Posé par le grand lecteur quand il apparaît : montre la pochette (0), la file (1) ou les paroles (2), comme un appui.
     @ObservationIgnored var drive: (@MainActor (Int) -> Void)?
     private let meter = PerfMeter()
-    /// Réglages de pochette de l'utilisateur, remis à la fin (voir `Cover`) ; `nil` : jamais choisis.
-    @ObservationIgnored private var savedCover: (bleed: Any?, shape: Any?) = (nil, nil)
-
-    /// Pochettes comparées, essais alternés : les trous se font au dessin des images (voir le détail des trous), et la
-    /// pleine largeur haute, avec son grand fond flou, est la plus lourde à dessiner. Un essai de chaque ne suffisait pas
-    /// (de 0 à 5 trous pour les mêmes réglages) : 8 essais chacune ici.
-    private enum Cover: CaseIterable {
-        case normal, tall
-
-        var label: String { self == .normal ? "pochette normale" : "pleine largeur haute" }
-
-        func apply() {
-            let defaults = UserDefaults.standard
-            defaults.set(self == .tall, forKey: "fullBleedCover")
-            if self == .tall { defaults.set(BleedShape.tall.rawValue, forKey: BleedShape.key) }
-        }
-    }
-
-    private func restoreCover() {
-        let defaults = UserDefaults.standard
-        let saved: [(String, Any?)] = [("fullBleedCover", savedCover.bleed), (BleedShape.key, savedCover.shape)]
-        for (key, value) in saved {
-            if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
-        }
-    }
+    /// Pochette non découpée pendant son trajet vers la vignette (voir `ThumbMove`), un essai sur deux : les trous se font
+    /// au dessin des 2e et 3e images, quand la découpe commence (forme changée à chaque image), et ni les ombres, ni le
+    /// fond flou, ni la pochette pleine largeur n'y changeaient rien. Lu à chaque image du trajet : rien à observer.
+    @ObservationIgnored private(set) var noCut = false
 
     /// `player.current` requis (voir `PerfLabView`) : aucun titre n'est lancé à la place de l'utilisateur.
     @MainActor
@@ -81,8 +61,6 @@ final class PerfLab {
         let wasPlaying = player.isPlaying
         if wasPlaying { player.toggle() }
         var lines = context(player)
-        let defaults = UserDefaults.standard
-        savedCover = (defaults.object(forKey: "fullBleedCover"), defaults.object(forKey: BleedShape.key))
         status = "Ouverture du lecteur…"
         // Réglages (ou compte rendu précédent) fermés au lancement (voir `ProfileButton`, `RootView`) : leur fermeture finie
         // avant de présenter le lecteur.
@@ -94,15 +72,16 @@ final class PerfLab {
         meter.startMain()
         let total = 16
         var all: [PerfMeter.Passage] = []
-        var byCover: [Cover: [PerfMeter.Passage]] = [:]
+        // Avec et sans découpe en alternance : la chaleur et le hasard pèsent autant sur les deux.
+        let setups = ["avec découpe", "sans découpe"]
+        var bySetup: [String: [PerfMeter.Passage]] = [:]
         var stopped = false
         essays: for i in 0..<total {
             guard player.showFullPlayer, drive != nil else { stopped = true; break }
-            let cover = Cover.allCases[i % Cover.allCases.count]
-            status = "\(i + 1)/\(total) · \(cover.label)"
-            cover.apply()
-            // Pochette changée sur place : nouvelle mise en page et fond flou calculé (pleine largeur) avant de mesurer.
-            try? await Task.sleep(for: .seconds(2.5))
+            let setup = setups[i % setups.count]
+            status = "\(i + 1)/\(total) · \(setup)"
+            noCut = setup == "sans découpe"
+            try? await Task.sleep(for: .seconds(1.2))
             var passages: [PerfMeter.Passage] = []
             for _ in 0..<3 {
                 for (target, kind) in [(1, "file ↑"), (0, "file ↓"), (2, "paroles ↑"), (0, "paroles ↓")] {
@@ -113,21 +92,20 @@ final class PerfLab {
                     try? await Task.sleep(for: .seconds(1))
                     var passage = meter.passage(kind: kind, from: start)
                     passage.drive = driven
-                    passage.setup = cover.label
+                    passage.setup = setup
                     passages.append(passage)
                 }
             }
-            lines += summary("[\(i + 1)] \(cover.label)", passages)
+            lines += summary("[\(i + 1)] \(setup)", passages)
             all += passages
-            byCover[cover, default: []] += passages
+            bySetup[setup, default: []] += passages
         }
         // Témoin : même ressort, même enregistrement, mais seulement un carré qui bouge, le lecteur immobile dessous.
         var control: [PerfMeter.Passage] = []
         if !stopped {
             status = "témoin"
-            // Sur la pochette de l'utilisateur.
-            restoreCover()
-            try? await Task.sleep(for: .seconds(2.5))
+            noCut = false
+            try? await Task.sleep(for: .seconds(1.2))
             for _ in 0..<24 {
                 guard player.showFullPlayer else { stopped = true; break }
                 let start = meter.mark()
@@ -138,7 +116,7 @@ final class PerfLab {
             lines += summary("[témoin] carré seul animé, lecteur immobile", control)
         }
         lines += ["", overall("Tous essais réunis", all)]
-        for cover in Cover.allCases { lines.append(overall("  " + cover.label, byCover[cover] ?? [])) }
+        for setup in setups { lines.append(overall("  " + setup, bySetup[setup] ?? [])) }
         if !control.isEmpty { lines.append(overall("Témoin", control)) }
         lines += taps(all)
         lines += holes(all + control)
@@ -151,7 +129,7 @@ final class PerfLab {
     private func finish(_ player: Player, _ lines: [String], resume: Bool) {
         meter.stop()
         probe = false
-        restoreCover()
+        noCut = false
         player.showFullPlayer = false
         if resume, !player.isPlaying { player.toggle() }
         report = lines.joined(separator: "\n")
@@ -181,8 +159,8 @@ final class PerfLab {
             "titre en cours : en pause pendant le diagnostic\(player.isFlow ? " (Flow)" : "")",
             "écran enregistré : \(meter.screenState)",
             "",
-            "Par essai : 12 passages (3 fois file ↑ ↓ puis paroles ↑ ↓, un par seconde), pochette normale et pleine largeur",
-            "haute à tour de rôle (8 essais chacune). Écran :",
+            "Par essai : 12 passages (3 fois file ↑ ↓ puis paroles ↑ ↓, un par seconde), avec et sans la découpe de la pochette",
+            "pendant son trajet, à tour de rôle (8 essais chacun). Écran :",
             "images vraiment affichées dans les 0,35 s après l'appui (enregistrement à 60 images/s : un trou = au moins une image",
             "figée) ; « rendu » = perdue sans tour long du fil principal (iOS, puce graphique). Fil principal : horloge de l'écran",
             "sautée et tours > 8 ms, sur 0,6 s.",
@@ -378,7 +356,7 @@ final class PerfMeter: NSObject {
         var overhead = 0.0
         /// Détail de chaque trou (voir `PerfLab.holes`).
         var holes: [String] = []
-        /// Pochette de l'essai (voir `PerfLab.Cover`) ; vide pour le témoin.
+        /// Réglage de l'essai (voir `PerfLab.noCut`) ; vide pour le témoin.
         var setup = ""
     }
 
@@ -680,7 +658,7 @@ struct PerfLabView: View {
         let lab = PerfLab.shared
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(tr("Le grand lecteur s'ouvre sur le titre en cours, mis en pause, puis la file et les paroles s'ouvrent et se ferment toutes seules, avec la pochette normale et la pochette pleine largeur haute à tour de rôle (environ 4 minutes 30 ; ton réglage est remis à la fin). Ne touche à rien. iOS demande d'abord l'autorisation d'enregistrer l'écran : elle sert seulement à compter les images affichées, rien n'est gardé."))
+                Text(tr("Le grand lecteur s'ouvre sur le titre en cours, mis en pause, puis la file et les paroles s'ouvrent et se ferment toutes seules, avec et sans la découpe de la pochette à tour de rôle (environ 4 minutes ; sans découpe, les pochettes voisines suivent en petit, c'est normal). Ne touche à rien. iOS demande d'abord l'autorisation d'enregistrer l'écran : elle sert seulement à compter les images affichées, rien n'est gardé."))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Button {

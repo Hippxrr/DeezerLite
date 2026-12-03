@@ -1446,7 +1446,9 @@ private struct ThumbMove: ViewModifier, Animatable {
     func body(content: Content) -> some View {
         let _ = PerfLab.shared.saw("ThumbMove") // diagnostic (voir `PerfLab`)
         // Au repos, rien de découpé : les pochettes voisines entrent en glissant. Dès le départ du trajet : découpe autour d'elle.
-        let insets = progress == 0
+        // Le diagnostic (voir `PerfLab.noCut`) la retire un essai sur deux.
+        let cut = progress > 0 && !PerfLab.shared.noCut
+        let insets = !cut
             ? EdgeInsets(top: -100_000, leading: -100_000, bottom: -100_000, trailing: -100_000)
             : EdgeInsets(top: mix(target.rest.top, target.landed.top), leading: mix(target.rest.leading, target.landed.leading),
                          bottom: mix(target.rest.bottom, target.landed.bottom),
@@ -1469,7 +1471,7 @@ private struct ThumbMove: ViewModifier, Animatable {
                         .allowsHitTesting(false)
                 }
             }
-            .clipShape(Cut(insets: insets, radius: target.radius * progress))
+            .clipShape(Cut(insets: insets, radius: cut ? target.radius * progress : 0))
             .scaleEffect(mix(1, target.scale), anchor: .topLeading)
             .offset(x: target.x * progress, y: target.y * progress)
     }

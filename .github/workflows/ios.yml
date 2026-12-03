@@ -47,7 +47,11 @@ jobs:
 
       - name: Cœur Rust -> XCFramework
         id: core
-        run: bash scripts/build-core.sh
+        run: |
+          # Journal gardé pour Discord si ça échoue ; `pipefail` : l'échec du script compte, pas seulement celui de `tee`.
+          set -o pipefail
+          mkdir -p build
+          bash scripts/build-core.sh 2>&1 | tee build/core.log
 
       - name: Version de l'app
         id: version
@@ -78,8 +82,10 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build > build/xcodebuild.log 2>&1; then
             echo "===== Erreurs de compilation ====="
-            grep -E "error:" build/xcodebuild.log | sed 's|.*/ios/DeezerLite/||' | sort -u | head -40 | tee build/errors.txt
-            sed 's/^/::error::/' build/errors.txt
+            # Toutes dans le fichier (envoyées sur Discord), les 40 premières en annotations du run.
+            grep -E "error:" build/xcodebuild.log | sed 's|.*/ios/DeezerLite/||' | sort -u > build/errors.txt
+            cat build/errors.txt
+            head -40 build/errors.txt | sed 's/^/::error::/'
             exit 1
           fi
 
@@ -111,9 +117,9 @@ jobs:
         run: |
           python3 scripts/discord.py ok
           # IPA jointe ; refusée (plus de 10 Mo sur un serveur sans boost) : le message seul, avec le lien du run.
-          if ! curl -sS -f -o /dev/null -F "payload_json=<build/discord.json" -F "files[0]=@build/DeezerLite-$APP_VERSION.ipa" "$DISCORD_WEBHOOK"; then
+          if ! curl -sS -f -o /dev/null -F "payload_json=<build/discord-00.json" -F "files[0]=@build/DeezerLite-$APP_VERSION.ipa" "$DISCORD_WEBHOOK"; then
             python3 scripts/discord.py big
-            curl -sS -f -o /dev/null -F "payload_json=<build/discord.json" "$DISCORD_WEBHOOK"
+            curl -sS -f -o /dev/null -F "payload_json=<build/discord-00.json" "$DISCORD_WEBHOOK"
           fi
 
       - name: Discord (build raté)
@@ -123,9 +129,9 @@ jobs:
           STEPS: ${{ toJSON(steps) }}
         run: |
           python3 scripts/discord.py failed
-          # Toutes les erreurs de compilation en fichier joint (le message, lui, est limité à 2000 caractères).
-          if [ -s build/errors.txt ]; then
-            curl -sS -f -o /dev/null -F "payload_json=<build/discord.json" -F "files[0]=@build/errors.txt" "$DISCORD_WEBHOOK"
-          else
-            curl -sS -f -o /dev/null -F "payload_json=<build/discord.json" "$DISCORD_WEBHOOK"
-          fi
+          # L'étape ratée, puis toutes les erreurs en blocs de code (2000 caractères au plus par message), dans l'ordre ;
+          # une pause entre deux envois, sous la limite de Discord.
+          for f in build/discord-*.json; do
+            curl -sS -f -o /dev/null -F "payload_json=<$f" "$DISCORD_WEBHOOK"
+            sleep 1
+          done

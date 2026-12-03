@@ -1,6 +1,7 @@
-# Message Discord de la CI (voir .github/workflows/ios.yml), écrit dans build/discord.json pour curl.
-# ok : IPA prête (jointe au message) ; big : IPA trop lourde pour Discord, lien du run à la place ;
-# failed : étape qui a échoué et erreurs de compilation.
+# Messages Discord de la CI (voir .github/workflows/ios.yml), écrits dans build/discord-00.json, -01… pour curl, dans
+# l'ordre d'envoi. ok : IPA prête (jointe au message) ; big : IPA trop lourde pour Discord, lien du run à la place ;
+# failed : étape qui a échoué, puis toutes les erreurs en blocs de code, à copier d'un appui long (« Copier le texte »).
+import glob
 import json
 import os
 import sys
@@ -10,11 +11,35 @@ env = os.environ
 title = f"Deezer Lite {env['APP_VERSION']} ({env['GITHUB_RUN_NUMBER']})"
 run = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
 commit = env.get("COMMIT", "").split("\n")[0][:300]
+LIMIT = 2000  # caractères par message Discord
+
+
+def read(path):
+    if not os.path.exists(path):
+        return ""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read().strip()
+
+
+def blocks(text):
+    """Le texte en blocs de code d'au plus LIMIT caractères, coupés entre deux lignes."""
+    out, cur = [], []
+    room = LIMIT - len("```\n\n```")
+    for line in text.splitlines():
+        line = line[:room]
+        if cur and len("\n".join(cur + [line])) > room:
+            out.append(cur)
+            cur = []
+        cur.append(line)
+    if cur:
+        out.append(cur)
+    return ["```\n" + "\n".join(b) + "\n```" for b in out]
+
 
 if kind == "ok":
-    text = f"✅ **{title}** prête\n{commit}"
+    messages = [f"✅ **{title}** prête\n{commit}"]
 elif kind == "big":
-    text = f"✅ **{title}** prête, mais trop lourde pour Discord : à télécharger ici\n{commit}\n{run}"
+    messages = [f"✅ **{title}** prête, mais trop lourde pour Discord : à télécharger ici\n{commit}\n{run}"]
 else:
     names = {
         "xcode": "choix de Xcode", "rust": "Rust pour iPhone", "xcodegen": "XcodeGen", "core": "cœur Rust",
@@ -22,19 +47,19 @@ else:
         "artifact": "artefact", "discord": "envoi sur Discord",
     }
     steps = json.loads(env.get("STEPS") or "{}")
-    failed = [names.get(k, k) for k, v in steps.items() if v.get("outcome") == "failure"] or ["étape inconnue"]
-    head = f"❌ **{title}** : échec ({', '.join(failed)})\n{commit}\n{run}"
-    errors = ""
-    if os.path.exists("build/errors.txt"):
-        with open("build/errors.txt", encoding="utf-8", errors="replace") as f:
-            errors = f.read().strip()
-    # Message limité à 2000 caractères par Discord : la liste complète est aussi jointe en fichier (voir ios.yml).
-    room = 2000 - len(head) - 12
-    if errors and room > 100:
-        cut = errors if len(errors) <= room else errors[: room - 2] + "\n…"
-        head += f"\n```\n{cut}\n```"
-    text = head
+    failed = [k for k, v in steps.items() if v.get("outcome") == "failure"]
+    # Erreurs de compilation de l'app (une par ligne) ; cœur Rust : la fin de son journal (erreurs sur plusieurs lignes).
+    errors = read("build/errors.txt")
+    if not errors and "core" in failed:
+        errors = "\n".join(read("build/core.log").splitlines()[-80:])
+    head = f"❌ **{title}** : échec ({', '.join(names.get(k, k) for k in failed) or 'étape inconnue'})\n{commit}\n{run}"
+    if errors:
+        head += "\nErreurs ci-dessous : appui long sur chaque bloc › Copier le texte."
+    messages = [head[:LIMIT]] + blocks(errors)
 
 os.makedirs("build", exist_ok=True)
-with open("build/discord.json", "w", encoding="utf-8") as f:
-    json.dump({"content": text[:2000]}, f, ensure_ascii=False)
+for old in glob.glob("build/discord-*.json"):
+    os.remove(old)
+for i, text in enumerate(messages):
+    with open(f"build/discord-{i:02d}.json", "w", encoding="utf-8") as f:
+        json.dump({"content": text}, f, ensure_ascii=False)
