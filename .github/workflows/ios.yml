@@ -1,14 +1,16 @@
-# Construit une IPA non signée, publiée comme artefact du run (7 jours), jamais comme Release.
+# Construit une IPA non signée, publiée comme artefact du run (7 jours), jamais comme Release, et l'envoie sur Discord
+# (webhook du secret DISCORD_WEBHOOK ; sans lui, rien n'est envoyé). Build raté : l'étape et les erreurs, sur Discord aussi.
 name: iOS (IPA non signée)
 
-# Lancé à la main seulement : onglet Actions > iOS (IPA non signée) > Run workflow.
+# À chaque push sur main (un push suivant arrête le build en cours), ou à la main : onglet Actions > Run workflow.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Version de l'app, format 1.0.6 ou 1.0.6.1 pour un petit correctif (vide = celle du projet)"
-        type: string
-        default: ""
+
+env:
+  # Version de l'app : changée ici seulement. Le numéro de build est celui du run, toujours croissant.
+  APP_VERSION: "2.6.8"
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -20,10 +22,13 @@ jobs:
     # d'iOS 26 (la recherche toujours à part). Construite avec le SDK d'iOS 27, elle a celle des apps d'Apple.
     runs-on: xcode-27
     timeout-minutes: 60
+    env:
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Xcode le plus récent
+        id: xcode
         run: |
           # Le plus récent installé, hors beta (SDK d'iOS 27).
           latest=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -v -i beta | sort -V | tail -1)
@@ -31,39 +36,36 @@ jobs:
           xcodebuild -version
 
       - name: Rust pour iPhone
+        id: rust
         run: rustup target add aarch64-apple-ios
 
       - uses: Swatinem/rust-cache@v2
 
       - name: XcodeGen
+        id: xcodegen
         run: brew install xcodegen
 
       - name: Cœur Rust -> XCFramework
+        id: core
         run: bash scripts/build-core.sh
 
       - name: Version de l'app
+        id: version
         env:
-          VERSION: ${{ inputs.version }}
           BUILD: ${{ github.run_number }}
         run: |
-          if [ -n "$VERSION" ]; then
-            # Trois nombres, ou quatre pour un petit correctif (2.6.3.1) : avant, seulement trois.
-            if ! echo "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+){2,3}$'; then
-              echo "::error::Version invalide « $VERSION » : utilise trois ou quatre nombres séparés par des points, par exemple 1.0.6 ou 1.0.6.1"
-              exit 1
-            fi
-            sed -i '' -E "s/(MARKETING_VERSION: )\"[^\"]*\"/\1\"$VERSION\"/" ios/project.yml
-          fi
-          # Numéro de build : celui du run, toujours croissant (iOS s'en sert pour distinguer deux installations).
+          # Version du haut de ce fichier. Numéro de build : celui du run, toujours croissant (iOS s'en sert pour
+          # distinguer deux installations).
+          sed -i '' -E "s/(MARKETING_VERSION: )\"[^\"]*\"/\1\"$APP_VERSION\"/" ios/project.yml
           sed -i '' -E "s/(CURRENT_PROJECT_VERSION: )\"[^\"]*\"/\1\"$BUILD\"/" ios/project.yml
-          v=$(sed -nE 's/.*MARKETING_VERSION: "([^"]*)".*/\1/p' ios/project.yml)
-          echo "APP_VERSION=$v" >> "$GITHUB_ENV"
-          echo "Version $v (build $BUILD)"
+          echo "Version $APP_VERSION (build $BUILD)"
 
       - name: Projet Xcode
+        id: project
         run: xcodegen generate --spec ios/project.yml
 
       - name: Build de l'app (sans signature)
+        id: build
         run: |
           # Journal complet dans un fichier ; en cas d'échec, seules les erreurs sont affichées (et reprises dans le résumé du run).
           if ! xcodebuild \
@@ -82,6 +84,7 @@ jobs:
           fi
 
       - name: IPA
+        id: ipa
         run: |
           mkdir -p build/ipa/Payload
           cp -R build/dd/Build/Products/Release-iphoneos/DeezerLite.app build/ipa/Payload/
@@ -94,7 +97,35 @@ jobs:
           du -h "build/DeezerLite-$APP_VERSION.ipa"
 
       - uses: actions/upload-artifact@v4
+        id: artifact
         with:
           name: DeezerLite-${{ env.APP_VERSION }}-ipa
           path: build/DeezerLite-${{ env.APP_VERSION }}.ipa
           retention-days: 7
+
+      - name: Discord (IPA prête)
+        id: discord
+        if: success() && env.DISCORD_WEBHOOK != ''
+        env:
+          COMMIT: ${{ github.event.head_commit.message }}
+        run: |
+          python3 scripts/discord.py ok
+          # IPA jointe ; refusée (plus de 10 Mo sur un serveur sans boost) : le message seul, avec le lien du run.
+          if ! curl -sS -f -o /dev/null -F "payload_json=<build/discord.json" -F "files[0]=@build/DeezerLite-$APP_VERSION.ipa" "$DISCORD_WEBHOOK"; then
+            python3 scripts/discord.py big
+            curl -sS -f -o /dev/null -F "payload_json=<build/discord.json" "$DISCORD_WEBHOOK"
+          fi
+
+      - name: Discord (build raté)
+        if: failure() && env.DISCORD_WEBHOOK != ''
+        env:
+          COMMIT: ${{ github.event.head_commit.message }}
+          STEPS: ${{ toJSON(steps) }}
+        run: |
+          python3 scripts/discord.py failed
+          # Toutes les erreurs de compilation en fichier joint (le message, lui, est limité à 2000 caractères).
+          if [ -s build/errors.txt ]; then
+            curl -sS -f -o /dev/null -F "payload_json=<build/discord.json" -F "files[0]=@build/errors.txt" "$DISCORD_WEBHOOK"
+          else
+            curl -sS -f -o /dev/null -F "payload_json=<build/discord.json" "$DISCORD_WEBHOOK"
+          fi
