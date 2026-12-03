@@ -160,6 +160,7 @@ struct MiniPlayer: View {
 
     @ViewBuilder
     var body: some View {
+        let _ = PerfLab.shared.saw("MiniPlayer") // diagnostic (voir `PerfLab`)
         if inBar {
             opensPlayer(
                 row
@@ -487,6 +488,7 @@ struct PlayButton: View {
     @State private var taps = 0
 
     var body: some View {
+        let _ = PerfLab.shared.saw("PlayButton") // diagnostic (voir `PerfLab`)
         let _ = player.playingSettled // redessin de rattrapage (voir `Player.status`)
         Button {
             taps += 1
@@ -526,6 +528,7 @@ struct LikeButton: View {
     @State private var unlike: Track?
 
     var body: some View {
+        let _ = PerfLab.shared.saw("LikeButton") // diagnostic (voir `PerfLab`)
         let liked = player.lovedIds.contains(track.id)
         Button {
             if liked {
@@ -596,7 +599,6 @@ final class PullState {
     /// Lecteur tiré par le doigt : vertical seulement, jamais au-dessus de sa place.
     func drag(to y: CGFloat) {
         if target != y { view?.layer.removeAllAnimations() } // ressort en cours rattrapé par le doigt
-        if !held { PerfLab.shared.pullBegan() } // diagnostic (voir `PerfLab`)
         held = true
         round(y > 0)
         self.y = y
@@ -607,7 +609,6 @@ final class PullState {
 
     /// Lâcher : le ressort part à la vitesse des derniers mouvements du doigt.
     func release(open: Bool, fallback: CGFloat, done: (() -> Void)? = nil) {
-        PerfLab.shared.pullEnded() // diagnostic (voir `PerfLab`)
         settle(open: open, velocity: speed.velocity(fallback: fallback), done: done)
     }
 
@@ -775,6 +776,7 @@ struct NowPlayingView: View {
     @State private var controlsTop: CGFloat = 0
     @State private var headerBottom: CGFloat = 21 + NowPlayingView.thumb + 14
     var body: some View {
+        let _ = PerfLab.shared.saw("NowPlayingView") // diagnostic (voir `PerfLab`)
         GeometryReader { geo in
             // Pochette normale presque bord à bord, comme Apple Music (avant : 48 pt de marge, 42 % de la hauteur au plus).
             let side = min(geo.size.width - 40, geo.size.height * 0.46)
@@ -863,18 +865,26 @@ struct NowPlayingView: View {
                     .modifier(Carried(progress: titleUp ? 1 : 0, lift: 31 - titleTop))
                     .modifier(Carried(progress: titleDown ? 1 : 0, lift: -45))
                     .allowsHitTesting(panel == .cover)
+                // Contour d'un seul tenant pour la barre et pour les boutons de lecture, comme le titre : avant, posé sur tout le
+                // bloc, il était dessiné à part sur chaque texte et chaque icône, en double (une image perdue sur quatre
+                // passages vers la file ou les paroles ; presque aucune sans contour, vu au diagnostic). La rangée du bas garde
+                // un contour par élément : ses boutons ont un fond en verre, qui ne s'affiche pas dans un groupe.
+                // Le diagnostic (voir `PerfLab`) remet aussi l'ancien contour pour comparer.
                 VStack(spacing: 18) {
                     ScrubBar().id(player.current?.id)
+                        .legible(grouped: PerfLab.shared.shadows != .previous)
                     // Masqués sans changer la mise en page : la pochette et le titre ne bougent pas.
                     Group {
-                        controls
-                        bottomRow
+                        controls.legible(grouped: PerfLab.shared.shadows != .previous)
+                            // Lecture / pause hors du groupe, posé sur sa place (au centre, la rangée est symétrique) : son
+                            // indicateur de chargement est une vue UIKit, qui ne s'affiche pas dans un groupe (voir `legible`).
+                            .overlay { PlayButton(size: 40).legible() }
+                        bottomRow.legible()
                     }
                     .opacity(clean ? 0 : 1)
                     .allowsHitTesting(!clean)
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { controlsTop = $0 }
-                .legible()
             }
             .padding(.horizontal, 26)
             .padding(.bottom, 4)
@@ -1194,7 +1204,7 @@ struct NowPlayingView: View {
             .accessibilityLabel(tr("Titre précédent"))
             .skipEnabled(player.hasPrevious)
             Spacer()
-            PlayButton(size: 40)
+            Color.clear.frame(width: 80, height: 80) // place du bouton lecture / pause, posé par-dessus (voir `body`)
             Spacer()
             Button { nextTaps += 1; player.next() } label: {
                 SkipArrows(forward: true, taps: nextTaps).frame(width: 64, height: 64)
@@ -1412,6 +1422,7 @@ private struct ThumbMove: ViewModifier, Animatable {
     }
 
     func body(content: Content) -> some View {
+        let _ = PerfLab.shared.saw("ThumbMove") // diagnostic (voir `PerfLab`)
         // Au repos, rien de découpé : les pochettes voisines entrent en glissant. Dès le départ du trajet : découpe autour d'elle.
         let insets = progress == 0
             ? EdgeInsets(top: -100_000, leading: -100_000, bottom: -100_000, trailing: -100_000)
@@ -1472,6 +1483,7 @@ private struct Carried: ViewModifier, Animatable {
 
     @ViewBuilder
     func body(content: Content) -> some View {
+        let _ = PerfLab.shared.saw("Carried") // diagnostic (voir `PerfLab`)
         let moved = content.offset(y: lift * progress).opacity(max(0, 1 - (progress / fadeBy) * (progress / fadeBy)))
         // Le décalage ne change pas la place de la vue : la découpe reste où elle était.
         if clips { moved.clipped() } else { moved }
@@ -1494,6 +1506,7 @@ private struct SkipArrows: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let _ = PerfLab.shared.saw("SkipArrows") // diagnostic (voir `PerfLab`)
         Color.clear
             .frame(width: Self.arrow.width * 2, height: Self.arrow.height)
             // Chaque appui ajoute un cran, animé de l'ancien nombre d'appuis au nouveau (appuis rapides : sans saut, elles
@@ -1787,13 +1800,14 @@ private struct Backdrop: View {
     }
 
     var body: some View {
+        let _ = PerfLab.shared.saw("Backdrop") // diagnostic (voir `PerfLab`)
         ZStack {
             Color.black
             ZStack {
                 if let below { layer(below) }
                 if let top { layer(top).opacity(topOpacity) }
             }
-            .opacity(PerfLab.shared.off.contains(.backdrop) ? 0 : shown) // diagnostic (voir `PerfLab`)
+            .opacity(shown)
             // Voile sombre : les couleurs restent présentes mais les écarts de clarté sont atténués. Pochette pleine largeur :
             // aucun voile jusqu'au bas de la pochette (elle n'en a pas : sur une pochette claire, la jonction faisait une bande
             // sombre), puis il s'assombrit peu à peu sous le titre et les boutons.
@@ -1931,6 +1945,7 @@ private struct CoverCarousel: View {
     }
 
     var body: some View {
+        let _ = PerfLab.shared.saw("CoverCarousel") // diagnostic (voir `PerfLab`)
         let base = steps.base(player)
         let active = heldActive ?? (player.isPlaying || player.loading)
         let open = player.showFullPlayer
@@ -1958,7 +1973,7 @@ private struct CoverCarousel: View {
                 }
                 // Ombre et taille réglées par des valeurs (pas des modificateurs ajoutés ou retirés) : devenir la pochette du
                 // centre ne change pas la structure de la vue, rien n'est reconstruit.
-                .shadow(color: .black.opacity(bleed || !center || PerfLab.shared.off.contains(.coverShadow) ? 0 : 0.4), radius: center && active ? 24 : 12, y: center && active ? 14 : 6)
+                .shadow(color: .black.opacity(bleed || !center ? 0 : 0.4), radius: center && active ? 24 : 12, y: center && active ? 14 : 6)
                 // Pochette réduite en pause, pleine taille en lecture (comme Apple Music). Pleine largeur : aucun effet.
                 .scaleEffect(!center || active || bleed ? 1 : 0.8)
                 .animation(.spring(response: 0.5, dampingFraction: 0.72), value: active)
@@ -2050,6 +2065,7 @@ struct ScrubBar: View {
     @GestureState private var dragging: Double?
 
     var body: some View {
+        let _ = PerfLab.shared.saw("ScrubBar") // diagnostic (voir `PerfLab`)
         TimelineView(.animation(minimumInterval: 0.5, paused: dragging != nil || !player.status.playing || !player.showFullPlayer)) { ctx in
             let total = max(Double(player.status.durationMs) / 1000, 1)
             let shown = min(dragging ?? player.position(at: ctx.date), total)
@@ -2323,6 +2339,7 @@ private struct QueuePanel: View, Equatable {
     nonisolated static func == (a: QueuePanel, b: QueuePanel) -> Bool { true }
 
     var body: some View {
+        let _ = PerfLab.shared.saw("QueuePanel") // diagnostic (voir `PerfLab`)
         // Pochettes réparées suivies ici : leurs lignes sont alors refaites (la liste d'iOS ne les suit pas elle-même).
         QueueList(player: player, rows: rows, current: player.queueIndex, fixes: player.coverFixes.count, history: showHistory)
     }
@@ -2658,6 +2675,7 @@ private struct LyricsPanel: View {
     @State private var share: LyricsShareRequest?
 
     var body: some View {
+        let _ = PerfLab.shared.saw("LyricsPanel") // diagnostic (voir `PerfLab`)
         Group {
             if !loaded {
                 ProgressView().tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -3195,11 +3213,12 @@ struct ShuffleIcon: View {
 /// et la couleur d'accent restent lisibles ; sur un fond sombre, il ne se voit pas. La pochette n'est pas modifiée.
 private extension View {
     /// `grouped` : un seul contour pour tout le bloc, calculé une fois (moins de rendus hors écran à chaque image quand
-    /// on glisse le lecteur). Seulement sans vue UIKit dedans : le bloc des commandes, qui contient le bouton AirPlay
-    /// (vue UIKit), garde un contour par élément pour que ce bouton s'affiche et réponde normalement.
+    /// on glisse le lecteur). Seulement sans vue UIKit ni verre dedans : ils ne s'affichent pas normalement dans un groupe
+    /// (le bouton AirPlay, quand il était dans les commandes ; l'indicateur de chargement de lecture / pause ; le fond en
+    /// verre des boutons du bas).
     @ViewBuilder
     func legible(grouped: Bool = false) -> some View {
-        if PerfLab.shared.off.contains(.shadows) {
+        if PerfLab.shared.shadows == .off {
             self // diagnostic (voir `PerfLab`)
         } else if grouped {
             compositingGroup()

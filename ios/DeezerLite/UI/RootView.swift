@@ -146,6 +146,7 @@ struct RootView: View {
     @State private var launchCover = UIApplication.shared.applicationState != .background
 
     var body: some View {
+        let _ = PerfLab.shared.saw("RootView") // diagnostic (voir `PerfLab`)
         Group {
             switch player.loggedIn {
             case nil: ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -416,6 +417,7 @@ struct MainTabs: View {
     }
 
     var body: some View {
+        let _ = PerfLab.shared.saw("MainTabs") // diagnostic (voir `PerfLab`)
         ZStack {
             // Grand lecteur ouvert par-dessus : VoiceOver ne lit plus les pages ni le mini-lecteur cachés dessous.
             tabs.accessibilityHidden(player.showFullPlayer)
@@ -443,8 +445,6 @@ struct MainTabs: View {
                 .animation(.spring(response: 0.4, dampingFraction: 0.85), value: !player.miniShown)
             }
         }
-        // Diagnostic de fluidité (voir `PerfLab`) : l'app, dessinée sous le lecteur ouvert (fond transparent), masquée.
-        .opacity(PerfLab.shared.off.contains(.appBehind) && player.showFullPlayer ? 0 : 1)
         // Grand lecteur : présenté par iOS, il monte du bas de l'écran (voir `PlayerCover`).
         .modifier(PlayerCover())
         // Pochette perso : la photo choisie est lue en mémoire, cadrée à la main, puis enregistrée (rien d'autre ne reste).
@@ -579,6 +579,7 @@ struct TabStack<Content: View>: View {
     @State private var rebuilds = 0
 
     var body: some View {
+        let _ = PerfLab.shared.saw("TabStack") // diagnostic (voir `PerfLab`)
         NavigationStack(path: $path) {
             content()
                 .miniPlayerSpace()

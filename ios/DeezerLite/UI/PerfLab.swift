@@ -5,29 +5,28 @@ import CoreMedia
 
 /// Diagnostic temporaire de fluidité (Réglages › Diagnostic de fluidité), à retirer une fois la cause des images perdues
 /// trouvée. Le grand lecteur s'ouvre sur un vrai titre en lecture, puis la file et les paroles s'ouvrent et se ferment
-/// toutes seules, avec chaque fois un effet coupé (fond, ombres, app dessous…) ou une autre pochette. Les images vraiment
-/// affichées sont comptées sur l'écran enregistré (ReplayKit, comme une vidéo d'enregistrement d'écran) ; le fil principal
-/// est suivi en même temps (horloge de l'écran, tours longs, CPU). Une image perdue sans tour long du fil principal vient du
-/// rendu (iOS, puce graphique), pas de SwiftUI : c'est ce que FrameProbe ne savait pas séparer. Compte rendu à copier.
+/// toutes seules, en alternant les ombres des textes et boutons d'avant (dessinées sur chaque élément), allégées (un dessin
+/// par bloc) et coupées : le premier diagnostic (11 essais) n'a vu presque aucune image perdue sans elles. Les images vraiment affichées sont comptées sur l'écran
+/// enregistré (ReplayKit) ; le fil principal est suivi en même temps (horloge de l'écran, tours longs, CPU), et le tour de
+/// l'appui (26 ms à chaque fois) est découpé : notre `show`, les vues refaites (voir `saw`), puis la suite.
 @Observable
 final class PerfLab {
     static let shared = PerfLab()
 
-    enum Effect: CaseIterable {
-        case appBehind, backdrop, shadows, coverShadow
+    /// Ombres des textes et boutons du grand lecteur pendant l'essai en cours (voir `legible`) : allégées hors diagnostic.
+    enum Shadows {
+        case light, previous, off
 
         var label: String {
             switch self {
-            case .appBehind: "app dessous masquée"
-            case .backdrop: "image du fond coupée"
-            case .shadows: "ombres des textes et boutons coupées"
-            case .coverShadow: "ombre de la pochette coupée"
+            case .light: "ombres allégées"
+            case .previous: "ombres d'avant"
+            case .off: "sans ombres"
             }
         }
     }
 
-    /// Effets coupés pendant l'essai en cours (vide hors diagnostic), lus par les vues concernées.
-    private(set) var off: Set<Effect> = []
+    private(set) var shadows = Shadows.light
     private(set) var running = false
     private(set) var status = ""
     private(set) var report = ""
@@ -36,48 +35,29 @@ final class PerfLab {
     var presentsReport = false
     /// Posé par le grand lecteur quand il apparaît : montre la pochette (0), la file (1) ou les paroles (2), comme un appui.
     @ObservationIgnored var drive: (@MainActor (Int) -> Void)?
-    /// Glissé vers le bas en cours (voir `swipes`) : doigt posé, puis lâcher.
-    @ObservationIgnored private var pullStart: PerfMeter.Start?
-    @ObservationIgnored private var pullRelease: PerfMeter.Start?
     private let meter = PerfMeter()
 
+    /// `player.current` requis (voir `PerfLabView`) : aucun titre n'est lancé à la place de l'utilisateur.
     func start(player: Player) {
-        guard !running else { return }
+        guard !running, player.current != nil else { return }
         running = true
         report = ""
         presentsReport = false
         Task { @MainActor in await self.run(player) }
     }
 
-    private struct Config {
-        let name: String
-        var off: Set<Effect> = []
-        /// Pochette imposée (pleine largeur, hauteur) ; `nil` : celle des réglages.
-        var mode: (bleed: Bool, shape: String?)?
-    }
+    /// Au début du `body` des vues principales : leurs passages sont notés pendant le diagnostic. Rien d'observé n'est lu
+    /// ni changé ici : noter ne redessine rien.
+    func saw(_ view: String) { meter.saw(view) }
 
     @MainActor
     private func run(_ player: Player) async {
-        let defaults = UserDefaults.standard
-        let savedBleed = defaults.bool(forKey: "fullBleedCover")
-        let savedShape = defaults.string(forKey: BleedShape.key)
         status = "Autorisation d'enregistrer l'écran…"
         await meter.startScreen()
-        // Un vrai titre en lecture : celui en cours, sinon Flow.
-        if player.current == nil {
-            status = "Lancement de Flow…"
-            player.tapFlow()
-        } else if !player.isPlaying {
-            player.toggle()
-        }
-        for _ in 0..<200 where !(player.current != nil && player.isPlaying) {
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        var lines = context(player, bleed: savedBleed, shape: savedShape)
-        guard player.current != nil else {
-            finish(player, lines + ["Arrêté : aucun titre n'a pu être lancé."], bleed: savedBleed, shape: savedShape)
-            return
-        }
+        // Titre en cours mis en pause pendant le diagnostic, relancé à la fin s'il jouait.
+        let wasPlaying = player.isPlaying
+        if wasPlaying { player.toggle() }
+        var lines = context(player)
         status = "Ouverture du lecteur…"
         // Réglages (ou compte rendu précédent) fermés au lancement (voir `ProfileButton`, `RootView`) : leur fermeture finie
         // avant de présenter le lecteur.
@@ -87,95 +67,47 @@ final class PerfLab {
         // Ouverture finie et file préparée (0,7 s après l'ouverture).
         try? await Task.sleep(for: .seconds(1.5))
         meter.startMain()
-        let configs: [Config] = [Config(name: "réglages actuels, rien de coupé")]
-            + Effect.allCases.map { Config(name: $0.label, off: [$0]) }
-            + [Config(name: "tout coupé", off: Set(Effect.allCases)),
-               Config(name: "réglages actuels, contrôle (chaleur)"),
-               Config(name: "pochette normale", mode: (false, nil)),
-               Config(name: "pochette pleine largeur entière", mode: (true, BleedShape.whole.rawValue)),
-               Config(name: "pochette pleine largeur haute", mode: (true, BleedShape.tall.rawValue))]
+        // Les trois en alternance : la chaleur et le hasard pèsent autant sur chacune.
+        let order: [Shadows] = [.previous, .light, .off]
+        let total = 12
+        var byShadows: [Shadows: [PerfMeter.Passage]] = [:]
         var stopped = false
-        essays: for (i, config) in configs.enumerated() {
+        essays: for i in 0..<total {
             guard player.showFullPlayer, drive != nil else { stopped = true; break }
-            status = "\(i + 1)/\(configs.count) · \(config.name)"
-            off = config.off
-            let mode: (bleed: Bool, shape: String?) = config.mode ?? (savedBleed, savedShape)
-            defaults.set(mode.bleed, forKey: "fullBleedCover")
-            if let shape = mode.shape { defaults.set(shape, forKey: BleedShape.key) } else { defaults.removeObject(forKey: BleedShape.key) }
-            // Le temps de refaire le lecteur et son fond (plus long quand la pochette change).
-            try? await Task.sleep(for: .seconds(config.mode == nil ? 1.2 : 2.5))
+            let mode = order[i % order.count]
+            let name = mode.label
+            status = "\(i + 1)/\(total) · \(name)"
+            shadows = mode
+            try? await Task.sleep(for: .seconds(1.2))
             var passages: [PerfMeter.Passage] = []
             for _ in 0..<3 {
                 for (target, kind) in [(1, "file ↑"), (0, "file ↓"), (2, "paroles ↑"), (0, "paroles ↓")] {
                     guard player.showFullPlayer, let drive = self.drive else { stopped = true; break essays }
                     let start = meter.mark()
                     drive(target)
+                    let driven = CACurrentMediaTime() - start.t
                     try? await Task.sleep(for: .seconds(1))
-                    passages.append(meter.passage(kind: kind, from: start))
+                    var passage = meter.passage(kind: kind, from: start)
+                    passage.drive = driven
+                    passages.append(passage)
                 }
             }
-            lines += summary(i + 1, config.name, passages)
+            lines += summary(i + 1, name, passages)
+            byShadows[mode, default: []] += passages
         }
-        if !stopped { lines += await swipes(player, index: configs.count + 1, bleed: savedBleed, shape: savedShape) }
+        lines += ["", "Ombres des textes et boutons (essais alternés, réunis) :"] + order.map { comparison($0.label, byShadows[$0] ?? []) }
+        lines += taps(order.flatMap { byShadows[$0] ?? [] })
         lines.append("")
         lines.append("fin : chaleur \(thermal()), mémoire \(PerfMeter.memory()) Mo" + (stopped ? " ; arrêté avant la fin (lecteur fermé)" : ""))
-        finish(player, lines, bleed: savedBleed, shape: savedShape)
-    }
-
-    /// Appelés par `PullState` : doigt posé sur le lecteur, puis lâcher.
-    func pullBegan() {
-        guard running else { return }
-        pullStart = meter.mark()
-        pullRelease = nil
-    }
-
-    func pullEnded() {
-        if running, pullStart != nil { pullRelease = meter.mark() }
-    }
-
-    /// Fermetures par glissé, faites par toi : un vrai geste ne se simule pas. Mesurées du doigt posé au lâcher (« doigt »),
-    /// puis pendant le ressort qui emporte le lecteur en bas (« lâcher »), avec la pochette des réglages.
-    @MainActor
-    private func swipes(_ player: Player, index: Int, bleed: Bool, shape: String?) async -> [String] {
-        off = []
-        let defaults = UserDefaults.standard
-        defaults.set(bleed, forKey: "fullBleedCover")
-        if let shape { defaults.set(shape, forKey: BleedShape.key) } else { defaults.removeObject(forKey: BleedShape.key) }
-        try? await Task.sleep(for: .seconds(2.5))
-        var passages: [PerfMeter.Passage] = []
-        var done = 0
-        while done < 5 {
-            if !player.showFullPlayer {
-                player.showFullPlayer = true
-                try? await Task.sleep(for: .seconds(1.5))
-            }
-            status = "À toi : glisse le lecteur vers le bas d'un seul geste (\(done + 1)/5)"
-            pullStart = nil
-            pullRelease = nil
-            var waited = 0
-            while player.showFullPlayer, waited < 300 {
-                try? await Task.sleep(for: .milliseconds(100))
-                waited += 1
-            }
-            guard !player.showFullPlayer else { break } // 30 s sans glissé : fin
-            guard let start = pullStart, let release = pullRelease else { continue } // fermé autrement : redemandé
-            // Ressort fini et fenêtre de mesure du lâcher passée.
-            try? await Task.sleep(for: .seconds(0.6))
-            passages.append(meter.passage(kind: "doigt", from: start, to: release))
-            passages.append(meter.passage(kind: "lâcher", from: release))
-            done += 1
-        }
-        return summary(index, "glissés vers le bas (toi), \(done)/5", passages)
+        finish(player, lines, resume: wasPlaying)
     }
 
     @MainActor
-    private func finish(_ player: Player, _ lines: [String], bleed: Bool, shape: String?) {
+    private func finish(_ player: Player, _ lines: [String], resume: Bool) {
         meter.stop()
-        off = []
-        let defaults = UserDefaults.standard
-        defaults.set(bleed, forKey: "fullBleedCover")
-        if let shape { defaults.set(shape, forKey: BleedShape.key) } else { defaults.removeObject(forKey: BleedShape.key) }
+        shadows = .light
         player.showFullPlayer = false
+        if resume, !player.isPlaying { player.toggle() }
         report = lines.joined(separator: "\n")
         status = ""
         running = false
@@ -187,25 +119,71 @@ final class PerfLab {
     }
 
     @MainActor
-    private func context(_ player: Player, bleed: Bool, shape: String?) -> [String] {
+    private func context(_ player: Player) -> [String] {
         let info = Bundle.main.infoDictionary
         let version = "\(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
         var system = utsname()
         uname(&system)
         let machine = withUnsafeBytes(of: &system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        let defaults = UserDefaults.standard
+        let bleed = defaults.bool(forKey: "fullBleedCover") ? "pleine largeur \(defaults.string(forKey: BleedShape.key) ?? BleedShape.saved.rawValue)" : "normale"
         return [
             "Diagnostic de fluidité — Deezer Lite \(version)",
             "\(machine), iOS \(UIDevice.current.systemVersion), écran \(UIScreen.main.maximumFramesPerSecond) Hz, économie \(ProcessInfo.processInfo.isLowPowerModeEnabled ? "oui" : "non"), chaleur \(thermal()), mémoire \(PerfMeter.memory()) Mo",
             "réduire les animations \(UIAccessibility.isReduceMotionEnabled ? "oui" : "non"), réduire la transparence \(UIAccessibility.isReduceTransparencyEnabled ? "oui" : "non")",
-            "pochette des réglages : \(bleed ? "pleine largeur \(shape ?? BleedShape.saved.rawValue)" : "normale"), recadrage auto \(UserDefaults.standard.bool(forKey: "autoCrop") ? "oui" : "non")",
-            "titre en lecture : \(player.isPlaying ? "oui" : "non")\(player.isFlow ? " (Flow)" : "")",
+            "pochette : \(bleed), recadrage auto \(defaults.bool(forKey: "autoCrop") ? "oui" : "non")",
+            "titre en cours : en pause pendant le diagnostic\(player.isFlow ? " (Flow)" : "")",
             "écran enregistré : \(meter.screenState)",
             "",
-            "Par essai : 12 passages (3 fois file ↑ ↓ puis paroles ↑ ↓, un par seconde). Écran : images vraiment affichées dans les",
-            "0,35 s après l'appui (enregistrement à 60 images/s : un trou = au moins une image figée) ; « rendu » = perdue sans",
-            "tour long du fil principal (iOS, puce graphique). Fil principal : horloge de l'écran sautée et tours > 8 ms, sur 0,6 s.",
-            "Glissés : « doigt » = du doigt posé au lâcher (doigt immobile = écran inchangé, compté comme trou) ; « lâcher » = 0,35 s.",
+            "Par essai : 12 passages (3 fois file ↑ ↓ puis paroles ↑ ↓, un par seconde), ombres d'avant, allégées, sans, à tour de rôle. Écran :",
+            "images vraiment affichées dans les 0,35 s après l'appui (enregistrement à 60 images/s : un trou = au moins une image",
+            "figée) ; « rendu » = perdue sans tour long du fil principal (iOS, puce graphique). Fil principal : horloge de l'écran",
+            "sautée et tours > 8 ms, sur 0,6 s.",
         ]
+    }
+
+    /// Images perdues avec ces ombres, tous essais réunis.
+    private func comparison(_ name: String, _ ps: [PerfMeter.Passage]) -> String {
+        let drops = ps.reduce(0) { $0 + $1.drops }
+        let touched = ps.filter { $0.drops > 0 }.count
+        let early = ps.reduce(0) { $0 + $1.dropTimes.filter { $0 < 0.06 }.count }
+        return "  \(name) : \(drops) images perdues sur \(ps.count) passages (\(f(Double(drops) / Double(max(ps.count, 1))))/passage, \(touched) passages touchés, \(early) trous au départ)"
+    }
+
+    /// Tour de l'appui découpé, par sens (tous essais) : `show` (notre code), jusqu'à la 1re vue refaite, des vues refaites
+    /// (du début de la 1re au début de la dernière), puis la suite (mise en page, mesures, envoi à l'écran). Et les vues
+    /// refaites pendant l'appui et sur toute la seconde (images de l'animation comprises), par appui.
+    private func taps(_ ps: [PerfMeter.Passage]) -> [String] {
+        var lines = ["", "Appui découpé (moyennes par appui, tous essais) :"]
+        for kind in ["file ↑", "file ↓", "paroles ↑", "paroles ↓"] {
+            let all = ps.filter { $0.kind == kind }
+            guard !all.isEmpty else { continue }
+            let n = Double(all.count)
+            let turns = all.map(\.tapTurn).filter { $0 > 0 }
+            let turn = turns.isEmpty ? 0 : turns.reduce(0, +) / Double(turns.count)
+            let drive = all.reduce(0) { $0 + $1.drive } / n
+            var line = "  \(kind) : tour \(fine(turn)) (\(turns.count)/\(all.count) > 8 ms), show() \(fine(drive))"
+            let splits = all.compactMap(\.split)
+            if !splits.isEmpty {
+                let k = Double(splits.count)
+                let before = splits.reduce(0) { $0 + $1.before } / k
+                let views = splits.reduce(0) { $0 + $1.views } / k
+                let after = splits.reduce(0) { $0 + $1.after } / k
+                line += " ; jusqu'à la 1re vue \(fine(before)) (show() compris), vues \(fine(views)), après les vues \(fine(after))"
+            }
+            lines.append(line)
+            lines.append("    vues refaites pendant l'appui : " + views(all.map(\.tapViews), n))
+            lines.append("    vues refaites sur la seconde : " + views(all.map(\.secondViews), n))
+        }
+        return lines
+    }
+
+    /// Passages de chaque vue, par appui, les plus nombreux d'abord.
+    private func views(_ counts: [[String: Int]], _ n: Double) -> String {
+        var total: [String: Int] = [:]
+        for count in counts { for (view, times) in count { total[view, default: 0] += times } }
+        guard !total.isEmpty else { return "aucune" }
+        return total.sorted { $0.value > $1.value }.map { "\($0.key) \(String(format: "%.1f", Double($0.value) / n))" }.joined(separator: ", ")
     }
 
     private func summary(_ index: Int, _ name: String, _ ps: [PerfMeter.Passage]) -> [String] {
@@ -231,10 +209,8 @@ final class PerfLab {
             if p.tapTurn > 0 { taps.append(p.tapTurn) }
             if p.shots >= 4 { cadences.append(p.cadence) }
         }
-        var order: [String] = []
-        for p in ps where !order.contains(p.kind) { order.append(p.kind) }
         var kinds: [String] = []
-        for kind in order {
+        for kind in ["file ↑", "file ↓", "paroles ↑", "paroles ↓"] {
             let count = ps.filter { $0.kind == kind }.reduce(0) { $0 + $1.drops }
             kinds.append("\(kind) \(count)")
         }
@@ -265,6 +241,7 @@ final class PerfLab {
     }
 
     private func ms(_ d: Double) -> String { "\(Int((d * 1000).rounded())) ms" }
+    private func fine(_ d: Double) -> String { String(format: "%.1f ms", d * 1000) }
     private func pct(_ d: Double) -> String { "\(Int((d * 100).rounded())) %" }
     private func f(_ d: Double) -> String { String(format: "%.2f", d) }
 }
@@ -294,6 +271,13 @@ final class PerfMeter: NSObject {
         var cpuApp = 0.0
         /// Intervalle habituel entre deux images enregistrées.
         var cadence = 1.0 / 60
+        /// Durée de `show` (notre code, appelé par l'appui simulé).
+        var drive = 0.0
+        /// Tour de l'appui : jusqu'à la 1re vue refaite, des vues refaites, après la dernière.
+        var split: (before: Double, views: Double, after: Double)?
+        /// Vues refaites (passages de leur `body`) pendant le tour de l'appui, et sur toute la seconde.
+        var tapViews: [String: Int] = [:]
+        var secondViews: [String: Int] = [:]
     }
 
     private let lock = NSLock()
@@ -308,6 +292,12 @@ final class PerfMeter: NSObject {
     private var turns: [(start: Double, end: Double)] = []
     private var woke = 0.0
     private var observers: [CFRunLoopObserver] = []
+    /// Passages au début du `body` des vues principales (voir `PerfLab.saw`), seulement pendant la mesure.
+    private var bodies: [(view: String, t: Double)] = []
+
+    func saw(_ view: String) {
+        if link != nil { bodies.append((view, CACurrentMediaTime())) }
+    }
 
     /// Enregistrement de l'écran (iOS demande l'autorisation) : chaque image affichée arrive ici, rien n'est gardé.
     func startScreen() async {
@@ -366,6 +356,7 @@ final class PerfMeter: NSObject {
         lock.withLock { shots = [] }
         ticks = []
         turns = []
+        bodies = []
     }
 
     @objc private func tick(_ l: CADisplayLink) {
@@ -378,20 +369,28 @@ final class PerfMeter: NSObject {
         Start(t: CACurrentMediaTime(), cpuMain: Self.threadCPU(), cpuApp: Self.processCPU())
     }
 
-    /// Une seconde après l'appui : ce qu'il a coûté. `end` : fin de la mesure (lâcher d'un glissé) ; sinon 0,6 s pour le fil
-    /// principal et 0,35 s pour l'écran.
-    func passage(kind: String, from s: Start, to end: Start? = nil) -> Passage {
-        let now = end?.t ?? CACurrentMediaTime()
-        let span = max(now - s.t, 0.001)
+    /// Une seconde après l'appui : ce qu'il a coûté.
+    func passage(kind: String, from s: Start) -> Passage {
+        let now = CACurrentMediaTime()
         var p = Passage(kind: kind)
-        p.cpuMain = ((end?.cpuMain ?? Self.threadCPU()) - s.cpuMain) / span
-        p.cpuApp = ((end?.cpuApp ?? Self.processCPU()) - s.cpuApp) / span
-        let mainEnd = end?.t ?? s.t + 0.6
-        let screenEnd = end?.t ?? s.t + 0.35
+        p.cpuMain = (Self.threadCPU() - s.cpuMain) / (now - s.t)
+        p.cpuApp = (Self.processCPU() - s.cpuApp) / (now - s.t)
+        let mainEnd = s.t + 0.6
         let long = turns.filter { $0.end > s.t && $0.start < mainEnd }
         p.longTurns = long.count
         p.worstTurn = long.map { $0.end - $0.start }.max() ?? 0
-        p.tapTurn = long.first { $0.start <= s.t && $0.end >= s.t }.map { $0.end - $0.start } ?? 0
+        let tap = long.first { $0.start <= s.t && $0.end >= s.t }
+        p.tapTurn = tap.map { $0.end - $0.start } ?? 0
+        let seen = bodies.filter { $0.t >= s.t && $0.t <= now }
+        p.secondViews = Self.count(seen)
+        if let tap {
+            let inTap = seen.filter { $0.t <= tap.end }
+            p.tapViews = Self.count(inTap)
+            if let first = inTap.first, let last = inTap.last {
+                p.split = (first.t - s.t, last.t - first.t, tap.end - last.t)
+            }
+        }
+        bodies.removeAll { $0.t <= now } // déjà comptés
         let tk = ticks.filter { $0 >= s.t - 0.02 && $0 <= mainEnd }
         for (a, b) in zip(tk, tk.dropFirst()) where b - a > period * 1.5 {
             p.stalls += Int(((b - a) / period).rounded()) - 1
@@ -401,7 +400,7 @@ final class PerfMeter: NSObject {
         guard let last = all.last else { return p }
         // Horodatage à l'horloge de l'app en principe ; sinon, l'heure d'arrivée.
         let usePts = abs(last.arrival - last.pts) < 0.5
-        let times = all.map { usePts ? $0.pts : $0.arrival }.filter { $0 > s.t && $0 <= screenEnd }
+        let times = all.map { usePts ? $0.pts : $0.arrival }.filter { $0 > s.t && $0 <= s.t + 0.35 }
         p.shots = times.count
         p.firstFrame = times.first.map { $0 - s.t }
         // Intervalle habituel de l'enregistrement (médiane), pour ne pas compter comme perdues des images jamais envoyées.
@@ -416,6 +415,10 @@ final class PerfMeter: NSObject {
             if !turns.contains(where: { $0.start < b && $0.end > a }) { p.renderDrops += missed }
         }
         return p
+    }
+
+    private static func count(_ list: [(view: String, t: Double)]) -> [String: Int] {
+        list.reduce(into: [:]) { $0[$1.view, default: 0] += 1 }
     }
 
     /// Temps de calcul du fil appelant (le fil principal ici), en secondes.
@@ -461,22 +464,30 @@ struct PerfLabBadge: View {
 struct PerfLabView: View {
     @Environment(Player.self) private var player
     @State private var copied = false
+    /// Appui sur « Lancer » sans titre en cours : rien n'est lancé à sa place.
+    @State private var noTrack = false
 
     var body: some View {
         let lab = PerfLab.shared
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(tr("Le grand lecteur s'ouvre sur un titre en lecture, puis la file et les paroles s'ouvrent et se ferment toutes seules, avec un effet coupé à chaque essai (environ 3 minutes). Ne touche à rien, sauf à la fin : il te demande de fermer le lecteur toi-même, 5 fois, en le glissant vers le bas d'un seul geste. iOS demande d'abord l'autorisation d'enregistrer l'écran : elle sert seulement à compter les images affichées, rien n'est gardé."))
+                Text(tr("Le grand lecteur s'ouvre sur le titre en cours, mis en pause, puis la file et les paroles s'ouvrent et se ferment toutes seules, en alternant les ombres des textes d'avant, allégées et coupées (environ 3 minutes). Ne touche à rien. iOS demande d'abord l'autorisation d'enregistrer l'écran : elle sert seulement à compter les images affichées, rien n'est gardé."))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Button {
                     copied = false
+                    noTrack = player.current == nil
                     lab.start(player: player)
                 } label: {
                     Text(lab.running ? lab.status : tr("Lancer le diagnostic")).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(lab.running)
+                if noTrack && player.current == nil {
+                    Text(tr("Lance d'abord un titre : il sera mis en pause pendant le diagnostic."))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.red)
+                }
                 if !lab.report.isEmpty {
                     Button {
                         UIPasteboard.general.string = lab.report
