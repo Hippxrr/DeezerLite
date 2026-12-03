@@ -16,8 +16,7 @@ LIMIT = 2000  # caractères par message Discord
 # Durée du build, en petit (texte discret de Discord) sous le premier message ; départ noté par ios.yml.
 start = env.get("BUILD_START", "")
 took = int(time.time()) - int(start) if start.isdigit() else None
-footer = f"
--# build en {took // 60} min {took % 60:02d} s" if took is not None else ""
+footer = f"\n-# build en {took // 60} min {took % 60:02d} s" if took is not None else ""
 
 
 def read(path):
