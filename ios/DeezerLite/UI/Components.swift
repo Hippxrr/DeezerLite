@@ -383,8 +383,9 @@ struct TrackRow: View {
     var onRemove: (() -> Void)?
     /// `false` dans une rangée qui défile à l'horizontale : le glissement y fait défiler, il ne met pas en file.
     var swipeToQueue = true
-    /// Glissement vers la droite : au-delà du seuil, le titre passe juste après celui en cours.
-    @State private var swipe: CGFloat = 0
+    /// Glissement vers la droite : au-delà du seuil, le titre passe juste après celui en cours. Seul `SwipeReveal` lit le
+    /// décalage (comme `SlideOffset`) : la ligne (pochette, cœur, menu) n'est plus refaite à chaque mouvement du doigt.
+    @State private var swipe = SlideState()
     @State private var queued = 0
     /// Un glissement vient d'avoir lieu : l'appui qui le termine ne lance pas le titre.
     @State private var swiped = false
@@ -460,7 +461,7 @@ struct TrackRow: View {
         let raw = max(0, dx)
         maxSwipe = max(maxSwipe, raw)
         // Résistance au-delà du seuil.
-        swipe = raw <= Self.swipeThreshold ? raw : Self.swipeThreshold + (raw - Self.swipeThreshold) * 0.3
+        swipe.dx = raw <= Self.swipeThreshold ? raw : Self.swipeThreshold + (raw - Self.swipeThreshold) * 0.3
     }
 
     /// `completed` : le doigt a été levé (et non un geste annulé par le défilement ou un appel).
@@ -471,11 +472,11 @@ struct TrackRow: View {
         maxSwipe = 0
         // Geste annulé par le système (appel, Centre de contrôle) : rien n'est ajouté. Avant, le titre partait dans la file
         // même sans que le doigt soit levé.
-        if completed, swipe >= Self.swipeThreshold {
+        if completed, swipe.dx >= Self.swipeThreshold {
             player.queueAdd([track], next: true)
             queued += 1
         }
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { swipe = 0 }
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { swipe.dx = 0 }
         if wasTap {
             // Le doigt a glissé de quelques points pendant l'appui : le geste a pris la main et le bouton n'a rien
             // reçu. C'était bien un appui, donc on lance le titre (avant, il ne se passait rien).
@@ -558,26 +559,11 @@ struct TrackRow: View {
         .disabled(blocked)
         // Aperçu de l'appui long aux coins arrondis, comme dans les apps d'Apple (au lieu d'un rectangle découpé net).
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .offset(x: swipe)
-        .background(alignment: .leading) {
-            // Révélé sous la ligne pendant le glissement ; s'allume une fois le seuil passé.
-            if swipe > 0 {
-                let ready = swipe >= Self.swipeThreshold
-                Image(systemName: "text.line.first.and.arrowtriangle.forward")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(ready ? Theme.onAccent : .primary)
-                    .scaleEffect(ready ? 1.1 : 0.9)
-                    .frame(width: max(swipe - 8, 0), alignment: .center)
-                    .frame(maxHeight: .infinity)
-                    .background(ready ? Theme.accent : Color.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .animation(.easeOut(duration: 0.15), value: ready)
-            }
-        }
+        .modifier(SwipeReveal(state: swipe, threshold: Self.swipeThreshold))
         // Glissement de l'app (seuil court), aussi sur iOS 27 : celui d'iOS demandait de glisser presque jusqu'au bout, et il
         // fallait plusieurs essais. Un glissement annulé ne lance pas le titre (voir `swiped`).
         .modifier(SwipeRight(enabled: swipeToQueue && !blocked, onChanged: drag, onEnded: { release(completed: $0) }))
         .sensoryFeedback(.impact(weight: .medium), trigger: queued)
-        .sensoryFeedback(.selection, trigger: swipe >= Self.swipeThreshold) { _, ready in ready }
         .contextMenu {
             // Comparé avant d'être redessiné : la progression du téléchargement (toutes les 0,5 s), un play/pause ou
             // un changement d'état de la ligne ne reconstruisent plus le menu pendant qu'il est ouvert. Reconstruit
@@ -668,12 +654,16 @@ private struct TrackMenu: View, Equatable {
     }
 
     var body: some View {
-        Button { player.queueAdd([track], next: true) } label: { Label(tr("Lire ensuite"), systemImage: "text.line.first.and.arrowtriangle.forward") }
-        Button { player.queueAdd([track], next: false) } label: { Label(tr("Ajouter à la file"), systemImage: "text.append") }
+        // Pas encore sorti ou retiré, et pas téléchargé : ni file ni téléchargement, Deezer le refuse (voir `Player.blocked`).
+        // Avant, proposés quand même : la lecture s'arrêtait dessus, le téléchargement échouait. « Ajouter à la file » (en fin
+        // de file) retiré : « Lire ensuite » suffit.
+        if !track.unavailable || downloaded {
+            Button { player.queueAdd([track], next: true) } label: { Label(tr("Lire ensuite"), systemImage: "text.line.first.and.arrowtriangle.forward") }
+        }
         Button { player.playlistTrack = track } label: { Label(tr("Ajouter à une playlist"), systemImage: "text.badge.plus") }
         if downloaded {
             Button(role: .destructive) { player.removeDownload(track.id) } label: { Label(tr("Supprimer le téléchargement"), systemImage: "trash") }
-        } else {
+        } else if !track.unavailable {
             switch downloadState {
             case .failed:
                 Button { player.download([track]) } label: { Label(tr("Réessayer"), systemImage: "arrow.clockwise") }
@@ -800,7 +790,8 @@ struct DownloadCollectionMenu: View {
     }
 }
 
-/// « Changer la pochette… » (sur ce téléphone seulement) et « Pochette d'origine », pour une playlist ou les titres aimés.
+/// « Changer la pochette… » et « Pochette d'origine », pour une playlist ou les titres aimés (chez Deezer pour ses
+/// playlists, sinon sur ce téléphone : voir `Player.setCustomCover`).
 struct CoverMenu: View {
     @Environment(Player.self) private var player
     let card: Card
@@ -808,7 +799,7 @@ struct CoverMenu: View {
     var body: some View {
         if CustomCovers.key(card) != nil {
             Button { player.chooseCover(for: card) } label: { Label(tr("Changer la pochette…"), systemImage: "photo") }
-            if player.hasCustomCover(card) {
+            if player.canResetCover(card) {
                 Button { player.removeCustomCover(card) } label: { Label(tr("Pochette d'origine"), systemImage: "arrow.uturn.backward") }
             }
         }
@@ -1134,6 +1125,33 @@ private struct ScrollVisibility: ViewModifier {
 }
 
 /// Glissement d'une ligne vers la droite, sans gêner le défilement de la liste.
+/// Ligne décalée par le glissement « lire ensuite », avec l'icône révélée dessous (allumée une fois le seuil passé) et
+/// le petit retour haptique au seuil. Seul ce modificateur est refait à chaque mouvement du doigt (voir `TrackRow.swipe`).
+private struct SwipeReveal: ViewModifier {
+    let state: SlideState
+    let threshold: CGFloat
+
+    func body(content: Content) -> some View {
+        let swipe = state.dx
+        content
+            .offset(x: swipe)
+            .background(alignment: .leading) {
+                if swipe > 0 {
+                    let ready = swipe >= threshold
+                    Image(systemName: "text.line.first.and.arrowtriangle.forward")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(ready ? Theme.onAccent : .primary)
+                        .scaleEffect(ready ? 1.1 : 0.9)
+                        .frame(width: max(swipe - 8, 0), alignment: .center)
+                        .frame(maxHeight: .infinity)
+                        .background(ready ? Theme.accent : Color.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .animation(.easeOut(duration: 0.15), value: ready)
+                }
+            }
+            .sensoryFeedback(.selection, trigger: swipe >= threshold) { _, ready in ready }
+    }
+}
+
 /// Un `DragGesture` posé sur chaque ligne entre en concurrence avec le défilement depuis iOS 18 :
 /// la liste peut rester bloquée un moment avant de défiler. Ici, un geste UIKit qui ne démarre
 /// que si le doigt part nettement vers la droite : un mouvement vertical est laissé tout entier à la liste.

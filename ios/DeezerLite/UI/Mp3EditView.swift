@@ -69,9 +69,10 @@ struct Mp3EditView: View {
     @State private var listening: Task<Void, Never>?
     /// Forme d'onde (une valeur de 0 à 1 par barre) et position de l'écoute en cours.
     @State private var peaks: [Float] = []
-    /// Poignée de la découpe tenue : la fenêtre ne défile pas et ne se ferme pas en même temps.
-    @State private var trimming = false
-    @State private var playhead: Double?
+    /// Poignée de la découpe tenue (`true` : début, `false` : fin) : la fenêtre ne défile pas et ne se ferme pas en même
+    /// temps, et le temps en grand est le sien.
+    @State private var trimming: Bool?
+    @State private var playhead: ListenRun?
 
     private struct CropRequest: Identifiable {
         let id = UUID()
@@ -128,27 +129,41 @@ struct Mp3EditView: View {
                 }
                 if edit.file != nil, length >= 2 {
                     Section {
-                        // Façon iPhone : forme d'onde, cadre avec une poignée de chaque côté, trait de lecture pendant l'écoute.
-                        TrimBar(peaks: peaks, length: length, from: $from, to: $to, playhead: playhead, dragging: $trimming,
-                                onRelease: { start in listen(at: start ? from : max(from, to - 3)) },
-                                onTap: { t in if t >= from && t < to { listen(at: t) } })
-                            .frame(height: 56)
-                            .padding(.vertical, 12)
-                            .padding(.horizontal, 6)
-                        HStack {
-                            Text("\(tr("Début")) \(Self.time(from))")
-                            Spacer()
-                            Text("\(tr("Fin")) \(Self.time(to))")
+                        // Où on en est, en grand : la position de l'écoute, la poignée tenue, sinon la durée gardée. Avant,
+                        // seulement le début et la fin en petit sous la piste : on ne savait pas où en était l'écoute.
+                        VStack(spacing: 2) {
+                            Text(readoutCaption).font(.caption).foregroundStyle(.secondary)
+                            readout.font(.system(.title, design: .rounded, weight: .semibold).monospacedDigit())
                         }
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        Button(listening == nil ? tr("Écouter") : tr("Pause")) {
+                        .frame(maxWidth: .infinity)
+                        // Façon iPhone (découpe des vidéos de Photos) : forme d'onde, partie gardée encadrée et teintée entre
+                        // deux poignées, trait de lecture pendant l'écoute ; repères de temps dessous.
+                        VStack(spacing: 4) {
+                            TrimBar(peaks: peaks, length: length, from: $from, to: $to, playhead: playhead, grabbed: $trimming,
+                                    onRelease: { start in listen(at: start ? from : max(from, to - 3)) },
+                                    onTap: { t in if t >= from && t < to { listen(at: t) } })
+                                .frame(height: 64)
+                                .padding(.vertical, 12)
+                            TrimScale(length: length).frame(height: 14)
+                        }
+                        .padding(.horizontal, 6)
+                        // Réglage fin, au dixième de seconde (avant, seulement au doigt : sur un long fichier, une barre de la
+                        // piste fait plusieurs secondes).
+                        Stepper(value: $from, in: 0...max(0, to - 1), step: 0.1) {
+                            LabeledContent(tr("Début"), value: Self.time(from))
+                        }
+                        Stepper(value: $to, in: min(length, from + 1)...length, step: 0.1) {
+                            LabeledContent(tr("Fin"), value: Self.time(to))
+                        }
+                        Button {
                             if listening == nil { listen(at: from) } else { stopListening() }
+                        } label: {
+                            Label(listening == nil ? tr("Écouter") : tr("Pause"), systemImage: listening == nil ? "play.fill" : "pause.fill")
                         }
                     } header: {
                         Text(tr("Couper"))
                     } footer: {
-                        Text(tr("%@ gardées. Lâche une poignée pour écouter à cet endroit.", Self.time(to - from)))
+                        Text(tr("Lâche une poignée pour écouter à cet endroit, ou touche la piste."))
                     }
                     // Au moins 1 s gardée.
                     .onChange(of: from) { _, v in if v > to - 1 { from = max(0, to - 1) } }
@@ -162,8 +177,8 @@ struct Mp3EditView: View {
             // échouer l'envoi (« Fichier illisible »), alors qu'un nouvel essai marchait.
             .onDisappear { stopListening() }
             // Pendant l'envoi : pas de fermeture par glissement (le fichier serait supprimé).
-            .interactiveDismissDisabled(sending || trimming)
-            .scrollDisabled(trimming)
+            .interactiveDismissDisabled(sending || trimming != nil)
+            .scrollDisabled(trimming != nil)
             .sensoryFeedback(.selection, trigger: trimming)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -231,6 +246,25 @@ extension Mp3EditView {
         return (UInt64(from * 1000), to < length - 0.05 ? UInt64(to * 1000) : 0)
     }
 
+    /// Temps en grand au-dessus de la piste. Pendant l'écoute, compté par iOS lui-même (rien n'est refait à chaque seconde).
+    @ViewBuilder
+    private var readout: some View {
+        if trimming == nil, let run = playhead {
+            let zero = run.start.addingTimeInterval(-run.from)
+            Text(timerInterval: zero...zero.addingTimeInterval(run.to), countsDown: false)
+        } else {
+            Text(Self.time(trimming == true ? from : trimming == false ? to : to - from))
+        }
+    }
+
+    private var readoutCaption: String {
+        switch trimming {
+        case true?: tr("Début")
+        case false?: tr("Fin")
+        case nil: playhead == nil ? tr("Durée gardée") : tr("En écoute")
+        }
+    }
+
     static func time(_ seconds: Double) -> String {
         let s = max(seconds, 0)
         return String(format: "%d:%04.1f", Int(s) / 60, s.truncatingRemainder(dividingBy: 60))
@@ -269,11 +303,13 @@ extension Mp3EditView {
         listening?.cancel()
         listener.currentTime = max(0, at)
         listener.play()
+        // Trait de lecture : un seul déplacement animé jusqu'à la fin (voir `PlayLine`). Avant, sa position remise 10 fois
+        // par seconde : il avançait par à-coups, et toute la fenêtre était refaite à chaque fois.
+        playhead = ListenRun(from: max(0, at), to: max(to, at))
         listening = Task { @MainActor in
+            // Arrêt à la fin choisie (suivie même si sa poignée bouge pendant l'écoute).
             while !Task.isCancelled, listener.isPlaying, listener.currentTime < to {
-                playhead = listener.currentTime
-                // 10 fois par seconde : assez pour suivre l'écoute, sans redessiner toute la fenêtre 25 fois par seconde.
-                try? await Task.sleep(for: .milliseconds(100))
+                try? await Task.sleep(for: .milliseconds(50))
             }
             guard !Task.isCancelled else { return }
             listener.pause()
@@ -315,24 +351,72 @@ private func waveform(of url: URL, bars: Int) async -> ([Float], Double) {
     return (out.map { max(0.12, ($0 / top).squareRoot()) }, seconds)
 }
 
-/// Découpe façon iPhone : barres de la forme d'onde, cadre clair entre deux poignées (début et fin, au moins 1 s
-/// d'écart), trait blanc à la position de l'écoute. Un appui dans le cadre écoute à partir de là.
+/// Écoute en cours dans la découpe (secondes) : de son début jusqu'à la fin choisie.
+struct ListenRun {
+    let id = UUID()
+    let start = Date()
+    let from: Double
+    let to: Double
+}
+
+/// Repères de temps sous la piste (0:00, 0:30, 1:00…), six au plus : on voit où tombe chaque passage du fichier.
+private struct TrimScale: View {
+    let length: Double
+
+    var body: some View {
+        GeometryReader { geo in
+            let step = [5.0, 10, 15, 30, 60, 120, 300, 600].first { length / $0 <= 6 } ?? 900
+            ForEach(Array(stride(from: 0, to: length, by: step)), id: \.self) { t in
+                Text(String(format: "%d:%02d", Int(t) / 60, Int(t) % 60))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    // Centré sur son moment, sans sortir de la piste (0:00 au bord gauche).
+                    .position(x: min(max(CGFloat(t / length) * geo.size.width, 14), geo.size.width - 14), y: geo.size.height / 2)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Trait de lecture : posé au début de l'écoute, puis glissé jusqu'à la fin à vitesse constante, en un seul déplacement
+/// animé par SwiftUI (rien n'est refait pendant l'écoute).
+private struct PlayLine: View {
+    let from: CGFloat
+    let to: CGFloat
+    let duration: Double
+    let h: CGFloat
+    @State private var arrived = false
+
+    var body: some View {
+        Capsule().fill(.primary)
+            .frame(width: 3, height: h + 16)
+            .shadow(color: .black.opacity(0.6), radius: 2)
+            .position(x: arrived ? to : from, y: h / 2)
+            .allowsHitTesting(false)
+            .onAppear { withAnimation(.linear(duration: duration)) { arrived = true } }
+    }
+}
+
+/// Découpe façon iPhone : barres de la forme d'onde, partie gardée encadrée et teintée entre deux poignées (début et fin,
+/// au moins 1 s d'écart), trait à la position de l'écoute. Un appui dans le cadre écoute à partir de là.
 struct TrimBar: View {
     static let bars = 60
     let peaks: [Float]
     let length: Double
     @Binding var from: Double
     @Binding var to: Double
-    let playhead: Double?
-    /// Une poignée est tenue.
-    @Binding var dragging: Bool
+    let playhead: ListenRun?
+    /// Poignée tenue : `true` celle du début, `false` celle de la fin.
+    @Binding var grabbed: Bool?
     /// Poignée lâchée (`true` : celle du début).
     let onRelease: (Bool) -> Void
     let onTap: (Double) -> Void
     /// Valeur de la poignée au début du glissement : elle suit le déplacement du doigt, sans sauter sous lui au toucher.
     @State private var dragStart: Double?
     /// Doigt posé sur une poignée : revient à `false` même si iOS interrompt le geste (sans `onEnded`).
-    @GestureState private var held = false
+    @GestureState private var holdingStart = false
+    @GestureState private var holdingEnd = false
 
     var body: some View {
         GeometryReader { geo in
@@ -340,6 +424,10 @@ struct TrimBar: View {
             let x = { (t: Double) in CGFloat(t / max(length, 0.001)) * w }
             let time = { (px: CGFloat) in Double(min(max(px / max(w, 1), 0), 1)) * length }
             ZStack(alignment: .topLeading) {
+                // Partie gardée teintée : on la voit d'un coup d'œil.
+                Rectangle().fill(Theme.accent.opacity(0.18))
+                    .frame(width: max(x(to) - x(from), 0), height: h + 8)
+                    .position(x: (x(from) + x(to)) / 2, y: h / 2)
                 HStack(spacing: 2) {
                     ForEach(0..<Self.bars, id: \.self) { i in
                         let v = peaks.isEmpty ? 0.12 : CGFloat(peaks[min(i, peaks.count - 1)])
@@ -354,22 +442,19 @@ struct TrimBar: View {
                 .frame(width: w, height: h)
                 // Cadre : un trait en haut et un en bas, entre les deux poignées.
                 ForEach([-4.0, h + 4], id: \.self) { y in
-                    Rectangle().fill(.primary.opacity(0.85))
+                    Rectangle().fill(Theme.accent)
                         .frame(width: max(x(to) - x(from), 0), height: 3)
                         .position(x: (x(from) + x(to)) / 2, y: y)
                 }
                 if let playhead {
-                    Capsule().fill(.primary)
-                        .frame(width: 3, height: h + 16)
-                        .shadow(color: .black.opacity(0.6), radius: 2)
-                        .position(x: x(playhead), y: h / 2)
-                        .allowsHitTesting(false)
+                    PlayLine(from: x(playhead.from), to: x(playhead.to), duration: playhead.to - playhead.from, h: h)
+                        .id(playhead.id) // nouvelle écoute : repart du début
                 }
                 handle(start: true, h: h)
                     .position(x: x(from), y: h / 2)
                     // Prioritaire : le défilement de la fenêtre ne prend pas le geste.
                     .highPriorityGesture(DragGesture(minimumDistance: 0)
-                        .updating($held) { _, state, _ in state = true }
+                        .updating($holdingStart) { _, state, _ in state = true }
                         .onChanged { v in
                             let start = begin(from)
                             from = min(max(0, start + Double(v.translation.width / max(w, 1)) * length), to - 1)
@@ -378,7 +463,7 @@ struct TrimBar: View {
                 handle(start: false, h: h)
                     .position(x: x(to), y: h / 2)
                     .highPriorityGesture(DragGesture(minimumDistance: 0)
-                        .updating($held) { _, state, _ in state = true }
+                        .updating($holdingEnd) { _, state, _ in state = true }
                         .onChanged { v in
                             let start = begin(to)
                             to = max(min(length, start + Double(v.translation.width / max(w, 1)) * length), from + 1)
@@ -388,11 +473,14 @@ struct TrimBar: View {
             .coordinateSpace(.named("trim"))
             .contentShape(Rectangle())
             .onTapGesture(coordinateSpace: .named("trim")) { p in onTap(time(p.x)) }
-            .onChange(of: held) { _, on in
-                dragging = on
-                if !on { dragStart = nil }
-            }
+            .onChange(of: holdingStart) { _, on in grab(on ? true : nil) }
+            .onChange(of: holdingEnd) { _, on in grab(on ? false : nil) }
         }
+    }
+
+    private func grab(_ handle: Bool?) {
+        grabbed = handle
+        if handle == nil { dragStart = nil }
     }
 
     /// Début d'un glissement : retient la valeur de départ (une seule fois par geste).
@@ -403,15 +491,18 @@ struct TrimBar: View {
     }
 
     private func handle(start: Bool, h: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: 9, style: .continuous)
-            .fill(Color(white: 0.91))
+        // Couleur du thème avec un chevron, comme les poignées de Photos ; grossie tant qu'elle est tenue.
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(Theme.accent)
             .frame(width: 18, height: h + 12)
             .overlay {
-                HStack(spacing: 2.5) {
-                    ForEach(0..<2, id: \.self) { _ in Capsule().fill(Color(white: 0.56)).frame(width: 1.5, height: h * 0.4) }
-                }
+                Image(systemName: start ? "chevron.compact.left" : "chevron.compact.right")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Theme.onAccent)
             }
-            .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+            .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+            .scaleEffect(grabbed == start ? 1.12 : 1)
+            .animation(.snappy(duration: 0.15), value: grabbed)
             // Zone d'appui élargie vers l'extérieur seulement (début vers la gauche, fin vers la droite) : poignées
             // l'une sur l'autre (long fichier, 1 s d'écart), chacune reste attrapable de son côté.
             .contentShape(Path(CGRect(x: start ? -24 : 0, y: -10, width: 42, height: h + 32)))

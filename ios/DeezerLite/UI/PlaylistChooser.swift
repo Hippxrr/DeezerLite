@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 /// Appui long sur un titre > « Ajouter à une playlist » : ses playlists, et « Nouvelle playlist » pour en créer une
@@ -49,21 +50,31 @@ struct PlaylistChooser: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(tr("Annuler")) { dismiss() } }
             }
-            .newPlaylistPrompt(isPresented: $naming, name: $name) { title, isPublic in
-                Task { if await player.createPlaylist(title, public: isPublic, with: [track]) { dismiss() } }
+            .newPlaylistPrompt(isPresented: $naming, name: $name) { title, isPublic, cover in
+                Task { if await player.createPlaylist(title, public: isPublic, with: [track], cover: cover) { dismiss() } }
             }
         }
         .task { await player.loadLibrary(0, force: false) }
     }
 }
 
-/// Feuille de création d'une playlist : nom, puis privée ou publique.
+/// Feuille de création d'une playlist : nom, privée ou publique, et sa pochette (facultative, envoyée chez Deezer).
 private struct NewPlaylistSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Binding var name: String
-    let create: (String, Bool) -> Void
+    let create: (String, Bool, Data?) -> Void
     @State private var isPublic = false
     @FocusState private var focused: Bool
+    /// Pochette choisie, déjà cadrée (JPEG), et son aperçu (décodé une fois, pas à chaque lettre tapée).
+    @State private var cover: Data?
+    @State private var preview: UIImage?
+    @State private var photo: PhotosPickerItem?
+    @State private var crop: CropRequest?
+
+    private struct CropRequest: Identifiable {
+        let id = UUID()
+        let image: UIImage
+    }
 
     private var valid: Bool { !name.trimmingCharacters(in: .whitespaces).isEmpty }
 
@@ -84,6 +95,34 @@ private struct NewPlaylistSheet: View {
                 } footer: {
                     Text(isPublic ? tr("Tout le monde peut l'ouvrir avec son lien.") : tr("Visible par toi seulement."))
                 }
+                // Comme « Changer la pochette… » d'une playlist (photo cadrée à la main) : avant, possible seulement après
+                // la création.
+                Section(tr("Pochette")) {
+                    HStack(spacing: 14) {
+                        Group {
+                            if let preview {
+                                Image(uiImage: preview).resizable().scaledToFill()
+                            } else {
+                                Image(systemName: "music.note.list")
+                                    .font(.title2)
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .background(Color.secondary.opacity(0.15))
+                            }
+                        }
+                        .frame(width: 56, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        PhotosPicker(selection: $photo, matching: .images) {
+                            Text(tr("Choisir la pochette…"))
+                        }
+                    }
+                    if preview != nil {
+                        Button(tr("Retirer"), role: .destructive) {
+                            cover = nil
+                            preview = nil
+                        }
+                    }
+                }
             }
             .navigationTitle(tr("Nouvelle playlist"))
             .navigationBarTitleDisplayMode(.inline)
@@ -94,10 +133,25 @@ private struct NewPlaylistSheet: View {
             .onAppear { focused = true }
         }
         .tint(Theme.accent)
+        .onChange(of: photo) { _, item in
+            guard let item else { return }
+            photo = nil
+            Task {
+                guard let data = try? await item.loadTransferable(type: Data.self) else { return }
+                let image = await Task.detached(priority: .userInitiated) { CoverCropView.load(data) }.value
+                if let image { crop = CropRequest(image: image) }
+            }
+        }
+        .fullScreenCover(item: $crop) { c in
+            CoverCropView(image: c.image) { data in
+                cover = data
+                preview = UIImage(data: data)
+            }
+        }
     }
 
     private func done() {
-        create(name, isPublic)
+        create(name, isPublic, cover)
         dismiss()
     }
 }
@@ -120,10 +174,11 @@ extension View {
     /// Fenêtre « Nouvelle playlist » : un nom, puis « Créer ».
     /// Nouvelle playlist : son nom et sa visibilité (privée par défaut). Avant, une alerte avec le nom seulement (toujours
     /// privée).
-    func newPlaylistPrompt(isPresented: Binding<Bool>, name: Binding<String>, create: @escaping (String, Bool) -> Void) -> some View {
+    func newPlaylistPrompt(isPresented: Binding<Bool>, name: Binding<String>, create: @escaping (String, Bool, Data?) -> Void) -> some View {
         sheet(isPresented: isPresented) {
+            // Grande aussi : la pochette ne tient plus dans la moitié de l'écran.
             NewPlaylistSheet(name: name, create: create)
-                .presentationDetents([.medium])
+                .presentationDetents([.medium, .large])
         }
     }
 }

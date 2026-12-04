@@ -1167,6 +1167,19 @@ impl Core {
         Ok(self.run(async move { api.playlist_set_public(playlist_id, is_public).await }).await??)
     }
 
+    /// Remplace la pochette d'une de ses playlists chez Deezer par cette image (JPEG) : elle change partout (app Deezer,
+    /// site, autres appareils).
+    pub async fn playlist_set_picture(&self, playlist_id: u64, jpeg: Vec<u8>) -> Result<(), CoreError> {
+        let api = self.api.clone();
+        Ok(self.run(async move { api.playlist_set_picture(playlist_id, jpeg).await }).await??)
+    }
+
+    /// Remet la pochette d'origine (faite par Deezer) d'une de ses playlists.
+    pub async fn playlist_reset_picture(&self, playlist_id: u64) -> Result<(), CoreError> {
+        let api = self.api.clone();
+        Ok(self.run(async move { api.playlist_reset_picture(playlist_id).await }).await??)
+    }
+
     /// Supprime définitivement une playlist de l'utilisateur.
     pub async fn playlist_delete(&self, playlist_id: u64) -> Result<(), CoreError> {
         let api = self.api.clone();

@@ -426,7 +426,8 @@ final class Player {
     /// « 12 titres à télécharger, environ 480 Mo. 3 titres déjà sur ce téléphone. » Taille estimée d'après la durée des
     /// titres et la qualité des téléchargements (Deezer ne donne pas la taille des fichiers avec la liste des titres).
     func downloadEstimate(_ tracks: [Track]) -> String {
-        let wanted = tracks.filter { !$0.unavailable }
+        // Retirés mais téléchargés : comptés parmi ceux déjà sur le téléphone (voir `blocked`).
+        let wanted = tracks.filter { !blocked($0) }
         let missing = wanted.filter { !downloadedIds.contains($0.id) }
         let have = wanted.count - missing.count
         guard !missing.isEmpty else { return tr("Tout est déjà sur ce téléphone.") }
@@ -2659,20 +2660,84 @@ final class Player {
     /// Image choisie : recadrée et enregistrée en tâche de fond, puis affichée partout.
     func setCustomCover(_ card: Card, data: Data) async {
         guard let key = CustomCovers.key(card) else { return }
+        if coverOnDeezer(card) {
+            if await sendCover(data, playlist: card.id, key: key) { showToast(tr("Pochette changée")) }
+            return
+        }
+        guard await saveCustomCover(data, key: key) else {
+            showToast(tr("Image illisible : choisis une autre photo."), seconds: 4)
+            return
+        }
+        showToast(tr("Pochette changée sur ce téléphone"))
+    }
+
+    /// Image enregistrée pour cette clé et affichée partout ; `false` si elle est illisible.
+    private func saveCustomCover(_ data: Data, key: String) async -> Bool {
         let url = await Task.detached(priority: .userInitiated) { CustomCovers.save(data, key: key) }.value
-        guard let url else { showToast(tr("Image illisible : choisis une autre photo."), seconds: 4); return }
+        guard let url else { return false }
         customCovers[key] = url
         CustomCovers.store(customCovers)
-        showToast(tr("Pochette changée sur ce téléphone"))
+        return true
+    }
+
+    /// Image propre à ce téléphone retirée (fichier compris) : celle de Deezer revient.
+    private func dropCustomCover(_ key: String) {
+        guard customCovers[key] != nil else { return }
+        customCovers[key] = nil
+        CustomCovers.store(customCovers)
+        CustomCovers.remove(key: key)
+    }
+
+    /// Ses propres playlists (aussi épinglées, dont la carte ne dit pas à qui elles sont) : pochette changée chez Deezer,
+    /// partout (app Deezer, site, autres appareils). Avant, sur ce téléphone seulement, alors que le cœur savait l'envoyer.
+    /// Les autres (titres aimés, playlists suivies, Flow) : sur ce téléphone, Deezer ne permet pas de changer la leur.
+    private func coverOnDeezer(_ card: Card) -> Bool {
+        card.kind == "playlist" && (card.owned || ownedPlaylists.contains { $0.id == card.id })
+    }
+
+    /// Pochette d'une de ses playlists envoyée chez Deezer, et gardée aussi sur ce téléphone (même image) : affichée tout
+    /// de suite partout ici, page ouverte comprise, sans attendre l'envoi ni l'image de Deezer. Refusée : retirée,
+    /// l'ancienne revient, message affiché. `true` si Deezer l'a prise.
+    /// shortcut: changée ensuite ailleurs (app Deezer, site), ce téléphone garde celle envoyée d'ici jusqu'à « Pochette
+    /// d'origine » ou un nouveau changement ; à revoir si ça gêne (comparer avec celle de Deezer à chaque relecture).
+    private func sendCover(_ data: Data, playlist id: UInt64, key: String) async -> Bool {
+        guard let core else { return false }
+        _ = await saveCustomCover(data, key: key)
+        do {
+            try await core.playlistSetPicture(playlistId: id, jpeg: data)
+            return true
+        } catch {
+            dropCustomCover(key)
+            showToast(describe(error), seconds: 4)
+            return false
+        }
     }
 
     func removeCustomCover(_ card: Card) {
         guard let key = CustomCovers.key(card) else { return }
-        customCovers[key] = nil
-        CustomCovers.store(customCovers)
-        CustomCovers.remove(key: key)
+        // Ses playlists : celle faite par Deezer remise chez Deezer (et l'éventuelle image gardée ici avant, retirée).
+        if coverOnDeezer(card), let core {
+            Task {
+                do {
+                    try await core.playlistResetPicture(playlistId: card.id)
+                } catch {
+                    showToast(describe(error), seconds: 4)
+                    return
+                }
+                forgetDetail(kind: "playlist", id: card.id)
+                await loadLibrary(0, force: true)
+                dropCustomCover(key)
+                showToast(tr("Pochette d'origine rétablie"))
+            }
+            return
+        }
+        dropCustomCover(key)
         showToast(tr("Pochette d'origine rétablie"))
     }
+
+    /// « Pochette d'origine » proposée : image gardée ici, ou une de ses playlists (sa pochette a pu être changée chez
+    /// Deezer, ici ou ailleurs ; on ne sait pas laquelle est d'origine).
+    func canResetCover(_ card: Card) -> Bool { hasCustomCover(card) || coverOnDeezer(card) }
 
     // MARK: MP3 importés (Bibliothèque › MP3), comme sur le site de Deezer.
 
@@ -2827,15 +2892,20 @@ final class Player {
     /// Playlist dont la suppression attend la confirmation.
     var deletingPlaylist: Card?
 
-    /// Crée une playlist, publique ou privée (avec ces titres, éventuellement aucun). `false` si Deezer refuse (message
-    /// affiché). Avant, toujours privée.
+    /// Crée une playlist, publique ou privée (avec ces titres, éventuellement aucun), et envoie sa pochette chez Deezer
+    /// si une image est choisie. `false` si Deezer refuse (message affiché). Avant, toujours privée.
     @discardableResult
-    func createPlaylist(_ title: String, public isPublic: Bool = false, with tracks: [Track] = []) async -> Bool {
+    func createPlaylist(_ title: String, public isPublic: Bool = false, with tracks: [Track] = [], cover: Data? = nil) async -> Bool {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let core, !name.isEmpty else { return false }
         do {
-            _ = try await core.playlistCreate(title: name, isPublic: isPublic, trackIds: tracks.map(\.id))
+            let id = try await core.playlistCreate(title: name, isPublic: isPublic, trackIds: tracks.map(\.id))
             showToast(tracks.isEmpty ? tr("Playlist « %@ » créée", name) : tr("Ajouté à « %@ »", name))
+            // Pochette choisie à la création, envoyée chez Deezer comme « Changer la pochette… » ensuite (avant, possible
+            // seulement une fois la playlist créée). À part : la création ne l'attend pas.
+            if let cover, let key = CustomCovers.key(kind: "playlist", id: id) {
+                Task { _ = await sendCover(cover, playlist: id, key: key) }
+            }
             await loadLibrary(0, force: true)
             return true
         } catch {
@@ -2872,6 +2942,8 @@ final class Player {
             }
             library[0]?.removeAll { $0.kind == "playlist" && $0.id == card.id }
             forgetDetail(kind: "playlist", id: card.id)
+            // Sa pochette perso aussi (avant, son fichier restait sur le téléphone).
+            if let key = CustomCovers.key(card) { dropCustomCover(key) }
             showToast(tr("Playlist supprimée"))
             await loadLibrary(0, force: true)
         } catch {

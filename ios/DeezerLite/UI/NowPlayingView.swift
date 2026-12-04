@@ -595,8 +595,9 @@ final class PullState {
 
     /// Lecteur tiré par le doigt : vertical seulement, jamais au-dessus de sa place.
     func drag(to y: CGFloat) {
-        if target != y { view?.layer.removeAllAnimations() } // ressort en cours rattrapé par le doigt
+        // Tenu avant d'arrêter le ressort : sa fin coupée ne ferme pas le lecteur repris par le doigt (voir `settle`).
         held = true
+        if target != y { view?.layer.removeAllAnimations() } // ressort en cours rattrapé par le doigt
         round(y > 0)
         self.y = y
         target = y
@@ -632,7 +633,9 @@ final class PullState {
                        initialSpringVelocity: relative, options: [.allowUserInteraction, .beginFromCurrentState]) {
             view.transform = CGAffineTransform(translationX: 0, y: end)
         } completion: { [weak self] finished in
-            guard finished else { return }
+            // Fermeture coupée par iOS (téléphone verrouillé, appel pendant la descente) : fermé quand même, sauf si le
+            // doigt a repris le lecteur. Avant, il restait « ouvert » hors de l'écran et l'app ne répondait plus.
+            guard finished || (!open && self?.held == false) else { return }
             if open { self?.round(false) }
             done?()
         }
@@ -2665,10 +2668,14 @@ private struct QueueList: UIViewRepresentable {
         }
 
         private func removeAction(at path: IndexPath) -> UISwipeActionsConfiguration? {
-            guard let id = dataSource.itemIdentifier(for: path), let i = indexOf[id],
+            guard let id = dataSource.itemIdentifier(for: path), indexOf[id] != nil,
                   dataSource.snapshot().sectionIdentifier(containingItem: id) == .next else { return nil }
             let remove = UIContextualAction(style: .destructive, title: tr("Retirer")) { [weak self] _, _, done in
-                self?.player.queueRemove(i)
+                // Place relue à l'appui : la file a pu changer depuis le glissement. Avant, celle du glissement : le titre
+                // suivant, passé en cours entre-temps, était retiré en pleine lecture.
+                guard let self, let i = self.indexOf[id],
+                      self.dataSource.snapshot().sectionIdentifier(containingItem: id) == .next else { return done(false) }
+                self.player.queueRemove(i)
                 done(true)
             }
             remove.image = UIImage(systemName: "trash")

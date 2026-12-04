@@ -119,16 +119,26 @@ jobs:
         run: |
           python3 scripts/discord.py ok
           # Carte et IPA dans un seul message, l'IPA en bas du cadre (composants de Discord, voir scripts/discord.py).
-          # Avant, deux messages : jointe à la carte classique, Discord mettait l'IPA au-dessus. Refusée (plus de 10 Mo sur
-          # un serveur sans boost, ou bloc refusé) : la carte avec le lien de téléchargement à la place ; carte classique
-          # si le bloc est refusé lui aussi.
-          if ! curl -sS -f -o /dev/null -F "payload_json=<build/discord-00.json" \
+          # Avant, deux messages : jointe à la carte classique, Discord mettait l'IPA au-dessus.
+          code=$(curl -sS -o /dev/null -w "%{http_code}" -F "payload_json=<build/discord-00.json" \
               -F "files[0]=@build/DeezerLite-$APP_VERSION.ipa;filename=DeezerLite-$APP_VERSION.ipa" \
-              "$DISCORD_WEBHOOK?with_components=true"; then
-            python3 scripts/discord.py big
-            curl -sS -f -o /dev/null -F "payload_json=<build/discord-00.json" "$DISCORD_WEBHOOK?with_components=true" \
-              || curl -sS -f -o /dev/null -F "payload_json=<build/secours.json" "$DISCORD_WEBHOOK"
-          fi
+              "$DISCORD_WEBHOOK?with_components=true") || true
+          case "$code" in
+            2??) ;;
+            413)
+              # IPA trop lourde (plus de 10 Mo sur un serveur sans boost) : la carte avec le lien de téléchargement.
+              python3 scripts/discord.py big
+              curl -sS -f -o /dev/null -F "payload_json=<build/discord-00.json" "$DISCORD_WEBHOOK?with_components=true" \
+                || curl -sS -f -o /dev/null -F "payload_json=<build/secours.json" "$DISCORD_WEBHOOK" ;;
+            *)
+              # Bloc refusé (ou autre erreur) : comme avant, la carte classique puis l'IPA seule ; le lien si elle est
+              # refusée. Avant, ce cas aussi disait l'IPA trop lourde.
+              curl -sS -f -o /dev/null -F "payload_json=<build/secours.json" "$DISCORD_WEBHOOK"
+              if ! curl -sS -f -o /dev/null -F "files[0]=@build/DeezerLite-$APP_VERSION.ipa" "$DISCORD_WEBHOOK"; then
+                python3 scripts/discord.py big
+                curl -sS -f -o /dev/null -F "payload_json=<build/secours.json" "$DISCORD_WEBHOOK"
+              fi ;;
+          esac
 
       - name: Discord (build raté)
         if: failure() && env.DISCORD_WEBHOOK != ''

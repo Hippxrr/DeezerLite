@@ -74,8 +74,8 @@ struct LibraryView: View {
         }
         // Relancé aussi au changement de profil.
         .task(id: player.profileEpoch) { await player.loadLibrary(0, force: false) }
-        .newPlaylistPrompt(isPresented: $creating, name: $newName) { title, isPublic in
-            Task { await player.createPlaylist(title, public: isPublic) }
+        .newPlaylistPrompt(isPresented: $creating, name: $newName) { title, isPublic, cover in
+            Task { await player.createPlaylist(title, public: isPublic, cover: cover) }
         }
     }
 
@@ -335,7 +335,9 @@ struct LibrarySectionView: View {
     @ViewBuilder
     private var rows: some View {
         LazyVStack(spacing: 10) {
-            if let list, let cards = player.library[list]?.filter({ !player.isPinned($0) }) {
+            // Albums : tous, même épinglés (ils sont aussi en haut de la Bibliothèque). Avant, les épinglés en étaient retirés,
+            // comme les playlists, et un album aimé puis épinglé semblait absent.
+            if let list, let cards = player.library[list]?.filter({ section == .albums || !player.isPinned($0) }) {
                 ForEach(cards.indices, id: \.self) { i in CardRow(card: cards[i]) }
                 if cards.isEmpty {
                     Text(section == .albums ? tr("Aucun album dans ta bibliothèque.") : tr("Aucun artiste suivi."))
