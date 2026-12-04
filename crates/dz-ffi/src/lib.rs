@@ -559,6 +559,8 @@ pub enum Event {
     /// Un seul titre de la file a changé (artistes complétés, pochette réparée).
     QueueUpdate { track: Track },
     DownloadsChanged,
+    /// Deezer a reçu au moins une écoute : « Écouté récemment » et les dernières écoutes ont changé.
+    Listened,
 }
 
 /// Implémenté en Swift. Appelé depuis un thread Rust : Swift le renvoie lui-même au thread principal.
@@ -721,6 +723,7 @@ impl Core {
                     },
                     CoreEvent::Stopped => Event::Stopped,
                     CoreEvent::Closed => Event::Closed,
+                    CoreEvent::Listened => Event::Listened,
                     CoreEvent::Queue { tracks: list, index } => {
                         let out = Event::Queue { tracks: tracks(&list), index: index as u32 };
                         remember(&k, list);
@@ -990,9 +993,14 @@ impl Core {
 
     // --- Catalogue
 
-    pub async fn home(&self) -> Result<Vec<Shelf>, CoreError> {
+    /// `fresh` : relu chez Deezer (actualisation demandée, écoute reçue). Avant, l'accueil gardé 5 min par le cœur revenait
+    /// tel quel : tirer pour actualiser ne montrait pas une écoute faite entre-temps.
+    pub async fn home(&self, fresh: bool) -> Result<Vec<Shelf>, CoreError> {
         let copies = COPIES_GEN.load(Ordering::Acquire); // voir `forget_account_copies`
         let api = self.api.clone();
+        if fresh {
+            api.forget_home();
+        }
         let (sections, loved) = self.run(async move { (api.home_sections().await, loved_id(&api).await) }).await?;
         let out: Vec<Shelf> = sections?
             .into_iter()

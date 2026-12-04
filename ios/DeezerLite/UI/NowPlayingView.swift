@@ -162,6 +162,7 @@ struct MiniPlayer: View {
 
     @ViewBuilder
     var body: some View {
+        let _ = OpenLab.shared.saw("MiniPlayer") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         if inBar {
             opensPlayer(
                 row
@@ -461,9 +462,11 @@ struct ProgressLine: View {
     let fill: Color
 
     var body: some View {
-        // Toujours à jour, même cachée (2 lectures par seconde) : en passant du grand lecteur au mini, la barre est
-        // déjà à la bonne place au lieu de « rattraper ». Nouveau titre : nouvelle barre, sans glissement depuis l'ancien.
-        TimelineView(.animation(minimumInterval: 0.5, paused: !player.status.playing)) { ctx in
+        // Arrêtée tant que le grand lecteur est ouvert : il couvre le mini-lecteur, laissé à l'écran dessous (voir
+        // `PlayerZoom`), qui sinon refaisait son verre 2 fois par seconde pour rien. À la fermeture, elle repart à la bonne
+        // place dès la première image, sans « rattraper » (pas d'animation pendant la lecture). Nouveau titre : nouvelle
+        // barre, sans glissement depuis l'ancien.
+        TimelineView(.animation(minimumInterval: 0.5, paused: !player.status.playing || player.showFullPlayer)) { ctx in
             let total = max(Double(player.status.durationMs) / 1000, 1)
             let fraction = min(max(player.position(at: ctx.date) / total, 0), 1)
             ZStack(alignment: .leading) {
@@ -517,8 +520,8 @@ struct PlayButton: View {
 /// Cœur « J'aime » : animé, avec une petite vibration à l'ajout.
 struct LikeButton: View {
     @Environment(Player.self) private var player
-    /// Ligne d'une liste d'iOS (voir `TrackList`) : la confirmation est affichée par la page.
-    @Environment(\.askUnlike) private var askUnlike
+    /// Ligne d'une liste d'iOS (voir `TrackList`) : la confirmation est posée par UIKit (voir `askInList`).
+    @Environment(\.uikitRow) private var uikitRow
     let track: Track
     let size: CGFloat
     /// Ajouts faits par un appui : seul cela déclenche le rebond et la vibration (pas l'arrivée sur un titre aimé).
@@ -526,12 +529,14 @@ struct LikeButton: View {
     /// Retirer des titres aimés se confirme (ajouter, non). Titre gardé à l'appui : si le titre change pendant que la
     /// question est affichée, c'est bien celui-là qui est retiré (avant : le suivant).
     @State private var unlike: Track?
+    /// Vue UIKit sous le cœur, dans une ligne de liste d'iOS : la question en part (voir `askInList`).
+    @State private var anchor = UIAnchor()
 
     var body: some View {
         let liked = player.lovedIds.contains(track.id)
         Button {
             if liked {
-                if let askUnlike { askUnlike(track) } else { unlike = track }
+                if uikitRow { askInList(track) } else { unlike = track }
             } else {
                 likes += 1
                 player.setLiked(track, true)
@@ -545,6 +550,7 @@ struct LikeButton: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .buttonStyle(.pressable)
+        .background { if uikitRow { UIAnchor.Mark(anchor: anchor) } }
         .accessibilityLabel(liked ? tr("Retirer des titres aimés") : tr("J'aime"))
         .accessibilityAddTraits(liked ? .isSelected : [])
         .sensoryFeedback(.success, trigger: likes)
@@ -553,6 +559,43 @@ struct LikeButton: View {
                             titleVisibility: .visible, presenting: unlike) { t in
             Button(tr("Retirer"), role: .destructive) { player.setLiked(t, false) }
         }
+    }
+
+    /// Ligne d'une liste d'iOS : la question est posée par UIKit, depuis le cœur touché (bulle qui pointe vers lui). SwiftUI
+    /// ne peut pas l'afficher depuis la ligne (hors de sa pile des écrans) ; avant, la page la posait, et la bulle pointait
+    /// vers un endroit de la page sans rapport avec le cœur (plusieurs lignes au-dessus).
+    private func askInList(_ t: Track) {
+        guard let view = anchor.view, var top = view.window?.rootViewController else { return }
+        while let next = top.presentedViewController { top = next }
+        let ask = UIAlertController(title: tr("Retirer « %@ » de « %@ » ?", t.title, player.lovedTitle), message: nil,
+                                    preferredStyle: .actionSheet)
+        ask.addAction(UIAlertAction(title: tr("Retirer"), style: .destructive) { [player] _ in
+            MainActor.assumeIsolated { player.setLiked(t, false) }
+        })
+        // Retiré par iOS dans une bulle (appui à côté pour annuler), gardé en bas de l'écran avant iOS 26.
+        ask.addAction(UIAlertAction(title: tr("Annuler"), style: .cancel))
+        ask.popoverPresentationController?.sourceView = view
+        ask.popoverPresentationController?.sourceRect = view.bounds
+        top.present(ask, animated: true)
+    }
+}
+
+/// Vue UIKit posée sous une vue SwiftUI : point de départ d'une fenêtre d'UIKit (voir `LikeButton.askInList`).
+@MainActor
+final class UIAnchor {
+    weak var view: UIView?
+
+    struct Mark: UIViewRepresentable {
+        let anchor: UIAnchor
+
+        func makeUIView(context: Context) -> UIView {
+            let view = UIView()
+            view.isUserInteractionEnabled = false
+            anchor.view = view
+            return view
+        }
+
+        func updateUIView(_ uiView: UIView, context: Context) { anchor.view = uiView }
     }
 }
 
@@ -595,10 +638,23 @@ final class PullState {
         layer.masksToBounds = on
     }
 
+    /// Lecteur hors de sa place (tiré vers le bas, ou ressort en cours) : les travaux prévus après l'ouverture attendent
+    /// (voir `waitStill`).
+    static var moving = false
+
+    /// Attend que le lecteur soit immobile à sa place (vérifié toutes les 0,1 s). Avant, la file d'attente (environ 60 ms) et
+    /// la mise au repos du verre des pages, prévues 0,7 s après l'ouverture, tombaient en plein glissement quand on tirait
+    /// le lecteur juste après l'avoir ouvert : images sautées (vidéo du 4 décembre ; le premier glissement, plus tard, n'en
+    /// perdait aucune).
+    static func waitStill() async {
+        while moving, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+    }
+
     /// Lecteur tiré par le doigt : vertical seulement, jamais au-dessus de sa place.
     func drag(to y: CGFloat) {
         // Tenu avant d'arrêter le ressort : sa fin coupée ne ferme pas le lecteur repris par le doigt (voir `settle`).
         held = true
+        Self.moving = y > 0
         if target != y { view?.layer.removeAllAnimations() } // ressort en cours rattrapé par le doigt
         round(y > 0)
         self.y = y
@@ -609,7 +665,10 @@ final class PullState {
 
     /// Lâcher pour fermer avec le zoom d'iOS : le lecteur reste où il est, iOS l'emmène de là jusqu'au mini-lecteur. Plus
     /// tenu : `recover` ne le fait pas remonter.
-    func handOff() { held = false }
+    func handOff() {
+        held = false
+        Self.moving = false
+    }
 
     /// Lâcher : le ressort part à la vitesse des derniers mouvements du doigt.
     func release(open: Bool, fallback: CGFloat, done: (() -> Void)? = nil) {
@@ -629,7 +688,8 @@ final class PullState {
     /// Ressort qui part à la vitesse du doigt, sans rebond : remonte en place, ou descend jusqu'en bas (`done` ensuite).
     func settle(open: Bool, velocity: CGFloat = 0, done: (() -> Void)? = nil) {
         held = false
-        guard let view else { done?(); return }
+        guard let view else { Self.moving = false; done?(); return }
+        Self.moving = true
         target = open ? 0 : height
         let distance = target - y
         let relative = abs(distance) > 1 ? velocity / distance : 0
@@ -643,6 +703,7 @@ final class PullState {
             // doigt a repris le lecteur. Avant, il restait « ouvert » hors de l'écran et l'app ne répondait plus.
             guard finished || (!open && self?.held == false) else { return }
             if open { self?.round(false) }
+            Self.moving = false
             done?()
         }
     }
@@ -661,6 +722,7 @@ struct PlayerSheet: View {
     private let screen = PlayerSheet.screenInsets()
 
     var body: some View {
+        let _ = OpenLab.shared.saw("PlayerSheet") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         NowPlayingView(pull: pull)
             .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: screen.top) }
             .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: screen.bottom) }
@@ -717,6 +779,8 @@ private struct SheetHandle: UIViewRepresentable {
             guard window != nil, let pull, let presented = presentedController(), let sheet = presented.view else { return }
             sheet.layer.cornerCurve = .continuous
             pull.view = sheet
+            // Nouvelle ouverture : rien ne bouge encore (un ressort coupé par la fermeture n'a pas pu le dire).
+            PullState.moving = false
             // Zoom d'iOS (18 et plus) : c'est lui qui arrondit le lecteur pendant qu'il grandit depuis le mini-lecteur.
             guard !PlayerZoom.native else { return }
             // Coins arrondis pendant qu'il monte, droits une fois en place (voir `PullState.round`).
@@ -798,6 +862,7 @@ struct NowPlayingView: View {
     @State private var controlsTop: CGFloat = 0
     @State private var headerBottom: CGFloat = 21 + NowPlayingView.thumb + 14
     var body: some View {
+        let _ = OpenLab.shared.saw("NowPlayingView") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         GeometryReader { geo in
             // Pochette normale presque bord à bord, comme Apple Music (avant : 48 pt de marge, 42 % de la hauteur au plus).
             let side = min(geo.size.width - 40, geo.size.height * 0.46)
@@ -836,7 +901,7 @@ struct NowPlayingView: View {
                     compactHeader
                         // Pas pendant son départ (il descend) : la file aurait changé de taille à chaque image.
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).maxY } action: {
-                            if panel != .cover { headerBottom = $0 }
+                            if panel != .cover { OpenLab.shared.measured("headerBottom", headerBottom, $0); headerBottom = $0 }
                         }
                         .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.1).delay(0.24)),
                                                 removal: .carried(titleTop - 93, fade: .easeIn(duration: 0.066))))
@@ -864,12 +929,12 @@ struct NowPlayingView: View {
                     } else {
                         // Place de la pochette (posée par-dessus, voir plus haut) : mesurée pour l'y mettre.
                         Color.clear.frame(height: side)
-                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { coverTop = $0 }
+                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { OpenLab.shared.measured("coverTop", coverTop, $0); coverTop = $0 }
                             .allowsHitTesting(false)
                     }
                     // Son bas est le haut du titre : mesuré ici, à l'abri du déplacement du titre (voir plus bas).
                     Spacer(minLength: 8)
-                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).maxY } action: { titleTop = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).maxY } action: { OpenLab.shared.measured("titleTop", titleTop, $0); titleTop = $0 }
                 }
                 // Toujours là, sans hauteur avec paroles ou file (posé au-dessus des commandes, invisible). Comme Apple Music
                 // (mesuré image par image) : il monte avec la pochette vers l'en-tête en s'effaçant, au même ressort ; au
@@ -911,7 +976,7 @@ struct NowPlayingView: View {
                 // changeait la mesure et refaisait tout le lecteur une fois de plus (vu au diagnostic), et la file changeait
                 // de taille en partant.
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: {
-                    if panel != .cover || controlsTop == 0 { controlsTop = $0 }
+                    if panel != .cover || controlsTop == 0 { OpenLab.shared.measured("controlsTop", controlsTop, $0); controlsTop = $0 }
                 }
             }
             .padding(.horizontal, 26)
@@ -935,7 +1000,8 @@ struct NowPlayingView: View {
         // seulement « pochette affichée » : construite en plein retour des paroles (environ 60 ms bloqués).
         .task {
             try? await Task.sleep(for: .seconds(0.7))
-            if panel == .cover, heldActive == nil { queueReady = true }
+            await PullState.waitStill()
+            if !Task.isCancelled, panel == .cover, heldActive == nil { queueReady = true; OpenLab.shared.note("file préparée") } // diagnostic (voir `OpenLab`)
         }
         .foregroundStyle(.white)
         .contentShape(Rectangle())
@@ -1559,6 +1625,7 @@ private struct SkipArrows: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let _ = OpenLab.shared.saw("SkipArrows") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         Color.clear
             .frame(width: Self.arrow.width * 2, height: Self.arrow.height)
             .overlay(alignment: .leading) {
@@ -1855,6 +1922,7 @@ private struct Backdrop: View {
     }
 
     var body: some View {
+        let _ = OpenLab.shared.saw("Backdrop") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         ZStack {
             Color.black
             ZStack {
@@ -1999,6 +2067,7 @@ private struct CoverCarousel: View {
     }
 
     var body: some View {
+        let _ = OpenLab.shared.saw("CoverCarousel") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         let base = steps.base(player)
         let active = heldActive ?? (player.isPlaying || player.loading)
         let open = player.showFullPlayer
@@ -2118,6 +2187,7 @@ struct ScrubBar: View {
     @GestureState private var dragging: Double?
 
     var body: some View {
+        let _ = OpenLab.shared.saw("ScrubBar") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         TimelineView(.animation(minimumInterval: 0.5, paused: dragging != nil || !player.status.playing || !player.showFullPlayer)) { ctx in
             let total = max(Double(player.status.durationMs) / 1000, 1)
             let shown = min(dragging ?? player.position(at: ctx.date), total)
@@ -2391,6 +2461,7 @@ private struct QueuePanel: View, Equatable {
     nonisolated static func == (a: QueuePanel, b: QueuePanel) -> Bool { true }
 
     var body: some View {
+        let _ = OpenLab.shared.saw("QueuePanel") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         // Pochettes réparées suivies ici : leurs lignes sont alors refaites (la liste d'iOS ne les suit pas elle-même).
         QueueList(player: player, rows: rows, current: player.queueIndex, fixes: player.coverFixes.count, history: showHistory)
     }
@@ -2730,6 +2801,7 @@ private struct LyricsPanel: View {
     @State private var share: LyricsShareRequest?
 
     var body: some View {
+        let _ = OpenLab.shared.saw("LyricsPanel") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         Group {
             if !loaded {
                 ProgressView().tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)

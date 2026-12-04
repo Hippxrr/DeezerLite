@@ -23,8 +23,12 @@ impl DeezerClient {
             }
         });
         match self.gw_as::<Value>("log.listen", &body, user).await {
-            // Deezer ne renvoie rien d'utile : seule une erreur compte.
-            Ok(_) | Err(DeezerError::EmptyResults) => Ok(()),
+            // Deezer ne renvoie rien d'utile : seule une erreur compte. Reçue, l'écoute change « Écouté récemment » : l'accueil
+            // gardé est oublié. Avant, il restait servi sans elle jusqu'à 5 min (voir `home_sections`).
+            Ok(_) | Err(DeezerError::EmptyResults) => {
+                self.forget_home();
+                Ok(())
+            }
             Err(e) => Err(e),
         }
     }

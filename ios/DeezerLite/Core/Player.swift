@@ -97,14 +97,35 @@ final class Player {
     /// Identifiants des titres aimés (pas les fiches : elles restent dans Rust).
     private(set) var lovedIds: Set<Int64> = []
     var showFullPlayer = false {
-        didSet { syncCurrentId() }
+        didSet {
+            if showFullPlayer, !oldValue { OpenLab.shared.opened() } // diagnostic (voir `OpenLab`)
+            syncCurrentId()
+        }
     }
     /// Grand lecteur présenté par-dessus l'app : ce qui s'ouvre depuis lui doit s'ouvrir sur lui.
     var coverShown: Bool { showFullPlayer }
-    /// Lignes de titres cachées sous le grand lecteur : elles ne suivent pas chaque changement de titre (avant, toutes les
-    /// lignes affichées étaient redessinées à chaque titre, pendant le glissement des pochettes) ; mises à jour à la fermeture.
+    /// Mise à jour des lignes prévue pendant que le grand lecteur est ouvert, et le titre qu'elle attend.
+    @ObservationIgnored private var currentIdSync: Task<Void, Never>?
+    @ObservationIgnored private var currentIdPending: Int64?
+    /// Lignes de titres sous le grand lecteur : mises à jour 0,6 s après le changement de titre, une fois la pochette arrivée
+    /// à sa place (avant, toutes les lignes affichées étaient redessinées à chaque titre, pendant le glissement des
+    /// pochettes) ; une rafale de titres n'en fait qu'une. Avant, seulement à la fermeture : les pages restent sous le
+    /// lecteur (voir `PlayerZoom`), et en le tirant vers le bas on voyait encore l'ancien titre marqué en cours.
     private func syncCurrentId() {
-        if !showFullPlayer, current?.id != currentId { currentId = current?.id }
+        let id = current?.id
+        // Même titre réécrit (qualité, feats) : la mise à jour prévue reste à sa place.
+        if showFullPlayer, currentIdSync != nil, id == currentIdPending { return }
+        currentIdSync?.cancel()
+        currentIdSync = nil
+        guard id != currentId else { return }
+        guard showFullPlayer else { currentId = id; return }
+        currentIdPending = id
+        currentIdSync = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard let self, !Task.isCancelled else { return }
+            self.currentIdSync = nil
+            self.currentId = self.current?.id
+        }
     }
     /// Titre affiché dans la file : pendant une rafale de suivant / précédent il devance le cœur
     /// (sert aux pochettes voisines du lecteur plein écran).
@@ -1914,7 +1935,7 @@ final class Player {
         setLoadFailed("home", false)
         await once("home#\(gen)", fresh: force) {
             // En cas d'erreur, la copie affichée reste. Profil changé entre-temps : réponse ignorée.
-            let fresh = await self.load(nil as [Shelf]?, { try await $0.home() })
+            let fresh = await self.load(nil as [Shelf]?, { try await $0.home(fresh: force) })
             guard gen == self.profileGeneration else { return }
             if let fresh {
                 self.home = fresh
@@ -1924,6 +1945,18 @@ final class Player {
             // Échec : redemandé à la prochaine visite et au retour du réseau (avant, plus jamais : squelettes sans fin).
             self.setLoadFailed("home", fresh == nil)
         }
+    }
+
+    /// Écoutes reçues par Deezer depuis le lancement : la page des dernières écoutes se relit à chaque changement.
+    private(set) var listenEpoch = 0
+
+    /// Deezer a reçu une écoute : « Écouté récemment » a changé, l'accueil est relu (aussi en arrière-plan : CarPlay
+    /// l'affiche). Avant, il n'était lu qu'une fois par lancement, et tirer pour actualiser renvoyait la copie gardée 5 min
+    /// par le cœur : l'écoute n'y apparaissait pas.
+    private func listened() {
+        listenEpoch &+= 1
+        guard reco.enabled, !reco.hidden.contains("recent") else { return }
+        Task { await loadHome(force: true) }
     }
 
     /// Accueil (« home ») ou rubrique de la bibliothèque (« library0 »…) en échec : sans copie à afficher, l'écran
@@ -3262,6 +3295,8 @@ final class Player {
             queueIndex = Int(index)
         case .downloadsChanged:
             scheduleDownloadsRefresh() // hors du fil de l'interface (un contrôle de fichier par titre téléchargé)
+        case .listened:
+            listened()
         }
         switch event {
         case .track, .started, .state, .stopped, .closed:

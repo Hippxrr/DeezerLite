@@ -111,6 +111,8 @@ pub enum CoreEvent {
     QueueIndex(usize),
     /// Petite modification de la file : seuls les titres concernés voyagent (pas toute la file, qui peut faire des milliers de titres).
     QueueEdit(QueueEdit),
+    /// Deezer a reçu au moins une écoute : « Écouté récemment » et l'historique ont changé, l'interface les relit.
+    Listened,
 }
 
 /// Modification de la file, à appliquer telle quelle par l'interface ; `index` = position du titre en cours après coup.
@@ -244,7 +246,7 @@ pub fn spawn_player(
         cmd_tx, flow: false, flow_fetching: false,
         api, decryptors, offline, engine, events, changed, snap: snapshot,
         quality: Quality::Flac, shuffle: false, repeat: RepeatMode::Off, original: Vec::new(), rng: seed(), prefetched_idx: None, retries: 0, recover_at: None, queue: Vec::new(), index: 0, infos: HashMap::new(), prefetched: None, enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(), covers_checked: std::collections::HashSet::new(),
-        formats: HashMap::new(), listen: None, restart: false, reload_id: None, listens_waiting: false, end_listen: false, no_listen_for: None, streams: Vec::new(),
+        formats: HashMap::new(), listen: None, restart: false, reload_id: None, end_listen: false, no_listen_for: None, streams: Vec::new(),
     };
     tokio::spawn(actor.run(rx, erx));
     handle
@@ -291,8 +293,6 @@ struct Actor {
     restart: bool,
     /// Titre rechargé à la même position (coupure réseau, changement de qualité) : la même écoute continue.
     reload_id: Option<i64>,
-    /// Écoutes terminées, déjà gardées sur le disque, dont l'envoi attend le prochain échange réseau (voir `finish_listen`).
-    listens_waiting: bool,
     /// Changement de profil demandé (voir `EndListen`) : l'écoute en cours se termine au prochain relevé.
     end_listen: bool,
     /// Titre dont la suite ne compte pour personne (écoute arrêtée par un changement de profil), jusqu'au titre suivant.
@@ -420,10 +420,11 @@ fn current_user(generation: u64) -> u64 {
 }
 
 /// Envoie une écoute terminée ; sans réseau, elle est gardée pour plus tard. Si elle part, celles qui attendaient suivent.
-async fn send_listen(api: Arc<DeezerClient>, store: Option<OfflineStore>, mut listen: PendingListen, generation: u64) {
+/// Vrai : Deezer l'a reçue.
+async fn send_listen(api: Arc<DeezerClient>, store: Option<OfflineStore>, mut listen: PendingListen, generation: u64) -> bool {
     // Déconnexion arrivée entre la fin du titre et cet envoi : l'écoute n'est envoyée au nom d'aucun compte.
     if store.as_ref().is_some_and(|s| s.generation() != generation) {
-        return;
+        return false;
     }
     listen.user_id = api.session().await.map_or(0, |s| s.user_id);
     match api.log_listen(listen.track_id, &listen.format, listen.started_at, listen.listened_s, listen.user_id).await {
@@ -431,29 +432,32 @@ async fn send_listen(api: Arc<DeezerClient>, store: Option<OfflineStore>, mut li
             if let Some(store) = store {
                 flush_listens(api, store).await;
             }
+            true
         }
         Err(e) if not_delivered(&e) => {
             if let Some(store) = store {
                 let _ = store.queue_listen(listen, generation);
             }
+            false
         }
         // Refusée par Deezer : rien à garder.
-        Err(_) => {}
+        Err(_) => false,
     }
 }
 
 /// Envoie les écoutes gardées, de la plus ancienne à la plus récente, avec leur heure d'écoute réelle. Chacune est retirée
 /// de la file dès qu'elle est partie : une coupure en route ne fait rien renvoyer deux fois. Seules celles du compte ouvert
-/// (ou d'un compte inconnu, app lancée sans réseau) partent.
-async fn flush_listens(api: Arc<DeezerClient>, store: OfflineStore) {
+/// (ou d'un compte inconnu, app lancée sans réseau) partent. Vrai : Deezer en a reçu au moins une.
+async fn flush_listens(api: Arc<DeezerClient>, store: OfflineStore) -> bool {
     // Profil ouvert relevé AVANT de vérifier qu'une vidange tourne déjà : après un changement de profil, celle qui suit
     // sortait tout de suite et les écoutes du nouveau profil restaient étiquetées avec l'ancien.
     if let Some(me) = api.session().await.map(|s| s.user_id) {
         remember_user(me, store.generation());
         let _ = store.set_last_user(me, store.generation());
     }
+    // Une vidange tourne déjà : elle enverra aussi celle-ci, et le dira elle-même.
     if FLUSHING.swap(true, Ordering::AcqRel) {
-        return;
+        return false;
     }
     struct Release;
     impl Drop for Release {
@@ -462,18 +466,19 @@ async fn flush_listens(api: Arc<DeezerClient>, store: OfflineStore) {
         }
     }
     let _release = Release;
+    let mut sent = false;
     // Relue jusqu'à ce qu'elle soit vide : une écoute ajoutée pendant l'envoi des autres part aussi. Le profil est relu
     // à chaque tour : un changement de profil pendant la vidange ne fait pas partir les écoutes de l'ancien au nom du
     // nouveau (avant, tout le lot restant partait sur le nouveau profil).
     'flush: loop {
         // Pas encore de session (lancement sans réseau) : rien à faire, la vidange est relancée à son ouverture.
-        let Some(me) = api.session().await.map(|s| s.user_id) else { return };
+        let Some(me) = api.session().await.map(|s| s.user_id) else { return sent };
         let generation = store.generation();
         remember_user(me, generation);
         let _ = store.set_last_user(me, generation);
         let batch: Vec<PendingListen> = store.pending_listens().into_iter().filter(|l| l.user_id == 0 || l.user_id == me).collect();
         if batch.is_empty() {
-            return;
+            return sent;
         }
         for listen in batch {
             // Profil changé, ou déconnexion, depuis le début du lot : on repart avec le profil ouvert maintenant.
@@ -481,12 +486,13 @@ async fn flush_listens(api: Arc<DeezerClient>, store: OfflineStore) {
                 continue 'flush;
             }
             match api.log_listen(listen.track_id, &listen.format, listen.started_at, listen.listened_s, me).await {
-                Err(e) if not_delivered(&e) => return, // toujours pas de réseau : la suite attend
+                Err(e) if not_delivered(&e) => return sent, // toujours pas de réseau : la suite attend
                 // Envoyée, ou refusée par Deezer (inutile de la garder). Si elle ne peut pas être retirée (disque plein),
                 // on s'arrête : la renvoyer en boucle la compterait plusieurs fois.
-                _ => {
+                r => {
+                    sent |= r.is_ok();
                     if store.remove_listen(&listen).is_err() {
-                        return;
+                        return sent;
                     }
                 }
             }
@@ -655,10 +661,6 @@ impl Actor {
                 }
             }
             self.track_listen();
-            // Plus rien ne joue (pause, arrêt, fin de file, erreur) : les écoutes en attente partent tout de suite.
-            if self.listens_waiting && !self.engine.shared.playing.load(Ordering::Relaxed) {
-                self.flush_waiting_listens();
-            }
             self.changed.notify_waiters();
         }
     }
@@ -732,39 +734,39 @@ impl Actor {
 
     /// Écoute terminée : signalée si le titre a joué assez longtemps. Elle est d'abord écrite dans la file sur le disque
     /// (en remplaçant celle mise de côté, dans la même écriture), puis envoyée, et retirée de la file une fois partie :
-    /// une app fermée juste après un changement de titre, sans réseau, ne perd plus l'écoute.
+    /// une app fermée juste après un changement de titre, sans réseau, ne perd plus l'écoute. Elle part tout de suite :
+    /// avant, pendant la lecture, elle attendait la préparation du titre d'après (une à quelques minutes), et « Écouté
+    /// récemment » comme les dernières écoutes restaient en retard d'autant.
     fn finish_listen(&mut self, done: Listen) {
         let counts = done.counts();
         match &self.offline {
             Some(store) => {
-                let queued = store.close_listen(counts.then(|| done.pending()), done.generation).unwrap_or(false);
-                if queued {
-                    if self.engine.shared.playing.load(Ordering::Relaxed) {
-                        // La lecture continue (titre suivant) : l'écoute, déjà gardée sur le disque, part avec la
-                        // préparation du titre suivant, quand la radio du téléphone est déjà allumée. Envoyée seule au
-                        // changement de titre, elle la rallumait à chaque titre. Ce qui compte n'est pas changé : seul le
-                        // moment de l'envoi l'est (une à quelques minutes plus tard), et elle n'est jamais perdue.
-                        self.listens_waiting = true;
-                    } else {
-                        tokio::spawn(flush_listens(self.api.clone(), store.clone()));
-                    }
+                if store.close_listen(counts.then(|| done.pending()), done.generation).unwrap_or(false) {
+                    self.report_listens(store.clone());
                 }
             }
             // Sans stockage (pas de téléchargements) : envoi direct, comme avant.
             None if counts => {
-                tokio::spawn(send_listen(self.api.clone(), None, done.pending(), done.generation));
+                let (api, events) = (self.api.clone(), self.events.clone());
+                let (listen, generation) = (done.pending(), done.generation);
+                tokio::spawn(async move {
+                    if send_listen(api, None, listen, generation).await {
+                        let _ = events.send(CoreEvent::Listened);
+                    }
+                });
             }
             None => {}
         }
     }
 
-    /// Envoie les écoutes gardées en attente (voir `finish_listen`).
-    fn flush_waiting_listens(&mut self) {
-        if std::mem::take(&mut self.listens_waiting) {
-            if let Some(store) = self.offline.clone() {
-                tokio::spawn(flush_listens(self.api.clone(), store));
+    /// Envoie les écoutes gardées ; l'interface est prévenue si Deezer en a reçu (voir `CoreEvent::Listened`).
+    fn report_listens(&self, store: OfflineStore) {
+        let (api, events) = (self.api.clone(), self.events.clone());
+        tokio::spawn(async move {
+            if flush_listens(api, store).await {
+                let _ = events.send(CoreEvent::Listened);
             }
-        }
+        });
     }
 
     /// Exécute une commande. Demande de lecture (voir `supersedes`) : la préparation du titre (réseau, parfois très lente)
@@ -1071,7 +1073,7 @@ impl Actor {
             }
             PlayerCmd::FlushListens => {
                 if let Some(store) = self.offline.clone() {
-                    tokio::spawn(flush_listens(self.api.clone(), store));
+                    self.report_listens(store);
                 }
             }
             PlayerCmd::Next => {
@@ -1665,8 +1667,6 @@ impl Actor {
 
     async fn maybe_prefetch(&mut self) {
         if self.sync_loop() {
-            // Rien à précharger en boucle : les écoutes en attente partent quand même (avant, seulement à la pause).
-            self.flush_waiting_listens();
             return;
         }
         let sh = &self.engine.shared;
@@ -1699,7 +1699,6 @@ impl Actor {
                 let norm = normalize_factor(r.info.gain);
                 self.streams.extend(r.cancel.map(|c| (next, c)));
                 self.engine.queue_next(next, r.src, r.ext, norm);
-                self.flush_waiting_listens();
                 // Fiche complète (artistes) et vérification de la pochette du titre suivant : faites maintenant, pendant
                 // son téléchargement, plutôt qu'au changement de titre. Les échanges réseau sont regroupés, la radio se
                 // réveille moins souvent.
@@ -1786,7 +1785,6 @@ mod tests {
             listen: None,
             restart: false,
             reload_id: None,
-            listens_waiting: false,
             end_listen: false,
             no_listen_for: None,
             streams: Vec::new(),

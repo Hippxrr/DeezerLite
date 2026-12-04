@@ -671,6 +671,13 @@ impl DeezerClient {
         Ok(sections)
     }
 
+    /// Oublie l'accueil gardé : relu chez Deezer à la prochaine demande (écoute reçue, actualisation demandée).
+    pub fn forget_home(&self) {
+        if let Ok(mut g) = self.home_cache.lock() {
+            *g = None;
+        }
+    }
+
     /// Page d'un genre (« channels/french-rap »).
     pub async fn page_view(&self, path: &str) -> Result<PageView> {
         // Garde-fou : uniquement des chemins du type « channels/xxx ».

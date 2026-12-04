@@ -53,8 +53,10 @@ struct RecentListensPage: View {
                 .disabled(loading)
                 .accessibilityLabel(tr("Actualiser"))
         }
-        // Rechargé aussi au changement de profil (chaque profil a son historique).
+        // Rechargé aussi au changement de profil (chaque profil a son historique), et quand Deezer reçoit une écoute
+        // (avant, la page ouverte restait sans elle jusqu'à l'actualisation à la main).
         .task(id: player.profileEpoch) { await load() }
+        .onChange(of: player.listenEpoch) { Task { await load() } }
     }
 
     private func load() async {

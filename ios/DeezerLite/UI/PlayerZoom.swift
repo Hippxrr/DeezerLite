@@ -81,17 +81,27 @@ struct ZoomPresenter: UIViewRepresentable {
                 options.interactiveDismissShouldBegin = { _ in false }
                 host.preferredTransition = .zoom(options: options) { _ in PlayerZoom.source }
                 host.onDismissed = { [weak self] in self?.dismissed() }
+                host.onPresented = { [weak self] in self?.presented() }
                 self.host = host
+                OpenLab.shared.note("zoom : lecteur créé") // diagnostic (voir `OpenLab`)
                 top.present(host, animated: true)
+                OpenLab.shared.note("zoom : présentation lancée") // diagnostic (voir `OpenLab`)
                 // Présentation refusée par iOS (une autre en cours) : le lecteur reste fermé, l'app ne reste pas bloquée
                 // derrière un lecteur absent.
                 if top.presentedViewController !== host {
                     self.host = nil
                     Task { @MainActor in self.player.showFullPlayer = false }
                 }
-            } else if let host, !host.isBeingDismissed, host.presentingViewController != nil {
+            } else if let host, !host.isBeingPresented, !host.isBeingDismissed, host.presentingViewController != nil {
                 host.dismiss(animated: true)
             }
+        }
+
+        /// Fermé pendant le zoom d'ouverture (tiré vers le bas, poignée touchée) : retiré maintenant. iOS ignore un retrait
+        /// demandé en pleine présentation ; avant, le lecteur restait donc à l'écran alors qu'il était marqué fermé, et
+        /// sans téléchargement (lecteur fermé) : pochette et fond restaient vides jusqu'au titre suivant.
+        private func presented() {
+            if !player.showFullPlayer { sync(open: false) }
         }
 
         private func dismissed() {
@@ -108,6 +118,20 @@ struct ZoomPresenter: UIViewRepresentable {
 /// dans `RootView`), d'où le délai avant de pouvoir le rouvrir.
 final class PlayerHost: UIHostingController<AnyView> {
     var onDismissed: (() -> Void)?
+    /// Présentation finie (voir `ZoomPresenter.Coordinator.presented`).
+    var onPresented: (() -> Void)?
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        OpenLab.shared.note("zoom : début") // diagnostic (voir `OpenLab`)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        OpenLab.shared.note("zoom : fini") // diagnostic (voir `OpenLab`)
+        // Au tour suivant : pendant cet appel, iOS compte encore la présentation comme en cours.
+        DispatchQueue.main.async { [weak self] in self?.onPresented?() }
+    }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)

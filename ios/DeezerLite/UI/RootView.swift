@@ -416,6 +416,7 @@ struct MainTabs: View {
     }
 
     var body: some View {
+        let _ = OpenLab.shared.saw("MainTabs") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         ZStack {
             // Grand lecteur ouvert par-dessus : VoiceOver ne lit plus les pages ni le mini-lecteur cachés dessous.
             tabs.accessibilityHidden(player.showFullPlayer)
@@ -658,6 +659,7 @@ struct PlayerScreen: View {
     @Environment(Player.self) private var player
 
     var body: some View {
+        let _ = OpenLab.shared.saw("PlayerScreen") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         PlayerSheet()
             // Posés sur le lecteur aussi : posés seulement sur l'app, ils restaient cachés dessous.
             .toastOverlay()
@@ -688,6 +690,8 @@ private struct GlassCalm: ViewModifier {
                 // mini-lecteur (~0,4 s), marqué fermé dès son début ; la mise à jour de la fermeture coûtait environ 100 ms
                 // (vidéo du 4 décembre), elle aurait figé ce zoom. Les appuis, eux, reviennent tout de suite.
                 try? await Task.sleep(for: .milliseconds(open ? 700 : 500))
+                // Lecteur tiré vers le bas à ce moment-là : une fois revenu en place (voir `PullState.waitStill`).
+                if open { await PullState.waitStill() }
                 if !Task.isCancelled { calm = open }
             }
     }

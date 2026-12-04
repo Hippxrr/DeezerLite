@@ -9,9 +9,9 @@ final class TrackListPosition {
 }
 
 extension EnvironmentValues {
-    /// Ligne d'une liste d'iOS (voir `TrackList`) : la confirmation « Retirer des titres aimés » est affichée par la page,
-    /// une ligne de ces listes ne pouvant pas l'afficher elle-même. `nil` : le cœur l'affiche lui-même.
-    @Entry var askUnlike: ((Track) -> Void)? = nil
+    /// Ligne d'une liste d'iOS (voir `TrackList`) : hors de la pile des écrans de SwiftUI, elle ne peut pas afficher de
+    /// question elle-même (voir `LikeButton`).
+    @Entry var uikitRow = false
 }
 
 /// Page faite d'un en-tête puis d'une liste de titres (playlist, album, mix, titres aimés, téléchargements), dans une liste
@@ -19,7 +19,6 @@ extension EnvironmentValues {
 /// n'est refaite que si ses titres changent. Avant, une pile SwiftUI : longue à mettre en page dans les grandes playlists,
 /// et toutes ses lignes recalculées à chaque mise à jour de la page. Les lignes restent celles de l'app (`TrackRow`).
 struct TrackList<Header: View>: View {
-    @Environment(Player.self) private var player
     /// Change quand les lignes changent (ordre, recherche, numérotation) : sinon elles ne sont pas refaites. Une autre
     /// liste de titres (page rechargée, titre retiré) est aussi repérée sans lui.
     let key: String
@@ -44,19 +43,13 @@ struct TrackList<Header: View>: View {
     /// à jour de la page (par exemple à chaque image pendant que le clavier monte). `nil` : refait à chaque fois.
     var headerKey: String?
     @ViewBuilder let header: () -> Header
-    @State private var unlike: Track? = nil
 
     var body: some View {
         // Marges des barres (navigation, onglets, mini-lecteur, clavier) lues ici et données à la liste : elle passe sous les
         // barres, comme les pages SwiftUI, et son contenu commence et finit à la bonne place.
         GeometryReader { geo in
-            TrackCollection(page: self, header: AnyView(header()), insets: geo.safeAreaInsets) { unlike = $0 }
+            TrackCollection(page: self, header: AnyView(header()), insets: geo.safeAreaInsets)
                 .ignoresSafeArea()
-        }
-        .confirmationDialog(tr("Retirer « %@ » de « %@ » ?", unlike?.title ?? "", player.lovedTitle),
-                            isPresented: Binding(get: { unlike != nil }, set: { if !$0 { unlike = nil } }),
-                            titleVisibility: .visible, presenting: unlike) { t in
-            Button(tr("Retirer"), role: .destructive) { player.setLiked(t, false) }
         }
     }
 }
@@ -84,7 +77,6 @@ private struct RowEnvironment: ViewModifier {
     let openRoute: (Route) -> Void
     let glassReacts: Bool
     let phase: ScenePhase
-    let askUnlike: (Track) -> Void
 
     func body(content: Content) -> some View {
         content
@@ -92,7 +84,7 @@ private struct RowEnvironment: ViewModifier {
             .environment(\.openRoute, openRoute)
             .environment(\.glassReactsToTouch, glassReacts)
             .environment(\.scenePhase, phase)
-            .environment(\.askUnlike, askUnlike)
+            .environment(\.uikitRow, true)
             // Couleur du thème (barres de téléchargement, boutons) : posée sur l'app, elle n'arrive pas jusqu'ici.
             .tint(Theme.accent)
     }
@@ -159,9 +151,8 @@ private struct TrackCollection: UIViewRepresentable {
     let headerKey: String?
     let header: AnyView
     let insets: EdgeInsets
-    let askUnlike: (Track) -> Void
 
-    init<H: View>(page: TrackList<H>, header: AnyView, insets: EdgeInsets, askUnlike: @escaping (Track) -> Void) {
+    init<H: View>(page: TrackList<H>, header: AnyView, insets: EdgeInsets) {
         key = page.key
         tracks = page.tracks
         list = page.list
@@ -177,13 +168,11 @@ private struct TrackCollection: UIViewRepresentable {
         headerKey = page.headerKey
         self.header = header
         self.insets = insets
-        self.askUnlike = askUnlike
     }
 
     /// Lu pendant la mise à jour de la vue seulement (plus tard, l'environnement n'est plus valable) : gardé par la liste.
     var environment: RowEnvironment {
-        RowEnvironment(player: player, openRoute: openRoute, glassReacts: glassReacts, phase: phase,
-                       askUnlike: askUnlike)
+        RowEnvironment(player: player, openRoute: openRoute, glassReacts: glassReacts, phase: phase)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
