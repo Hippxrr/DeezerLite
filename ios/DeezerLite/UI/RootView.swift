@@ -631,11 +631,12 @@ extension View {
 }
 
 /// Grand lecteur présenté par iOS. iOS 18 et plus : en zoom depuis le mini-lecteur, comme Apple Music (voir `PlayerZoom`).
-/// iOS 17 : il monte du bas de l'écran et y redescend, verticalement, avec les coins de l'écran. Partout, tiré vers le bas,
-/// il suit le doigt en pleine taille (voir `PullState`). Les mouvements sont faits par iOS, hors de l'app : rien ne saccade,
-/// même lentement.
+/// iOS 17 : il monte du bas de l'écran et y redescend, verticalement, avec les coins de l'écran ; tiré vers le bas, il suit
+/// le doigt (voir `PullState`). Les mouvements sont faits par iOS, hors de l'app : rien ne saccade, même lentement.
 private struct PlayerCover: ViewModifier {
     @Environment(Player.self) private var player
+    /// iOS 17 : redonnée au lecteur, iOS ne la transmet pas à ce qu'il présente (voir `ZoomPresenter.phase`).
+    @Environment(\.scenePhase) private var phase
 
     func body(content: Content) -> some View {
         if #available(iOS 18, *) {
@@ -643,7 +644,7 @@ private struct PlayerCover: ViewModifier {
             content.background(ZoomPresenter(player: player, open: player.showFullPlayer))
         } else {
             content.fullScreenCover(isPresented: Binding(get: { player.showFullPlayer }, set: { player.showFullPlayer = $0 })) {
-                PlayerScreen().environment(player)
+                PlayerScreen().environment(player).environment(\.scenePhase, phase)
             }
         }
     }

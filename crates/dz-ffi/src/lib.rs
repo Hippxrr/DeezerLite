@@ -417,6 +417,9 @@ pub struct Detail {
     /// Playlist publique sur Deezer : son lien peut être partagé (les siennes, privées, non).
     #[uniffi(default = false)]
     pub is_public: bool,
+    /// Date de sortie « AAAA-MM-JJ » (album), affichée dans l'en-tête ; pas dans la copie hors ligne.
+    #[uniffi(default = None)]
+    pub release_date: Option<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1139,6 +1142,7 @@ impl Core {
                 appears_on: Vec::new(),
                 offline: false,
                 is_public: false,
+                release_date: None,
             }),
             Err(error) => self.offline_detail("loved".into(), 0).ok_or(error),
         }
@@ -1357,6 +1361,7 @@ impl Core {
             appears_on: Vec::new(),
             offline: true,
             is_public: false,
+            release_date: None,
         };
         remember(&self.known, list);
         Some(out)
@@ -1949,6 +1954,7 @@ impl Core {
             appears_on: cards(c.appears_on),
             offline: false,
             is_public: c.public,
+            release_date: c.release_date,
         };
         remember(&self.known, c.tracks);
         out

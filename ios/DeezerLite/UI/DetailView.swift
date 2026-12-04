@@ -239,7 +239,7 @@ struct DetailView: View {
                          // visibilité et copie hors ligne (bouton « Copier le lien »). Avant, sans ces deux-là : passée en publique, la
                          // playlist restait sans lien jusqu'au rechargement de la page.
                          headerKey: "\(sorted.lastKey)|\(d.title)|\(d.subtitle)|\(d.owned)|\(coverURL(d) ?? "")|\(player.lovedTitle)|"
-                             + "\(player.mp3Title)|\(shuffleTaps)|\(LanguageStore.shared.current.rawValue)|\(d.isPublic)|\(d.offline)") {
+                             + "\(player.mp3Title)|\(shuffleTaps)|\(LanguageStore.shared.current.rawValue)|\(d.isPublic)|\(d.offline)|\(d.releaseDate ?? "")") {
             header(d, tracks: ordered).padding(.bottom, 17)
         }
     }
@@ -453,9 +453,10 @@ struct DetailView: View {
                 if !d.subtitle.isEmpty, d.kind != "loved", d.kind != "mp3" {
                     Text(d.subtitle).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
-                // Nombre de titres et durée totale (playlists, albums, titres aimés, mixes).
+                // Date de sortie (albums), nombre de titres et durée totale (playlists, albums, titres aimés, mixes).
                 if d.kind != "artist", !d.tracks.isEmpty {
-                    Text(Self.summary(d.tracks)).font(.caption).foregroundStyle(.tertiary)
+                    Text([d.releaseDate.map(formatDay), Self.summary(d.tracks)].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.tertiary)
                 }
             }
             if !tracks.isEmpty { actions(d, tracks: tracks) }

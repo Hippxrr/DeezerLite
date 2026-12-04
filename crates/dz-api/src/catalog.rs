@@ -102,6 +102,8 @@ pub struct Collection {
     pub latest: Option<Card>,
     /// Artistes similaires (page artiste).
     pub related: Vec<Card>,
+    /// Date de sortie « AAAA-MM-JJ » (page album), affichée dans l'en-tête.
+    pub release_date: Option<String>,
 }
 
 /// 1234567 -> « 1 234 567 » (espace insécable fine).
@@ -729,6 +731,7 @@ impl DeezerClient {
             latest: None,
             related: Vec::new(),
             appears_on: Vec::new(),
+            release_date: None,
         })
     }
 
@@ -954,6 +957,7 @@ impl DeezerClient {
                     latest: None,
                     related: Vec::new(),
                     appears_on: Vec::new(),
+                    release_date: None,
                 })
             }
             "loved" => {
@@ -971,6 +975,7 @@ impl DeezerClient {
                     latest: None,
                     related: Vec::new(),
                     appears_on: Vec::new(),
+                    release_date: None,
                 })
             }
             "playlist" => {
@@ -1051,6 +1056,7 @@ impl DeezerClient {
                     latest: None,
                     related: Vec::new(),
                     appears_on: Vec::new(),
+                    release_date: None,
                 })
             }
             "album" => {
@@ -1071,6 +1077,9 @@ impl DeezerClient {
                     latest: None,
                     related: Vec::new(),
                     appears_on: Vec::new(),
+                    release_date: crate::pick_release_date(
+                        ["ORIGINAL_RELEASE_DATE", "DIGITAL_RELEASE_DATE", "PHYSICAL_RELEASE_DATE"].map(|k| d.get(k).and_then(Value::as_str)),
+                    ),
                 })
             }
             "artist" => {
@@ -1134,6 +1143,7 @@ impl DeezerClient {
                     tracks: tracks(data(&r, "TOP")),
                     albums: releases,
                     appears_on,
+                    release_date: None,
                     latest,
                     related: artist_cards(data(&r, "RELATED_ARTISTS")),
                 })
