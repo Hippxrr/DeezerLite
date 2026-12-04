@@ -149,7 +149,7 @@ enum Translations {
         "Début": ("Start", "Inicio"),
         "Fin": ("End", "Fin"),
         "Écouter": ("Listen", "Escuchar"),
-        "Lâche une poignée pour écouter à cet endroit, ou touche la piste.": ("Release a handle to listen from there, or tap the track.", "Suelta un tirador para escuchar desde ahí, o toca la pista."),
+        "Lâche une poignée pour écouter à cet endroit. Touche la piste ou glisse dessus pour placer le trait de lecture.": ("Release a handle to listen from there. Tap or slide along the track to move the playhead.", "Suelta un tirador para escuchar desde ahí. Toca o desliza por la pista para mover el cabezal."),
         "Durée gardée": ("Kept", "Conservado"),
         "En écoute": ("Playing", "Reproduciendo"),
         "Aucun MP3 pour l'instant : appuie sur + pour en importer un.": ("No MP3s yet: tap + to upload one.", "Aún no hay MP3: toca + para subir uno."),

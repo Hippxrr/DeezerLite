@@ -73,6 +73,8 @@ struct Mp3EditView: View {
     /// temps, et le temps en grand est le sien.
     @State private var trimming: Bool?
     @State private var playhead: ListenRun?
+    /// Trait de lecture tenu : moment sous le doigt (voir `TrimBar`).
+    @State private var scrubbing: Double?
 
     private struct CropRequest: Identifiable {
         let id = UUID()
@@ -140,8 +142,11 @@ struct Mp3EditView: View {
                         // deux poignées, trait de lecture pendant l'écoute ; repères de temps dessous.
                         VStack(spacing: 4) {
                             TrimBar(peaks: peaks, length: length, from: $from, to: $to, playhead: playhead, grabbed: $trimming,
+                                    scrub: $scrubbing,
                                     onRelease: { start in listen(at: start ? from : max(from, to - 3)) },
                                     onTap: { t in if t >= from && t < to { listen(at: t) } })
+                                // Trait tenu : l'écoute s'arrête le temps de le placer, elle reprend de là au lâcher.
+                                .onChange(of: scrubbing != nil) { _, on in if on { stopListening() } }
                                 .frame(height: 64)
                                 .padding(.vertical, 12)
                             TrimScale(length: length).frame(height: 14)
@@ -163,7 +168,7 @@ struct Mp3EditView: View {
                     } header: {
                         Text(tr("Couper"))
                     } footer: {
-                        Text(tr("Lâche une poignée pour écouter à cet endroit, ou touche la piste."))
+                        Text(tr("Lâche une poignée pour écouter à cet endroit. Touche la piste ou glisse dessus pour placer le trait de lecture."))
                     }
                     // Au moins 1 s gardée.
                     .onChange(of: from) { _, v in if v > to - 1 { from = max(0, to - 1) } }
@@ -249,7 +254,9 @@ extension Mp3EditView {
     /// Temps en grand au-dessus de la piste. Pendant l'écoute, compté par iOS lui-même (rien n'est refait à chaque seconde).
     @ViewBuilder
     private var readout: some View {
-        if trimming == nil, let run = playhead {
+        if let scrubbing {
+            Text(Self.time(scrubbing))
+        } else if trimming == nil, let run = playhead {
             let zero = run.start.addingTimeInterval(-run.from)
             Text(timerInterval: zero...zero.addingTimeInterval(run.to), countsDown: false)
         } else {
@@ -258,7 +265,8 @@ extension Mp3EditView {
     }
 
     private var readoutCaption: String {
-        switch trimming {
+        guard scrubbing == nil else { return tr("Position") }
+        return switch trimming {
         case true?: tr("Début")
         case false?: tr("Fin")
         case nil: playhead == nil ? tr("Durée gardée") : tr("En écoute")
@@ -399,7 +407,8 @@ private struct PlayLine: View {
 }
 
 /// Découpe façon iPhone : barres de la forme d'onde, partie gardée encadrée et teintée entre deux poignées (début et fin,
-/// au moins 1 s d'écart), trait à la position de l'écoute. Un appui dans le cadre écoute à partir de là.
+/// au moins 1 s d'écart), trait à la position de l'écoute. Un appui dans le cadre écoute à partir de là ; glissé sur la
+/// piste, le trait suit le doigt et l'écoute reprend de là au lâcher.
 struct TrimBar: View {
     static let bars = 60
     let peaks: [Float]
@@ -409,6 +418,8 @@ struct TrimBar: View {
     let playhead: ListenRun?
     /// Poignée tenue : `true` celle du début, `false` celle de la fin.
     @Binding var grabbed: Bool?
+    /// Trait de lecture tenu : moment sous le doigt, toujours dans la partie gardée.
+    @Binding var scrub: Double?
     /// Poignée lâchée (`true` : celle du début).
     let onRelease: (Bool) -> Void
     let onTap: (Double) -> Void
@@ -417,12 +428,15 @@ struct TrimBar: View {
     /// Doigt posé sur une poignée : revient à `false` même si iOS interrompt le geste (sans `onEnded`).
     @GestureState private var holdingStart = false
     @GestureState private var holdingEnd = false
+    @GestureState private var holdingLine = false
 
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width, h = geo.size.height
             let x = { (t: Double) in CGFloat(t / max(length, 0.001)) * w }
             let time = { (px: CGFloat) in Double(min(max(px / max(w, 1), 0), 1)) * length }
+            // Dans la partie gardée, avant la fin : l'écoute a toujours un bout à jouer.
+            let kept = { (px: CGFloat) in min(max(time(px), from), max(from, to - 0.1)) }
             ZStack(alignment: .topLeading) {
                 // Partie gardée teintée : on la voit d'un coup d'œil.
                 Rectangle().fill(Theme.accent.opacity(0.18))
@@ -446,10 +460,27 @@ struct TrimBar: View {
                         .frame(width: max(x(to) - x(from), 0), height: 3)
                         .position(x: (x(from) + x(to)) / 2, y: y)
                 }
-                if let playhead {
+                if let scrub {
+                    PlayLine(from: x(scrub), to: x(scrub), duration: 0, h: h) // sous le doigt, sans animation
+                } else if let playhead {
                     PlayLine(from: x(playhead.from), to: x(playhead.to), duration: playhead.to - playhead.from, h: h)
                         .id(playhead.id) // nouvelle écoute : repart du début
                 }
+                // Trait de lecture déplaçable : glissé sur la piste, il suit le doigt. Par-dessus la forme d'onde (sinon ses
+                // barres prendraient le doigt), sous les poignées (qui restent attrapables). Un simple appui reste celui de la
+                // piste, plus bas.
+                Color.clear
+                    .frame(width: w, height: h + 16)
+                    .contentShape(Rectangle())
+                    .position(x: w / 2, y: h / 2)
+                    // Prioritaire, comme les poignées : le défilement de la fenêtre ne prend pas le geste.
+                    .highPriorityGesture(DragGesture(minimumDistance: 4, coordinateSpace: .named("trim"))
+                        .updating($holdingLine) { _, state, _ in state = true }
+                        .onChanged { v in scrub = kept(v.location.x) }
+                        .onEnded { v in
+                            scrub = nil
+                            onTap(kept(v.location.x))
+                        })
                 handle(start: true, h: h)
                     .position(x: x(from), y: h / 2)
                     // Prioritaire : le défilement de la fenêtre ne prend pas le geste.
@@ -475,6 +506,8 @@ struct TrimBar: View {
             .onTapGesture(coordinateSpace: .named("trim")) { p in onTap(time(p.x)) }
             .onChange(of: holdingStart) { _, on in grab(on ? true : nil) }
             .onChange(of: holdingEnd) { _, on in grab(on ? false : nil) }
+            // Geste interrompu par iOS (sans `onEnded`) : le trait n'y reste pas accroché.
+            .onChange(of: holdingLine) { _, on in if !on { scrub = nil } }
         }
     }
 

@@ -2,8 +2,9 @@ import SwiftUI
 import UIKit
 
 /// Ouverture et fermeture du grand lecteur en zoom depuis le mini-lecteur, comme Apple Music (iOS 18 et plus) : c'est la
-/// transition d'iOS (UIKit) qui fait grandir le lecteur depuis le mini-lecteur et l'y fait rentrer, en suivant le doigt
-/// quand on le tire vers le bas. On lui donne la vue du mini-lecteur elle-même. Avant (essai du 2 décembre, par SwiftUI),
+/// transition d'iOS (UIKit) qui fait grandir le lecteur depuis le mini-lecteur et l'y fait rentrer. Tiré vers le bas, il
+/// reste en pleine taille et suit le doigt (notre glisser, voir `PullState`), puis, lâché, iOS le fait rentrer dans le
+/// mini-lecteur. On lui donne la vue du mini-lecteur elle-même. Avant (essai du 2 décembre, par SwiftUI),
 /// iOS cherchait le mini-lecteur par un identifiant, ne le trouvait pas dans la barre d'onglets et partait d'un petit
 /// carré au milieu de l'écran, sans geste de fermeture. iOS 17 : le lecteur monte du bas (voir `PlayerCover`).
 enum PlayerZoom {
@@ -13,8 +14,6 @@ enum PlayerZoom {
     }()
     /// Mini-lecteur à l'écran (dans la barre d'onglets ou flottant) : départ et arrivée du zoom.
     static weak var source: UIView?
-    /// Fermeture en tirant vers le bas permise : pochette affichée. Paroles ou file ouvertes, la liste défile.
-    static var closable = true
 }
 
 /// Repère posé sous le mini-lecteur, à sa taille : sa vue sert de départ et d'arrivée au zoom.
@@ -28,8 +27,8 @@ struct ZoomSourceMark: UIViewRepresentable {
     func updateUIView(_ uiView: Mark, context: Context) {}
 
     final class Mark: UIView {
-        /// Gardé (référence faible) même hors de l'écran : lecteur ouvert, iOS retire les pages de l'écran, mini-lecteur
-        /// compris, et les y remet juste avant de le refermer. Effacé, le zoom de fermeture n'aurait plus de point d'arrivée.
+        /// Gardé (référence faible) même hors de l'écran : effacé pendant un passage hors de l'écran, le zoom de fermeture
+        /// n'aurait plus de point d'arrivée.
         override func didMoveToWindow() {
             super.didMoveToWindow()
             if window != nil { PlayerZoom.source = self }
@@ -37,8 +36,7 @@ struct ZoomSourceMark: UIViewRepresentable {
     }
 }
 
-/// Présente le grand lecteur par UIKit quand `showFullPlayer` passe à vrai, et le retire quand il repasse à faux. Fermé
-/// par le geste d'iOS : `showFullPlayer` remis à faux.
+/// Présente le grand lecteur par UIKit quand `showFullPlayer` passe à vrai, et le retire quand il repasse à faux.
 @available(iOS 18, *)
 struct ZoomPresenter: UIViewRepresentable {
     let player: Player
@@ -61,8 +59,6 @@ struct ZoomPresenter: UIViewRepresentable {
         let player: Player
         weak var anchor: UIView?
         private var host: PlayerHost?
-        /// Retiré par l'app (et non par le geste d'iOS).
-        private var closing = false
 
         init(player: Player) { self.player = player }
 
@@ -73,13 +69,16 @@ struct ZoomPresenter: UIViewRepresentable {
                 let host = PlayerHost(rootView: AnyView(PlayerScreen().environment(player).tint(Theme.accent)))
                 // Noir sous le lecteur le temps que son fond (la pochette assombrie) soit prêt, jamais blanc.
                 host.view.backgroundColor = .black
-                host.modalPresentationStyle = .fullScreen
+                // Pages laissées à l'écran sous le lecteur : visibles quand on le tire vers le bas. Avant (`.fullScreen`), iOS
+                // les retirait à la fin de l'ouverture et les remettait au début de la fermeture : une image sautée à chaque
+                // fois (82 ms et 48 ms sur la vidéo du 4 décembre), pile à ces deux moments.
+                host.modalPresentationStyle = .overFullScreen
+                // Barre d'état réglée par le lecteur, comme avec `.fullScreen`.
+                host.modalPresentationCapturesStatusBarAppearance = true
                 let options = UIViewController.Transition.ZoomOptions()
-                // Là où iOS le ferait de lui-même, mais seulement sur la pochette, et vers le bas surtout : glisser de côté
-                // change de titre.
-                options.interactiveDismissShouldBegin = { context in
-                    context.willBegin && PlayerZoom.closable && context.velocity.dy > abs(context.velocity.dx)
-                }
+                // Pas de geste d'iOS : il réduisait le lecteur en carte flottante dès que le doigt tirait. Apple Music le
+                // laisse en pleine taille et le fait descendre avec le doigt : c'est notre glisser (voir `PullState`).
+                options.interactiveDismissShouldBegin = { _ in false }
                 host.preferredTransition = .zoom(options: options) { _ in PlayerZoom.source }
                 host.onDismissed = { [weak self] in self?.dismissed() }
                 self.host = host
@@ -90,80 +89,28 @@ struct ZoomPresenter: UIViewRepresentable {
                     self.host = nil
                     Task { @MainActor in self.player.showFullPlayer = false }
                 }
-            } else if let host, !closing, !host.isBeingDismissed, host.presentingViewController != nil {
-                closing = true
+            } else if let host, !host.isBeingDismissed, host.presentingViewController != nil {
                 host.dismiss(animated: true)
             }
         }
 
         private func dismissed() {
             host = nil
-            if closing {
-                closing = false
-                // Rouvert pendant qu'il rentrait dans le mini-lecteur.
-                if player.showFullPlayer { sync(open: true) }
-            } else if player.showFullPlayer {
-                player.showFullPlayer = false
-            }
+            // Mini-lecteur touché pendant qu'il y rentrait : rouvert maintenant, l'appui n'est pas perdu.
+            if player.showFullPlayer { sync(open: true) }
         }
     }
 }
 
-/// Contrôleur du grand lecteur : prévient quand il est retiré (geste d'iOS compris).
+/// Contrôleur du grand lecteur : prévient quand il est retiré, une fois rentré dans le mini-lecteur. Il est marqué fermé
+/// dès le début du zoom (`showFullPlayer` à faux avant le retrait) : le mini-lecteur répond tout de suite. Avant, fermé par
+/// le geste d'iOS, il ne l'était qu'à la toute fin du zoom : d'ici là, les pages ignoraient les appuis (`allowsHitTesting`
+/// dans `RootView`), d'où le délai avant de pouvoir le rouvrir.
 final class PlayerHost: UIHostingController<AnyView> {
     var onDismissed: (() -> Void)?
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if isBeingDismissed { onDismissed?() }
-    }
-}
-
-/// Glissement de côté des grandes pochettes, iOS 18 et plus : geste UIKit qui ne démarre qu'à l'horizontale. Vers le bas,
-/// rien : c'est le geste d'iOS qui ferme le lecteur en zoom (un geste SwiftUI démarre dans tous les sens et le lui
-/// disputerait).
-@available(iOS 18, *)
-struct SidePan: UIGestureRecognizerRepresentable {
-    let onChanged: (CGFloat) -> Void
-    /// Arrivée prévue avec l'élan, vitesse, et `true` si iOS a annulé le geste (appel, Centre de contrôle).
-    let onEnded: (CGFloat, CGFloat, Bool) -> Void
-
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
-
-    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
-        let pan = UIPanGestureRecognizer()
-        pan.delegate = context.coordinator
-        return pan
-    }
-
-    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
-        let window = pan.view?.window
-        let x = pan.translation(in: window).x
-        switch pan.state {
-        case .began, .changed:
-            onChanged(x)
-        case .ended:
-            let v = pan.velocity(in: window).x
-            onEnded(x + Self.projection(v), v, false)
-        case .cancelled, .failed:
-            onEnded(0, 0, true)
-        default:
-            break
-        }
-    }
-
-    /// Distance que l'élan ferait encore parcourir en ralentissant comme une liste d'iOS (formule d'Apple, « Designing
-    /// Fluid Interfaces ») : l'équivalent de `predictedEndTranslation` du geste SwiftUI d'avant.
-    static func projection(_ velocity: CGFloat) -> CGFloat {
-        let rate = UIScrollView.DecelerationRate.normal.rawValue
-        return velocity / 1000 * rate / (1 - rate)
-    }
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
-            guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
-            let v = pan.velocity(in: pan.view)
-            return abs(v.x) > abs(v.y)
-        }
     }
 }

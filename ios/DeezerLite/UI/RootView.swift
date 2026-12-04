@@ -636,8 +636,9 @@ extension View {
 }
 
 /// Grand lecteur présenté par iOS. iOS 18 et plus : en zoom depuis le mini-lecteur, comme Apple Music (voir `PlayerZoom`).
-/// iOS 17 : il monte du bas de l'écran et y redescend, verticalement, avec les coins de l'écran ; tiré vers le bas, il suit
-/// le doigt (voir `PullState`). Les mouvements sont faits par iOS, hors de l'app : rien ne saccade, même lentement.
+/// iOS 17 : il monte du bas de l'écran et y redescend, verticalement, avec les coins de l'écran. Partout, tiré vers le bas,
+/// il suit le doigt en pleine taille (voir `PullState`). Les mouvements sont faits par iOS, hors de l'app : rien ne saccade,
+/// même lentement.
 private struct PlayerCover: ViewModifier {
     @Environment(Player.self) private var player
 
@@ -682,11 +683,12 @@ private struct GlassCalm: ViewModifier {
         content
             .environment(\.glassReactsToTouch, !calm)
             .task(id: open) {
-                guard open else { calm = false; return }
                 // Après la fin du ressort d'ouverture (~0,6 s) : à 450 ms, le lecteur bougeait encore et cette mise à jour de
-                // toutes les pages freinait ses dernières images.
-                try? await Task.sleep(for: .milliseconds(700))
-                if !Task.isCancelled { calm = true }
+                // toutes les pages freinait ses dernières images. Fermeture : après le zoom qui le fait rentrer dans le
+                // mini-lecteur (~0,4 s), marqué fermé dès son début ; la mise à jour de la fermeture coûtait environ 100 ms
+                // (vidéo du 4 décembre), elle aurait figé ce zoom. Les appuis, eux, reviennent tout de suite.
+                try? await Task.sleep(for: .milliseconds(open ? 700 : 500))
+                if !Task.isCancelled { calm = open }
             }
     }
 }
