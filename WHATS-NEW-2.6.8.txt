@@ -1,0 +1,78 @@
+Deezer Lite 2.6.8 (iPhone): what's new and fixed since 2.6.7
+============================================================
+
+NEW
+---
+
+Full player
+- Lyrics and queue open like Apple Music: the artwork glides into the small thumbnail of the header, the title rises
+  with it, and everything comes back down together when you close them.
+- Bigger artwork (when full-width artwork is off).
+- Skip arrows that move forward on every tap.
+- The queue fades out halfway when the player closes.
+- Full-width artwork: two heights, Whole and Tall, with adjustable starting and maximum blur (20% and 90% by default),
+  and a new optional auto crop that keeps the subject of a tall artwork in frame (found by iOS on the phone, nothing
+  is sent).
+- New "History in the queue" setting: tracks already played can be hidden from the queue.
+
+Home
+- Grid view (Settings > Home): Flow, Liked tracks and pins as squares, 2, 3 or 4 per row.
+- "Recently played" follows what you play in the app: each listen tells Deezer the album, playlist, artist, Flow or mix
+  it was started from, and Home refreshes as soon as Deezer has it.
+- "Mixes inspired by": the track playing is marked like in a playlist.
+
+Pages
+- Albums show their full release date at the top, before the track count and length.
+- Library > Albums also shows pinned albums.
+- Your own playlists: a new cover is sent to Deezer too (change it, reset it, or choose one when creating the playlist).
+- Removing a liked track from a list: the question now points at the heart you tapped.
+- A mix's name is shown on its page artwork.
+
+Stats
+- My Deezer Year: listening time in hours and minutes, key figures, your #1 artist, rankings in tabs, listening rhythm,
+  highlights and genres.
+
+MP3
+- Trim editor redesigned: big time readout, colored selection with handles in the theme color, time marks, fine
+  steppers, smooth play line. Drag the playhead along the track to listen from there.
+
+Settings
+- Appearance split into small groups (theme and icon, tab bar, full player, mini player, downloads), with short labels.
+- Your family and subscription are shown.
+- Build number shown next to the version.
+- Library tab icon redrawn.
+
+IMPROVEMENTS
+------------
+
+- Smoother full player: animations run on iOS's built-in effects, fewer redraws when opening lyrics or the queue,
+  play/pause no longer redraws the whole player, hidden parts are no longer prepared.
+- Full-width background prepared once per track, its blur prepared in advance instead of live.
+- Lighter Flow animation.
+- Downloads lists and queue rows only redrawn when they change.
+- Listens are sent at the end of each track (no longer held until the next track is prepared).
+- Track menu: "Add to queue" removed ("Play next" stays); "Play next" and download hidden for unavailable tracks.
+- Home covers reload in a larger size when their square grows.
+- Swiping a track row no longer rebuilds the whole row.
+
+FIXES
+-----
+
+- Full player: artwork and background no longer stay gray and black after coming back to the app; the player closes
+  even if iOS cuts its closing animation; next/previous while paused no longer makes the artwork overshoot; the big
+  title no longer jumps or overlaps the header around lyrics and queue; only one + button opens the playlist popover.
+- Mini player: its progress bar stays up to date under the full player.
+- Lyrics: no longer reloaded each time the player is reopened after a track change; quick taps on lyrics and queue no
+  longer leave a panel over the moving artwork.
+- Duplicate tracks: the copy you tap is the one that plays (search and lists with unavailable tracks).
+- Removing a track from a playlist removes it everywhere on screen.
+- Downloaded tracks later withdrawn by Deezer stay playable from their online page.
+- Track rows no longer stay shifted after two quick swipes.
+- Removing a track from the queue removes the right one, even if the queue moved meanwhile.
+- Playlist header: the copy-link button follows a change of visibility.
+- Search history: removing the last line fades it in place like the others.
+- Seeking before the saved session restarts is kept for the next launch.
+- Reordering Home keeps the place of Flow or Liked tracks moved to the Library (they came back last).
+- No more error message when Home refreshes on its own and fails.
+- Auto crop: the background always waits for the subject, it never stays centered under a shifted artwork.
+- The download menu of cards is translated.

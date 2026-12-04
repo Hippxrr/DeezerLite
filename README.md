@@ -1,6 +1,6 @@
 # 🎧 Deezer Lite · iOS
 
-![Version](https://img.shields.io/badge/version-2.6.7-a238ff)
+![Version](https://img.shields.io/badge/version-2.6.8-a238ff)
 ![iOS](https://img.shields.io/badge/iOS-17%2B-black?logo=apple)
 ![Swift](https://img.shields.io/badge/SwiftUI-native-F05138?logo=swift&logoColor=white)
 ![Rust](https://img.shields.io/badge/engine-Rust-B7410E?logo=rust&logoColor=white)
@@ -26,7 +26,7 @@ networking, the play queue and audio.
 |---|---|
 | Device | iPhone, iOS 17 or later |
 | Display name | Deezer (on purpose, for a familiar home screen; not the official app) |
-| Version | 2.6.7 |
+| Version | 2.6.8 |
 | Bundle ID | `com.hippxrr.deezerlite` |
 | UI | SwiftUI, Observation, Liquid Glass on iOS 26 |
 | Engine | Rust (2021 edition), bridged to Swift with UniFFI 0.29 |
@@ -60,7 +60,8 @@ networking, the play queue and audio.
   flat, the signal is left strictly untouched.
 - **Full player**: rises from the bottom of the screen and follows the finger when pulled down to close. Synced lyrics
   (Genius as an optional plain-text fallback, online only), track credits, sharing, blurred background taken from the
-  cover.
+  cover. Lyrics and the queue open like Apple Music: the artwork glides into the header thumbnail and the title rises
+  with it.
 - **Queue like Apple Music**: tracks already played ("History") sit above "Up Next" and show when scrolling up (can be
   hidden: "History in the queue" setting). Tap a track to play it, long press to move it, swipe left to remove it.
 - **Mini player**: swipe sideways to change track (the carousel follows the finger's speed and lands smoothly), tap
@@ -101,14 +102,15 @@ networking, the play queue and audio.
 
 - 🏠 **Home**: Flow, liked tracks, pinned playlists, albums and artists, then Deezer's recommendations grouped by
   category (recently played, new releases, mixes, "Mixes inspired by"…), each one can be toggled and reordered.
-  Genre cards open their own page.
+  Genre cards open their own page. The top of Home can be a list or a grid of 2, 3 or 4 squares per row.
 - 🔍 **Search**: results as you type, a featured artist with their latest release, tracks, albums, playlists and
   artists; search history. Tolerant matching: accents, punctuation and small typos are ignored, and the most followed
   artist wins among close names ("booskap" finds Booska-P).
 - 📚 **Library**: playlists, favorite albums and artists, your MP3s, downloads and stats.
 - 📄 **Playlist, album and mix pages**: an action bar under the header (heart for albums, search in the list, copy
   link, download with the space it will take, shuffle); pin, search and sort folded behind "…". A heart on every
-  track (removing a liked track asks first); albums show track numbers and split their discs (Disc 1, Disc 2…). A long
+  track (removing a liked track asks first); albums show their release date, track numbers and split their discs
+  (Disc 1, Disc 2…). A long
   press on a track opens its menu with a preview card.
 - 🎶 **Your playlists**: create one from the Library, add any track from its long press ("Add to a playlist", with
   "New playlist" right there), delete your own playlists after confirmation.
@@ -116,11 +118,12 @@ networking, the play queue and audio.
   release, the artist's own discography, a separate "Appears on" row for albums where they are featured (other
   artists' compilations are left out), similar artists.
 - ⏳ **Unreleased tracks**: shown greyed out with their release date, playable once they are out.
-- 📊 **Official stats**: Deezer's monthly recap (listening time, tracks, artists, genres) as a shareable image, and
-  the latest listens from Deezer's history.
-- 👨‍👩‍👧 **Family accounts**: profile picker at launch ("Who's listening?") and profile switching in settings.
-- 🎙 **Your own MP3s**: upload an MP3 to your Deezer account from the app, trim its start and end, edit its title,
-  artist and album, and add a cover.
+- 📊 **Official stats**: Deezer's monthly recap (listening time, tracks, artists, genres) as a shareable image,
+  My Deezer Year (listening time, #1 artist, rankings, rhythm, genres), and the latest listens from Deezer's history.
+- 👨‍👩‍👧 **Family accounts**: profile picker at launch ("Who's listening?") and profile switching in settings, where
+  the family and the subscription are shown.
+- 🎙 **Your own MP3s**: upload an MP3 to your Deezer account from the app, trim its start and end (drag the playhead
+  to listen from any point), edit its title, artist and album, and add a cover.
 
 ### Personalization
 
@@ -132,7 +135,8 @@ networking, the play queue and audio.
   apart on the right ("Search apart" setting).
 - **Settings** grouped by where they act (theme and icon, tab bar, full player, mini player, downloads), with short
   labels and no long explanations.
-- **Custom playlist covers**, cropped inside the app.
+- **Custom playlist covers**, cropped inside the app; on your own playlists they are sent to Deezer too (and can be
+  reset, or chosen when creating the playlist).
 - **Renamable liked tracks** (on the phone only).
 - **Page headers**: each main page shows its name with your profile picture, which opens the settings.
 - **Storage in settings**: space used by saved covers (with confirmation before erasing) and by downloads.
@@ -140,7 +144,8 @@ networking, the play queue and audio.
 ### Under the hood
 
 - **Listens reported to Deezer** like the official app (history, stats, "My Deezer Month"): a listen counts after
-  30 s, or 90 % of a shorter track.
+  30 s, or 90 % of a shorter track. Each listen carries the album, playlist, artist, Flow or mix it was started from,
+  so Deezer's "Recently played" follows what is played in the app.
 - **Cover repair**: when Deezer keeps the address of a deleted image, the album's current cover is found and
   remembered.
 - **Local copy** of home and library: shown instantly at launch, then refreshed.
@@ -367,7 +372,7 @@ profile also includes the CarPlay entitlement.
 
 ### Versioning
 
-The app version is fixed in the code: `MARKETING_VERSION` in `ios/project.yml`, currently **2.6.7**. A build made
+The app version is fixed in the code: `MARKETING_VERSION` in `ios/project.yml`, currently **2.6.8**. A build made
 on the Mac always carries that version, there is nothing to choose.
 
 ### If something goes wrong
