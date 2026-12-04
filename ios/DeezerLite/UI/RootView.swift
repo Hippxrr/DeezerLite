@@ -416,7 +416,6 @@ struct MainTabs: View {
     }
 
     var body: some View {
-        let _ = OpenLab.shared.saw("MainTabs") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         ZStack {
             tabs.modifier(UnderPlayer(pages: true))
                 // Ici plutôt qu'avec les autres réactions plus bas : ajoutée à cette longue chaîne, elle dépassait ce que le
@@ -630,32 +629,28 @@ extension View {
     func miniPlayerSpace() -> some View { modifier(MiniPlayerSpace()) }
 }
 
-/// Grand lecteur présenté par iOS. iOS 18 et plus : en zoom depuis le mini-lecteur, comme Apple Music (voir `PlayerZoom`).
-/// iOS 17 : il monte du bas de l'écran et y redescend, verticalement, avec les coins de l'écran ; tiré vers le bas, il suit
-/// le doigt (voir `PullState`). Les mouvements sont faits par iOS, hors de l'app : rien ne saccade, même lentement.
+/// Grand lecteur présenté par iOS : il monte du bas de l'écran et y redescend, verticalement, avec les coins de l'écran ;
+/// tiré vers le bas, il suit le doigt (voir `PullState`). Les mouvements sont faits par iOS, hors de l'app : rien ne
+/// saccade, même lentement. Avant, l'app le déplaçait elle-même, image par image.
 private struct PlayerCover: ViewModifier {
     @Environment(Player.self) private var player
-    /// iOS 17 : redonnée au lecteur, iOS ne la transmet pas à ce qu'il présente (voir `ZoomPresenter.phase`).
+    /// Phase de l'app, redonnée au lecteur : iOS ne la transmet pas à ce qu'il présente (même solution que pour les lignes
+    /// des listes, voir `RowEnvironment`). Avant, la pochette et le fond du lecteur ne voyaient pas le retour dans l'app :
+    /// vidés de la mémoire en arrière-plan, ils restaient gris et noir.
     @Environment(\.scenePhase) private var phase
 
     func body(content: Content) -> some View {
-        if #available(iOS 18, *) {
-            // Lu ici (pas seulement dans le présentateur) : ce modificateur, et lui seul, est refait à l'ouverture.
-            content.background(ZoomPresenter(player: player, open: player.showFullPlayer))
-        } else {
-            content.fullScreenCover(isPresented: Binding(get: { player.showFullPlayer }, set: { player.showFullPlayer = $0 })) {
-                PlayerScreen().environment(player).environment(\.scenePhase, phase)
-            }
+        content.fullScreenCover(isPresented: Binding(get: { player.showFullPlayer }, set: { player.showFullPlayer = $0 })) {
+            PlayerScreen().environment(player).environment(\.scenePhase, phase)
         }
     }
 }
 
-/// Le grand lecteur et ce qui s'affiche sur lui, quelle que soit sa présentation.
+/// Le grand lecteur et ce qui s'affiche sur lui.
 struct PlayerScreen: View {
     @Environment(Player.self) private var player
 
     var body: some View {
-        let _ = OpenLab.shared.saw("PlayerScreen") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         PlayerSheet()
             // Posés sur le lecteur aussi : posés seulement sur l'app, ils restaient cachés dessous.
             .toastOverlay()
@@ -670,12 +665,8 @@ struct PlayerScreen: View {
     }
 }
 
-/// Verre des pages « au repos » (sans réaction au doigt) pendant que le grand lecteur est ouvert, mais seulement une fois
-/// son animation d'ouverture finie. Avant, le verre de toutes les pages était reconfiguré dès la première image de
-/// l'animation (à-coup à l'ouverture). Les appuis sur les pages sont déjà bloqués dès l'ouverture (`allowsHitTesting`).
 /// Pages et mini-lecteur sous le grand lecteur. Lu ici, pas dans `MainTabs` : avant, ouvrir ou fermer le lecteur
-/// refaisait tout `MainTabs` (onglets compris), environ 15 ms au moment de l'appui avant que le zoom parte (diagnostic du
-/// 5 décembre), et sans doute une bonne part des 35 ms au début de la fermeture.
+/// refaisait tout `MainTabs` (onglets compris), environ 15 ms au moment de l'appui (diagnostic du 5 décembre).
 private struct UnderPlayer: ViewModifier {
     @Environment(Player.self) private var player
     /// Les pages (sinon le mini-lecteur flottant).
@@ -697,6 +688,9 @@ private struct UnderPlayer: ViewModifier {
     }
 }
 
+/// Verre des pages « au repos » (sans réaction au doigt) pendant que le grand lecteur est ouvert, mais seulement une fois
+/// son animation d'ouverture finie. Avant, le verre de toutes les pages était reconfiguré dès la première image de
+/// l'animation (à-coup à l'ouverture). Les appuis sur les pages sont déjà bloqués dès l'ouverture (`allowsHitTesting`).
 private struct GlassCalm: ViewModifier {
     let open: Bool
     @State private var calm = false
@@ -706,12 +700,11 @@ private struct GlassCalm: ViewModifier {
             .environment(\.glassReactsToTouch, !calm)
             .task(id: open) {
                 // Après la fin du ressort d'ouverture (~0,6 s) : à 450 ms, le lecteur bougeait encore et cette mise à jour de
-                // toutes les pages freinait ses dernières images. Fermeture : après le zoom qui le fait rentrer dans le
-                // mini-lecteur (~0,4 s), marqué fermé dès son début ; la mise à jour de la fermeture coûtait environ 100 ms
-                // (vidéo du 4 décembre), elle aurait figé ce zoom. Les appuis, eux, reviennent tout de suite.
+                // toutes les pages freinait ses dernières images. Fermeture : après sa descente (~0,4 s) ; la mise à jour de
+                // la fermeture coûtait environ 100 ms (vidéo du 4 décembre), elle aurait figé la descente. Les appuis, eux,
+                // reviennent tout de suite.
                 try? await Task.sleep(for: .milliseconds(open ? 700 : 500))
-                // Zoom d'ouverture pas fini (il dure environ 1 s), ou lecteur tiré vers le bas : une fois immobile à sa place
-                // (voir `PullState.waitStill`).
+                // Lecteur tiré vers le bas : une fois immobile à sa place (voir `PullState.waitStill`).
                 if open { await PullState.waitStill() }
                 if !Task.isCancelled { calm = open }
             }

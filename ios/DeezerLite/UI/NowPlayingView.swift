@@ -84,8 +84,7 @@ private struct HeadStartSpring: CustomAnimation {
     }
 
     func animate<V: VectorArithmetic>(value: V, time: TimeInterval, context: inout AnimationContext<V>) -> V? {
-        OpenLab.springFrame(time) // diagnostic (voir `OpenLab`)
-        return base.animate(value: value, time: time + skip, context: &context)
+        base.animate(value: value, time: time + skip, context: &context)
     }
 
     func velocity<V: VectorArithmetic>(value: V, time: TimeInterval, context: AnimationContext<V>) -> V? {
@@ -154,8 +153,6 @@ struct MiniPlayer: View {
     /// Un appui ouvre le grand lecteur, dans toute la forme de la bulle.
     private func opensPlayer<V: View, S: Shape>(_ view: V, _ shape: S) -> some View {
         view
-            // Départ et arrivée du zoom vers le grand lecteur (voir `PlayerZoom`), à la taille de la bulle.
-            .background(ZoomSourceMark())
             .contentShape(shape)
             .onTapGesture { player.showFullPlayer = true }
             .accessibilityAction(named: tr("Ouvrir le lecteur")) { player.showFullPlayer = true }
@@ -163,7 +160,6 @@ struct MiniPlayer: View {
 
     @ViewBuilder
     var body: some View {
-        let _ = OpenLab.shared.saw("MiniPlayer") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         if inBar {
             opensPlayer(
                 row
@@ -228,11 +224,7 @@ private struct MiniCarousel: View {
                 .contentShape(Rectangle())
                 .gesture(swipe(width: width))
         }
-        .onChange(of: swiping) { _, on in
-            guard !on else { return }
-            OpenLab.shared.slideReleased() // diagnostic (voir `OpenLab`) : geste annulé par iOS, sans `onEnded`
-            slide.recover { steps.settle(slide: slide, player: player) }
-        }
+        .onChange(of: swiping) { _, on in if !on { slide.recover { steps.settle(slide: slide, player: player) } } }
     }
 
     private func swipe(width: CGFloat) -> some Gesture {
@@ -242,10 +234,8 @@ private struct MiniCarousel: View {
                 if slide.axis == nil {
                     steps.interrupt(slide: slide)
                     slide.axis = abs(v.translation.width) > abs(v.translation.height) ? .horizontal : .vertical
-                    if slide.axis == .horizontal { OpenLab.shared.slideBegan() } // diagnostic (voir `OpenLab`)
                 }
                 guard slide.axis == .horizontal else { return }
-                OpenLab.shared.slideMoved() // diagnostic (voir `OpenLab`)
                 let base = steps.base(player)
                 let blocked = (v.translation.width < 0 && !player.queue.indices.contains(base + 1))
                     || (v.translation.width > 0 && !player.queue.indices.contains(base - 1))
@@ -256,7 +246,6 @@ private struct MiniCarousel: View {
                 let horizontal = slide.axis == .horizontal
                 slide.axis = nil
                 guard horizontal else { steps.settle(slide: slide, player: player); return }
-                OpenLab.shared.slideReleased() // diagnostic (voir `OpenLab`)
                 let base = steps.base(player)
                 let fling = v.predictedEndTranslation.width
                 let forward = fling < -width * 0.35 && player.queue.indices.contains(base + 1)
@@ -470,11 +459,10 @@ struct ProgressLine: View {
     let fill: Color
 
     var body: some View {
-        // Arrêtée tant que le grand lecteur est ouvert : il couvre le mini-lecteur, laissé à l'écran dessous (voir
-        // `PlayerZoom`), qui sinon refaisait son verre 2 fois par seconde pour rien. À la fermeture, elle repart à la bonne
-        // place dès la première image, sans « rattraper » (pas d'animation pendant la lecture). Nouveau titre : nouvelle
-        // barre, sans glissement depuis l'ancien.
-        TimelineView(.animation(minimumInterval: 0.5, paused: !player.status.playing || player.showFullPlayer)) { ctx in
+        // Toujours à jour, même cachée (2 lectures par seconde) : en tirant le grand lecteur vers le bas, le mini-lecteur se
+        // voit dessous, sa barre déjà à la bonne place. Arrêtée pendant que le lecteur était ouvert (essai du zoom), elle y
+        // restait à la position de l'ouverture. Nouveau titre : nouvelle barre, sans glissement depuis l'ancien.
+        TimelineView(.animation(minimumInterval: 0.5, paused: !player.status.playing)) { ctx in
             let total = max(Double(player.status.durationMs) / 1000, 1)
             let fraction = min(max(player.position(at: ctx.date) / total, 0), 1)
             ZStack(alignment: .leading) {
@@ -650,13 +638,11 @@ final class PullState {
     /// (voir `waitStill`).
     static var moving = false
 
-    /// Attend que le lecteur soit immobile à sa place, zoom d'ouverture fini (vérifié toutes les 0,1 s). Avant, la file
-    /// d'attente (environ 60 ms) et la mise au repos du verre des pages, prévues 0,7 s après l'ouverture, tombaient en plein
-    /// glissement quand on tirait le lecteur juste après l'avoir ouvert (vidéo du 4 décembre), et en pleine fin du zoom,
-    /// qui dure environ 1 s : file 30 à 40 ms et verre 15 ms, 4 et 1 images sautées à chaque ouverture (diagnostic du
-    /// 5 décembre).
+    /// Attend que le lecteur soit immobile à sa place (vérifié toutes les 0,1 s). Avant, la file d'attente (environ 60 ms)
+    /// et la mise au repos du verre des pages, prévues 0,7 s après l'ouverture, tombaient en plein glissement quand on
+    /// tirait le lecteur juste après l'avoir ouvert (vidéo du 4 décembre).
     static func waitStill() async {
-        while moving || PlayerZoom.opening, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+        while moving, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
     }
 
     /// Lecteur tiré par le doigt : vertical seulement, jamais au-dessus de sa place.
@@ -724,7 +710,6 @@ struct PlayerSheet: View {
     private let screen = PlayerSheet.screenInsets()
 
     var body: some View {
-        let _ = OpenLab.shared.saw("PlayerSheet") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         NowPlayingView(pull: pull)
             .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: screen.top) }
             .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: screen.bottom) }
@@ -737,18 +722,7 @@ struct PlayerSheet: View {
             // Fond transparent : l'app reste visible dessous quand on tire le lecteur vers le bas.
             .presentationBackground(.clear)
             // Fermé sans le geste (navigation, VoiceOver) : il redescend avec les coins de l'écran.
-            // Zoom d'iOS : c'est lui qui arrondit le lecteur en le faisant rentrer dans le mini-lecteur.
-            .onChange(of: player.showFullPlayer) { _, open in if !open, !PlayerZoom.native { pull.round(true) } }
-            // Petit trait sous l'heure, comme Apple Music : un appui ferme toujours le lecteur, même si le geste ne passe pas.
-            .overlay(alignment: .top) {
-                Capsule().fill(.white.opacity(0.35))
-                    .frame(width: 36, height: 5)
-                    .frame(width: 100, height: 24)
-                    .contentShape(Rectangle())
-                    .onTapGesture { player.showFullPlayer = false }
-                    .padding(.top, screen.top - 2)
-                    .ignoresSafeArea()
-            }
+            .onChange(of: player.showFullPlayer) { _, open in if !open { pull.round(true) } }
     }
 }
 
@@ -783,8 +757,6 @@ private struct SheetHandle: UIViewRepresentable {
             pull.view = sheet
             // Nouvelle ouverture : rien ne bouge encore (un ressort coupé par la fermeture n'a pas pu le dire).
             PullState.moving = false
-            // Zoom d'iOS (18 et plus) : c'est lui qui arrondit le lecteur pendant qu'il grandit depuis le mini-lecteur.
-            guard !PlayerZoom.native else { return }
             // Coins arrondis pendant qu'il monte, droits une fois en place (voir `PullState.round`).
             pull.round(true)
             if let transition = presented.transitionCoordinator {
@@ -864,7 +836,6 @@ struct NowPlayingView: View {
     @State private var controlsTop: CGFloat = 0
     @State private var headerBottom: CGFloat = 21 + NowPlayingView.thumb + 14
     var body: some View {
-        let _ = OpenLab.shared.saw("NowPlayingView") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         GeometryReader { geo in
             // Pochette normale presque bord à bord, comme Apple Music (avant : 48 pt de marge, 42 % de la hauteur au plus).
             let side = min(geo.size.width - 40, geo.size.height * 0.46)
@@ -903,7 +874,7 @@ struct NowPlayingView: View {
                     compactHeader
                         // Pas pendant son départ (il descend) : la file aurait changé de taille à chaque image.
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).maxY } action: {
-                            if panel != .cover { OpenLab.shared.measured("headerBottom", headerBottom, $0); headerBottom = $0 }
+                            if panel != .cover { headerBottom = $0 }
                         }
                         .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.1).delay(0.24)),
                                                 removal: .carried(titleTop - 93, fade: .easeIn(duration: 0.066))))
@@ -931,12 +902,12 @@ struct NowPlayingView: View {
                     } else {
                         // Place de la pochette (posée par-dessus, voir plus haut) : mesurée pour l'y mettre.
                         Color.clear.frame(height: side)
-                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { OpenLab.shared.measured("coverTop", coverTop, $0); coverTop = $0 }
+                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: { coverTop = $0 }
                             .allowsHitTesting(false)
                     }
                     // Son bas est le haut du titre : mesuré ici, à l'abri du déplacement du titre (voir plus bas).
                     Spacer(minLength: 8)
-                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).maxY } action: { OpenLab.shared.measured("titleTop", titleTop, $0); titleTop = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).maxY } action: { titleTop = $0 }
                 }
                 // Toujours là, sans hauteur avec paroles ou file (posé au-dessus des commandes, invisible). Comme Apple Music
                 // (mesuré image par image) : il monte avec la pochette vers l'en-tête en s'effaçant, au même ressort ; au
@@ -978,7 +949,7 @@ struct NowPlayingView: View {
                 // changeait la mesure et refaisait tout le lecteur une fois de plus (vu au diagnostic), et la file changeait
                 // de taille en partant.
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).minY } action: {
-                    if panel != .cover || controlsTop == 0 { OpenLab.shared.measured("controlsTop", controlsTop, $0); controlsTop = $0 }
+                    if panel != .cover || controlsTop == 0 { controlsTop = $0 }
                 }
             }
             .padding(.horizontal, 26)
@@ -1003,7 +974,7 @@ struct NowPlayingView: View {
         .task {
             try? await Task.sleep(for: .seconds(0.7))
             await PullState.waitStill()
-            if !Task.isCancelled, panel == .cover, heldActive == nil { queueReady = true; OpenLab.shared.note("file préparée") } // diagnostic (voir `OpenLab`)
+            if !Task.isCancelled, panel == .cover, heldActive == nil { queueReady = true }
         }
         .foregroundStyle(.white)
         .contentShape(Rectangle())
@@ -1013,8 +984,6 @@ struct NowPlayingView: View {
         .accessibilityAction(.escape) { player.showFullPlayer = false }
         // VoiceOver : fermeture proposée dans les actions (avant, seul le geste d'échappement à deux doigts la permettait).
         .accessibilityAction(named: Text(tr("Fermer le lecteur"))) { player.showFullPlayer = false }
-        // Geste d'iOS : file ou paroles ouvertes, pas de fermeture en tirant vers le bas (la liste défile).
-        .onChange(of: panel, initial: true) { _, now in PlayerZoom.closable = now == .cover }
     }
 
     /// File d'attente, toujours à sa place une fois prête (voir `queueReady`). Au retour, elle descend avec la pochette et
@@ -1477,15 +1446,6 @@ private struct PullToClose: ViewModifier {
     @GestureState private var pulling = false
 
     func body(content: Content) -> some View {
-        // Zoom d'iOS (18 et plus) : c'est son geste qui ferme ; le nôtre n'est pas posé, pour ne pas lui disputer le doigt.
-        if PlayerZoom.native {
-            content
-        } else {
-            pullable(content)
-        }
-    }
-
-    private func pullable(_ content: Content) -> some View {
         content
             .gesture(
                 DragGesture(minimumDistance: 8, coordinateSpace: .global)
@@ -1633,7 +1593,6 @@ private struct SkipArrows: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let _ = OpenLab.shared.saw("SkipArrows") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         Color.clear
             .frame(width: Self.arrow.width * 2, height: Self.arrow.height)
             .overlay(alignment: .leading) {
@@ -1928,7 +1887,6 @@ private struct Backdrop: View {
     }
 
     var body: some View {
-        let _ = OpenLab.shared.saw("Backdrop") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         ZStack {
             Color.black
             ZStack {
@@ -2061,7 +2019,6 @@ private struct CoverCarousel: View {
     }
 
     var body: some View {
-        let _ = OpenLab.shared.saw("CoverCarousel") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         let base = steps.base(player)
         let active = heldActive ?? (player.isPlaying || player.loading)
         let slots = [(-1, steps.neighbor(player, -1)), (0, steps.current(player)), (1, steps.neighbor(player, 1))]
@@ -2110,7 +2067,7 @@ private struct CoverCarousel: View {
         .contentShape(Rectangle())
         // Annulé dès que le doigt glisse : le défilement des pochettes et le geste de fermeture restent prioritaires.
         .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in onLongPress() })
-        .modifier(CoverPanGesture(drag: drag, onChanged: sideMoved, onEnded: sideEnded))
+        .gesture(drag)
         .onChange(of: dragging) { _, on in
             if !on { slide.recover { pull.recover(); steps.settle(slide: slide, player: player) } }
         }
@@ -2150,24 +2107,6 @@ private struct CoverCarousel: View {
         }
     }
 
-    /// Glissement de côté du geste UIKit (zoom d'iOS, voir `SidePan`).
-    private func sideMoved(_ x: CGFloat) {
-        if slide.axis == nil {
-            steps.interrupt(slide: slide)
-            slide.axis = .horizontal
-        }
-        follow(x)
-    }
-
-    private func sideEnded(fling: CGFloat, velocity: CGFloat, cancelled: Bool) {
-        guard !cancelled else {
-            slide.recover { steps.settle(slide: slide, player: player) }
-            return
-        }
-        slide.axis = nil
-        release(fling: fling, velocity: velocity)
-    }
-
     /// Pochettes qui suivent le doigt. Pas de voisine de ce côté : résistance élastique.
     private func follow(_ width: CGFloat) {
         let blocked = (width > 0 && steps.neighbor(player, -1) == nil) || (width < 0 && steps.neighbor(player, 1) == nil)
@@ -2189,22 +2128,6 @@ private struct CoverCarousel: View {
 
 }
 
-/// Glissement des pochettes : avec le zoom d'iOS, un geste UIKit qui ne démarre qu'à l'horizontale (voir `SidePan`) ;
-/// sinon (iOS 17) celui de SwiftUI, qui ferme aussi le lecteur vers le bas.
-private struct CoverPanGesture<G: Gesture>: ViewModifier {
-    let drag: G
-    let onChanged: (CGFloat) -> Void
-    let onEnded: (CGFloat, CGFloat, Bool) -> Void
-
-    func body(content: Content) -> some View {
-        if #available(iOS 18, *) {
-            content.gesture(SidePan(onChanged: onChanged, onEnded: onEnded))
-        } else {
-            content.gesture(drag)
-        }
-    }
-}
-
 /// Barre de progression : fine au repos, plus épaisse sous le doigt ; le saut n'est envoyé qu'au lâcher.
 /// Elle glisse en continu (voir `ProgressLine`) au lieu d'avancer seconde par seconde ; lecteur fermé, elle ne tourne
 /// pas (elle repart à l'ouverture, directement à la bonne position, sans être refaite : moins de travail au moment où le
@@ -2216,7 +2139,6 @@ struct ScrubBar: View {
     @GestureState private var dragging: Double?
 
     var body: some View {
-        let _ = OpenLab.shared.saw("ScrubBar") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         TimelineView(.animation(minimumInterval: 0.5, paused: dragging != nil || !player.status.playing || !player.showFullPlayer)) { ctx in
             let total = max(Double(player.status.durationMs) / 1000, 1)
             let shown = min(dragging ?? player.position(at: ctx.date), total)
@@ -2490,7 +2412,6 @@ private struct QueuePanel: View, Equatable {
     nonisolated static func == (a: QueuePanel, b: QueuePanel) -> Bool { true }
 
     var body: some View {
-        let _ = OpenLab.shared.saw("QueuePanel") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         // Pochettes réparées suivies ici : leurs lignes sont alors refaites (la liste d'iOS ne les suit pas elle-même).
         QueueList(player: player, rows: rows, current: player.queueIndex, fixes: player.coverFixes.count, history: showHistory)
     }
@@ -2830,7 +2751,6 @@ private struct LyricsPanel: View {
     @State private var share: LyricsShareRequest?
 
     var body: some View {
-        let _ = OpenLab.shared.saw("LyricsPanel") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         Group {
             if !loaded {
                 ProgressView().tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)

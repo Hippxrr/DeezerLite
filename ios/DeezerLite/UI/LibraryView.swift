@@ -488,13 +488,6 @@ struct SettingsView: View {
         }
         lecture
         account
-        // Temporaire : à retirer avec `OpenLab`.
-        group(tr("Diagnostic")) {
-            NavigationLink { OpenLabView() } label: {
-                row("speedometer", tr("Diagnostic de fluidité")) { chevron }
-            }
-            .buttonStyle(.plain)
-        }
     }
 
     /// Langue de l'app : changée tout de suite, sans relancer.

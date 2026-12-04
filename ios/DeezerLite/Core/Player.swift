@@ -97,10 +97,7 @@ final class Player {
     /// Identifiants des titres aimés (pas les fiches : elles restent dans Rust).
     private(set) var lovedIds: Set<Int64> = []
     var showFullPlayer = false {
-        didSet {
-            if showFullPlayer, !oldValue { OpenLab.shared.opened() } // diagnostic (voir `OpenLab`)
-            syncCurrentId()
-        }
+        didSet { syncCurrentId() }
     }
     /// Grand lecteur présenté par-dessus l'app : ce qui s'ouvre depuis lui doit s'ouvrir sur lui.
     var coverShown: Bool { showFullPlayer }
@@ -109,8 +106,8 @@ final class Player {
     @ObservationIgnored private var currentIdPending: Int64?
     /// Lignes de titres sous le grand lecteur : mises à jour 0,6 s après le changement de titre, une fois la pochette arrivée
     /// à sa place (avant, toutes les lignes affichées étaient redessinées à chaque titre, pendant le glissement des
-    /// pochettes) ; une rafale de titres n'en fait qu'une. Avant, seulement à la fermeture : les pages restent sous le
-    /// lecteur (voir `PlayerZoom`), et en le tirant vers le bas on voyait encore l'ancien titre marqué en cours.
+    /// pochettes) ; une rafale de titres n'en fait qu'une. Avant, seulement à la fermeture : les pages restent visibles sous
+    /// le lecteur, et en le tirant vers le bas on voyait encore l'ancien titre marqué en cours.
     private func syncCurrentId() {
         let id = current?.id
         // Même titre réécrit (qualité, feats) : la mise à jour prévue reste à sa place.
