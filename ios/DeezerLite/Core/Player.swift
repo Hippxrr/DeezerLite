@@ -942,8 +942,23 @@ final class Player {
             .map { $0.element }
     }
 
-    /// Nouvel ordre complet (écran « Réorganiser l'accueil »).
+    /// Nouvel ordre complet (écran « Réorganiser l'accueil »). Éléments absents de l'écran (Flow ou Titres aimés dans la
+    /// Bibliothèque, épinglés d'un autre profil) : gardés à leur place, comme pour la Bibliothèque (voir `setLibraryOrder`).
+    /// Avant, ils perdaient leur rang : Flow remis sur l'accueil arrivait en dernier.
     func setHomeOrder(_ ids: [String]) {
+        var merged = ids
+        for (i, id) in homeOrder.enumerated() where !ids.contains(id) {
+            merged.insert(id, at: min(i, merged.count))
+        }
+        saveHomeOrder(merged)
+    }
+
+    /// Épinglé retiré : il quitte l'ordre (pas par `setHomeOrder`, qui le remettrait à sa place).
+    private func forgetHomeItem(_ id: String) {
+        if homeOrder.contains(id) { saveHomeOrder(homeOrder.filter { $0 != id }) }
+    }
+
+    private func saveHomeOrder(_ ids: [String]) {
         homeOrder = ids
         UserDefaults.standard.set(ids, forKey: "homeOrder")
     }
@@ -1073,7 +1088,7 @@ final class Player {
         if let i = pins.firstIndex(where: { $0.matches(card) }) {
             let removed = HomeItem.pin(pins[i]).id
             pins.remove(at: i)
-            if homeOrder.contains(removed) { setHomeOrder(homeOrder.filter { $0 != removed }) }
+            forgetHomeItem(removed)
             showToast(tr("Retiré de l'accueil"))
         } else {
             pins.append(Pin(card))
@@ -1926,7 +1941,9 @@ final class Player {
         if !reco.anyVisible { home = nil }
     }
 
-    func loadHome(force: Bool) async {
+    /// `quiet` : relu de lui-même (écoute reçue), un échec ne s'affiche pas ; avant, un message d'erreur apparaissait alors
+    /// que rien n'avait été demandé. L'accueil affiché reste.
+    func loadHome(force: Bool, quiet: Bool = false) async {
         guard sessionReady, reco.anyVisible, force || !refreshed.contains("home") else { return }
         // Hors ligne : rien n'est demandé (l'erreur s'afficherait à chaque visite) ; sans copie, « Réessayer » s'affiche.
         guard force || networkSignature != "none" else { if home == nil { setLoadFailed("home", true) }; return }
@@ -1934,7 +1951,11 @@ final class Player {
         setLoadFailed("home", false)
         await once("home#\(gen)", fresh: force) {
             // En cas d'erreur, la copie affichée reste. Profil changé entre-temps : réponse ignorée.
-            let fresh = await self.load(nil as [Shelf]?, { try await $0.home(fresh: force) })
+            let fresh: [Shelf]? = if quiet {
+                try? await self.core?.home(fresh: force)
+            } else {
+                await self.load(nil as [Shelf]?, { try await $0.home(fresh: force) })
+            }
             guard gen == self.profileGeneration else { return }
             if let fresh {
                 self.home = fresh
@@ -1955,7 +1976,7 @@ final class Player {
     private func listened() {
         listenEpoch &+= 1
         guard reco.enabled, !reco.hidden.contains("recent") else { return }
-        Task { await loadHome(force: true) }
+        Task { await loadHome(force: true, quiet: true) }
     }
 
     /// Accueil (« home ») ou rubrique de la bibliothèque (« library0 »…) en échec : sans copie à afficher, l'écran
@@ -2970,7 +2991,7 @@ final class Player {
             if let i = pins.firstIndex(where: { $0.matches(card) }) {
                 let removed = HomeItem.pin(pins[i]).id
                 pins.remove(at: i)
-                if homeOrder.contains(removed) { setHomeOrder(homeOrder.filter { $0 != removed }) }
+                forgetHomeItem(removed)
                 Pin.save(pins)
             }
             library[0]?.removeAll { $0.kind == "playlist" && $0.id == card.id }

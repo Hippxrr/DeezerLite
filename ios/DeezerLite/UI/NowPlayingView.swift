@@ -2821,13 +2821,15 @@ private struct LyricsPanel: View {
             lyrics = nil
             if let track = player.current, track.id != 0 {
                 // Interrompu (arrière-plan, autre titre) : rien n'est affiché (les paroles de l'ancien titre remplaçaient
-                // celles du nouveau), refait au prochain affichage.
+                // celles du nouveau), refait au prochain affichage. Repère effacé seulement s'il est encore le sien : la
+                // demande continue après l'interruption, et avant, en finissant, elle effaçait celui du titre suivant (ses
+                // paroles rechargées à chaque réouverture du lecteur, liste remise en haut).
                 do {
                     let found = try await player.lyrics(track)
-                    if Task.isCancelled { shownFor = nil; return }
+                    if Task.isCancelled { if shownFor == key { shownFor = nil }; return }
                     lyrics = found
                 } catch {
-                    if Task.isCancelled { shownFor = nil; return }
+                    if Task.isCancelled { if shownFor == key { shownFor = nil }; return }
                     failed = true
                 }
             }
