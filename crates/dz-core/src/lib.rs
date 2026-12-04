@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use dz_api::{format_label, Cipher, DeezerClient, DeezerError, Quality, TrackInfo};
+use dz_api::{format_label, Cipher, DeezerClient, DeezerError, ListenContext, Quality, TrackInfo};
 use dz_audio::{Engine, EngineEvent, MediaSource, Shared};
 use dz_offline::{OfflineStore, PendingListen};
 use dz_stream::{ChunkDecryptor, Passthrough, StreamCancel, StreamReader};
@@ -46,10 +46,10 @@ pub type DecryptorFactory = Arc<dyn Fn(i64) -> Option<Arc<dyn ChunkDecryptor>> +
 
 #[derive(Debug, Clone)]
 pub enum PlayerCmd {
-    /// Lance une file de titres (les infos affichables voyagent avec : pas de requête par titre).
-    PlayQueue { tracks: Vec<TrackInfo>, index: usize },
+    /// Lance une file de titres (les infos affichables voyagent avec : pas de requête par titre), lancée depuis `context`.
+    PlayQueue { tracks: Vec<TrackInfo>, index: usize, context: Option<ListenContext> },
     /// Lance le Flow : une file « infinie » qui se renouvelle toute seule (Deezer n'en renvoie que 12 à la fois).
-    PlayFlow { tracks: Vec<TrackInfo> },
+    PlayFlow { tracks: Vec<TrackInfo>, context: Option<ListenContext> },
     /// (interne) Nouveaux titres du Flow reçus en arrière-plan ; liste vide = la demande a échoué.
     FlowMore { tracks: Vec<TrackInfo> },
     /// (interne) Fiche complète d'un titre redemandée en arrière-plan (tous les artistes crédités).
@@ -247,6 +247,7 @@ pub fn spawn_player(
         api, decryptors, offline, engine, events, changed, snap: snapshot,
         quality: Quality::Flac, shuffle: false, repeat: RepeatMode::Off, original: Vec::new(), rng: seed(), prefetched_idx: None, retries: 0, recover_at: None, queue: Vec::new(), index: 0, infos: HashMap::new(), prefetched: None, enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(), covers_checked: std::collections::HashSet::new(),
         formats: HashMap::new(), listen: None, restart: false, reload_id: None, end_listen: false, no_listen_for: None, streams: Vec::new(),
+        context: None, added: std::collections::HashSet::new(),
     };
     tokio::spawn(actor.run(rx, erx));
     handle
@@ -301,6 +302,10 @@ struct Actor {
     /// sur le même thread : une lecture bloquée sur un réseau figé le rendait sourd (suivant, stop) jusqu'à ~1 min.
     /// Ils sont annulés quand ils sont remplacés ou arrêtés, ce qui rend la main au moteur tout de suite.
     streams: Vec<(i64, StreamCancel)>,
+    /// D'où la file a été lancée (voir `ListenContext`), donné à chacune de ses écoutes.
+    context: Option<ListenContext>,
+    /// Titres ajoutés à la file à la main : ils ne viennent pas de `context` (le lecteur web les envoie sans lui non plus).
+    added: std::collections::HashSet<i64>,
 }
 
 /// Une écoute : le titre, quand elle a commencé, combien de temps le son a réellement joué.
@@ -323,6 +328,7 @@ struct Listen {
     user: u64,
     /// Position dans le titre à la dernière observation : un son bloqué (réseau lent) ne compte pas comme écouté.
     last_pos: u64,
+    context: Option<ListenContext>,
 }
 
 /// Pendant la lecture, l'écoute en cours est mise de côté sur le disque à cet intervalle : si l'app est fermée en plein
@@ -367,6 +373,7 @@ impl Listen {
             started_at: self.started_at,
             listened_s: self.played.as_secs(),
             user_id: if self.user != 0 { self.user } else { current_user(self.generation) },
+            context: self.context.clone(),
         }
     }
 }
@@ -427,7 +434,7 @@ async fn send_listen(api: Arc<DeezerClient>, store: Option<OfflineStore>, mut li
         return false;
     }
     listen.user_id = api.session().await.map_or(0, |s| s.user_id);
-    match api.log_listen(listen.track_id, &listen.format, listen.started_at, listen.listened_s, listen.user_id).await {
+    match api.log_listen(listen.track_id, &listen.format, listen.started_at, listen.listened_s, listen.user_id, listen.context.as_ref()).await {
         Ok(()) => {
             if let Some(store) = store {
                 flush_listens(api, store).await;
@@ -485,7 +492,7 @@ async fn flush_listens(api: Arc<DeezerClient>, store: OfflineStore) -> bool {
             if store.generation() != generation || api.session().await.map(|s| s.user_id) != Some(me) {
                 continue 'flush;
             }
-            match api.log_listen(listen.track_id, &listen.format, listen.started_at, listen.listened_s, me).await {
+            match api.log_listen(listen.track_id, &listen.format, listen.started_at, listen.listened_s, me, listen.context.as_ref()).await {
                 Err(e) if not_delivered(&e) => return sent, // toujours pas de réseau : la suite attend
                 // Envoyée, ou refusée par Deezer (inutile de la garder). Si elle ne peut pas être retirée (disque plein),
                 // on s'arrête : la renvoyer en boucle la compterait plusieurs fois.
@@ -718,7 +725,8 @@ impl Actor {
         if let Some(format) = self.formats.get(&cur).filter(|_| cur > 0 && cur != LOCAL_ID && self.no_listen_for != Some(cur)) {
             let started_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             let duration_s = self.infos.get(&cur).map_or(0, |i| i.duration_s);
-            self.listen = Some(Listen { id: cur, format: format.clone(), started_at, played: Duration::ZERO, last: now, playing, generation, saved_at: None, duration_s, user: listener, last_pos: pos });
+            let context = if self.added.contains(&cur) { None } else { self.context.clone() };
+            self.listen = Some(Listen { id: cur, format: format.clone(), started_at, played: Duration::ZERO, last: now, playing, generation, saved_at: None, duration_s, user: listener, last_pos: pos, context });
         }
     }
 
@@ -820,11 +828,11 @@ impl Actor {
 
     async fn on_cmd(&mut self, cmd: PlayerCmd) {
         match cmd {
-            PlayerCmd::PlayFlow { tracks } => {
+            PlayerCmd::PlayFlow { tracks, context } => {
                 if tracks.is_empty() {
                     return;
                 }
-                Box::pin(self.on_cmd(PlayerCmd::PlayQueue { tracks, index: 0 })).await;
+                Box::pin(self.on_cmd(PlayerCmd::PlayQueue { tracks, index: 0, context })).await;
                 self.set_flow(true); // après PlayQueue, qui remet le drapeau à zéro
             }
             PlayerCmd::Enrich { info } => self.apply_enrich(info),
@@ -873,10 +881,12 @@ impl Actor {
                 self.emit_edit(QueueEdit::Insert { at, tracks: added, index: self.index });
                 self.enrich_ahead(); // titres ajoutés (suite du Flow, ajout à la file)
             }
-            PlayerCmd::PlayQueue { tracks, index } => {
+            PlayerCmd::PlayQueue { tracks, index, context } => {
                 if tracks.is_empty() {
                     return;
                 }
+                self.context = context;
+                self.added.clear();
                 self.set_flow(false);
                 self.index = index.min(tracks.len() - 1);
                 self.queue = tracks.iter().map(|t| t.id).collect();
@@ -897,9 +907,10 @@ impl Actor {
                     return;
                 }
                 if self.queue.is_empty() {
-                    return Box::pin(self.on_cmd(PlayerCmd::PlayQueue { tracks, index: 0 })).await;
+                    return Box::pin(self.on_cmd(PlayerCmd::PlayQueue { tracks, index: 0, context: None })).await;
                 }
                 let ids: Vec<i64> = tracks.iter().map(|t| t.id).collect();
+                self.added.extend(ids.iter().copied());
                 self.seed_infos(tracks);
                 let at = if next { (self.index + 1).min(self.queue.len()) } else { self.queue.len() };
                 self.queue.splice(at..at, ids.iter().copied());
@@ -1788,6 +1799,8 @@ mod tests {
             end_listen: false,
             no_listen_for: None,
             streams: Vec::new(),
+            context: None,
+            added: std::collections::HashSet::new(),
         }
     }
 
@@ -2106,10 +2119,12 @@ mod tests {
         let l = Listen {
             id: 5, format: "FLAC".into(), started_at: 1000, played: Duration::from_secs(95),
             last: Instant::now(), playing: false, generation: 0, saved_at: None, duration_s: 200, user: 0, last_pos: 0,
+            context: ListenContext::from_page("album", 302127),
         };
         CURRENT_USER.store(42, Ordering::Release);
         let p = l.pending();
         assert_eq!((p.track_id, p.format.as_str(), p.started_at, p.listened_s, p.user_id), (5, "FLAC", 1000, 95, 42));
+        assert_eq!(p.context.map(|c| (c.t, c.id)), Some(("album_page".into(), "302127".into())), "origine gardée avec l'écoute");
         // Profil changé ensuite : l'écoute faite garde le sien (la vidange n'envoie que celles du profil ouvert).
         CURRENT_USER.store(7, Ordering::Release);
         assert_eq!(p.user_id, 42);
@@ -2117,8 +2132,8 @@ mod tests {
         let l = Listen { user: 42, ..l };
         assert_eq!(l.pending().user_id, 42);
         assert!(l.counts());
-        assert!(!Listen { played: Duration::from_secs(29), format: l.format.clone(), ..l }.counts());
-        assert!(Listen { played: Duration::from_secs(18), duration_s: 20, ..l }.counts());
+        assert!(!Listen { played: Duration::from_secs(29), format: l.format.clone(), context: None, ..l }.counts());
+        assert!(Listen { played: Duration::from_secs(18), duration_s: 20, context: None, ..l }.counts());
         // Compte relevé à la génération 0, puis déconnexion (génération 1) : il n'est plus pris pour celui qui écoute.
         assert_eq!(current_user(0), 7);
         assert_eq!(current_user(1), 0, "compte précédent oublié après la déconnexion");

@@ -17,6 +17,7 @@ mod personal;
 pub use personal::{cut_mp3, is_mp3, read_mp3_tags, tag_mp3};
 mod cover;
 mod listen;
+pub use listen::ListenContext;
 /// Pour les crates qui lisent ou écrivent du JSON sans en dépendre elles-mêmes.
 pub use serde_json;
 mod stats;

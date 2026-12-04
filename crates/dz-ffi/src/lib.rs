@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use dz_api::{Card as ApiCard, Collection as ApiCollection, DeezerClient, Quality, TrackInfo};
+use dz_api::{Card as ApiCard, Collection as ApiCollection, DeezerClient, ListenContext, Quality, TrackInfo};
 use dz_core::{spawn_player, CoreEvent, PlayerCmd, PlayerHandle, QueueEdit, RepeatMode};
 use dz_offline::{DownloadError, OfflineCollection, OfflineStore, PendingDownload};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -73,6 +73,18 @@ impl From<DownloadError> for CoreError {
         let raw = e.to_string();
         Self::Api(friendly_error(&raw).unwrap_or(raw))
     }
+}
+
+/// Page d'où une lecture est lancée (`album`, `playlist`, `artist`) : envoyée à Deezer avec chaque écoute (voir
+/// `ListenContext`).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PlayFrom {
+    pub kind: String,
+    pub id: u64,
+}
+
+fn context(from: Option<PlayFrom>) -> Option<ListenContext> {
+    from.and_then(|f| ListenContext::from_page(&f.kind, f.id as i64))
 }
 
 /// Un profil d'un compte Deezer Famille (ou le compte lui-même, pour un compte solo).
@@ -1544,20 +1556,20 @@ impl Core {
     // --- Lecture
 
     /// Lance une file à partir d'identifiants déjà reçus (recherche, playlist...).
-    pub fn play(&self, ids: Vec<i64>, index: u32) -> Result<(), CoreError> {
+    pub fn play(&self, ids: Vec<i64>, index: u32, from: Option<PlayFrom>) -> Result<(), CoreError> {
         self.new_play();
         // Fiches en mémoire seulement : s'il en manque, `UnknownTrack`, et l'app passe par `restore_queue` (hors du fil de
         // l'interface), qui lit aussi les titres téléchargés. Avant, chaque titre absent de la mémoire était relu ici sur le
         // disque, sur le fil de l'interface (titres téléchargés seuls : de 15 à 45 ms pour 3 000 titres, à l'appui).
         let tracks = self.lookup_known(&ids)?;
         self.mark_play();
-        self.send(PlayerCmd::PlayQueue { tracks, index: index as usize })
+        self.send(PlayerCmd::PlayQueue { tracks, index: index as usize, context: context(from) })
     }
 
     /// Reprend une file gardée sur le téléphone (app relancée après qu'iOS l'a fermée) : fiches redemandées à Deezer
     /// par paquets si le cœur ne les connaît plus, lecture du titre `index` à `position_ms`. Les titres devenus
     /// introuvables sont sautés ; l'index suit le titre visé.
-    pub async fn restore_queue(&self, ids: Vec<i64>, index: u32, position_ms: u64) -> Result<(), CoreError> {
+    pub async fn restore_queue(&self, ids: Vec<i64>, index: u32, position_ms: u64, from: Option<PlayFrom>) -> Result<(), CoreError> {
         let play = self.new_play();
         let target = ids.get(index as usize).copied();
         let missing: Vec<i64> = {
@@ -1613,7 +1625,7 @@ impl Core {
             return Ok(());
         }
         self.mark_play();
-        self.send(PlayerCmd::PlayQueue { tracks, index: start })?;
+        self.send(PlayerCmd::PlayQueue { tracks, index: start, context: context(from) })?;
         // Saut envoyé juste après : le lecteur le traite une fois le titre chargé (les commandes passent dans l'ordre).
         if same_track && position_ms > 0 {
             self.send(PlayerCmd::Seek { ms: position_ms })?;
@@ -1639,7 +1651,7 @@ impl Core {
             return Ok(());
         }
         self.mark_play();
-        self.send(PlayerCmd::PlayQueue { tracks: vec![info], index: 0 })
+        self.send(PlayerCmd::PlayQueue { tracks: vec![info], index: 0, context: None })
     }
 
     pub async fn play_flow(&self) -> Result<(), CoreError> {
@@ -1652,9 +1664,12 @@ impl Core {
         if !self.still_wanted(play) {
             return Ok(());
         }
+        // Le Flow de ce compte (session forcément ouverte : Flow vient d'arriver).
+        let api = self.api.clone();
+        let user = self.run(async move { api.session().await.map_or(0, |s| s.user_id) }).await?;
         // Seulement une fois Flow reçu : si la requête échoue, aucun `Started` parasite au titre suivant.
         self.mark_play();
-        self.send(PlayerCmd::PlayFlow { tracks })
+        self.send(PlayerCmd::PlayFlow { tracks, context: ListenContext::from_page("flow", user as i64) })
     }
 
     /// Lance le mix inspiré d'un titre (« Mixes inspirés par » de l'accueil).
@@ -1670,7 +1685,7 @@ impl Core {
             return Ok(());
         }
         self.mark_play();
-        self.send(PlayerCmd::PlayQueue { tracks: list, index: 0 })
+        self.send(PlayerCmd::PlayQueue { tracks: list, index: 0, context: ListenContext::from_page("trackmix", id) })
     }
 
     pub async fn queue_add(&self, ids: Vec<i64>, next: bool) -> Result<(), CoreError> {

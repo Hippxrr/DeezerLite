@@ -364,6 +364,7 @@ struct TrackRow: View {
     /// Réglages › Apparence : coche des titres téléchargés toujours verte (sinon, à la couleur du thème).
     @AppStorage("downloadCheckGreen") private var greenCheck = false
     @Environment(\.openRoute) private var openRoute
+    @Environment(\.playFrom) private var playFrom
     @State private var downloadStatus = TrackDownloadStatus()
     let track: Track
     let list: [Track]
@@ -420,7 +421,7 @@ struct TrackRow: View {
     private func activate() {
         guard !blocked else { return }
         onPlay?()
-        player.play(list, at: index)
+        player.play(list, at: index, from: playFrom)
     }
 
     /// Pochette à jour : réparée par le cœur si celle de la liste n'existe plus chez Deezer. Titre téléchargé (pochette

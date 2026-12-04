@@ -176,6 +176,14 @@ struct DetailView: View {
         route == .loved ? player.lovedTitle : detail?.title ?? title
     }
 
+    /// D'où partent les lectures de la page (voir `playFrom`) ; titres aimés : leur playlist Deezer. Les autres pages
+    /// (mix, MP3) n'en ont pas (le cœur ne retient qu'album, playlist et artiste).
+    private var playFrom: PlayFrom? {
+        guard let d = detail else { return nil }
+        if d.kind == "loved" { return player.account.map { PlayFrom(kind: "playlist", id: $0.lovedPlaylistId) } }
+        return PlayFrom(kind: d.kind, id: d.id)
+    }
+
     /// Contenu de la page (à part de `body` : tout au même endroit dépassait ce que le compilateur sait vérifier).
     private var pageContent: some View {
         Group {
@@ -314,6 +322,7 @@ struct DetailView: View {
 
     var body: some View {
         pageContent
+        .environment(\.playFrom, playFrom)
         .background(alignment: .top) { tintGradient }
         // Artiste : son nom est déjà en grand sur sa photo.
         .navigationTitle(detail?.kind == "artist" ? "" : pageTitle)
@@ -482,7 +491,7 @@ struct DetailView: View {
             Button {
                 shuffleTaps.toggle()
                 if !player.shuffle { player.toggleShuffle() }
-                player.play(tracks, at: Int.random(in: 0..<tracks.count))
+                player.play(tracks, at: Int.random(in: 0..<tracks.count), from: playFrom)
             } label: {
                 ShuffleIcon(on: shuffleTaps)
                     .foregroundStyle(Color.primary)

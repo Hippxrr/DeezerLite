@@ -14,6 +14,8 @@ enum PlayerZoom {
     }()
     /// Mini-lecteur à l'écran (dans la barre d'onglets ou flottant) : départ et arrivée du zoom.
     static weak var source: UIView?
+    /// Zoom d'ouverture en cours : les travaux prévus après l'ouverture attendent sa fin (voir `PullState.waitStill`).
+    static var opening = false
 }
 
 /// Repère posé sous le mini-lecteur, à sa taille : sa vue sert de départ et d'arrivée au zoom.
@@ -40,6 +42,9 @@ struct ZoomSourceMark: UIViewRepresentable {
 @available(iOS 18, *)
 struct ZoomPresenter: UIViewRepresentable {
     let player: Player
+    /// `player.showFullPlayer`, lu par la vue qui le pose : elle est refaite, et lui avec, à chaque changement (la valeur
+    /// suivie, elle, est relue dans `updateUIView`).
+    let open: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(player: player) }
 
@@ -51,6 +56,9 @@ struct ZoomPresenter: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.anchor = uiView
+        // Relu ici aussi (suivi par SwiftUI), pas seulement `open` : une fermeture qui redonne la même valeur (lecteur
+        // affiché mais déjà marqué fermé) ne change pas `open`, et SwiftUI peut alors sauter cette mise à jour ; le lecteur
+        // ne partait plus. La version poussée le relisait ici.
         context.coordinator.sync(open: player.showFullPlayer)
     }
 
@@ -84,11 +92,13 @@ struct ZoomPresenter: UIViewRepresentable {
                 host.onPresented = { [weak self] in self?.presented() }
                 self.host = host
                 OpenLab.shared.note("zoom : lecteur créé") // diagnostic (voir `OpenLab`)
+                PlayerZoom.opening = true
                 top.present(host, animated: true)
                 OpenLab.shared.note("zoom : présentation lancée") // diagnostic (voir `OpenLab`)
                 // Présentation refusée par iOS (une autre en cours) : le lecteur reste fermé, l'app ne reste pas bloquée
                 // derrière un lecteur absent.
                 if top.presentedViewController !== host {
+                    PlayerZoom.opening = false
                     self.host = nil
                     Task { @MainActor in self.player.showFullPlayer = false }
                 }
@@ -106,6 +116,7 @@ struct ZoomPresenter: UIViewRepresentable {
 
         private func dismissed() {
             host = nil
+            PlayerZoom.opening = false // présentation jamais finie (coupée par iOS) : rien n'attend pour toujours
             // Mini-lecteur touché pendant qu'il y rentrait : rouvert maintenant, l'appui n'est pas perdu.
             if player.showFullPlayer { sync(open: true) }
         }
@@ -117,6 +128,15 @@ struct ZoomPresenter: UIViewRepresentable {
 /// le geste d'iOS, il ne l'était qu'à la toute fin du zoom : d'ici là, les pages ignoraient les appuis (`allowsHitTesting`
 /// dans `RootView`), d'où le délai avant de pouvoir le rouvrir.
 final class PlayerHost: UIHostingController<AnyView> {
+    override init(rootView: AnyView) {
+        super.init(rootView: rootView)
+        OpenLab.hosts.withLock { $0 += 1 } // diagnostic (voir `OpenLab`)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    deinit { OpenLab.hosts.withLock { $0 -= 1 } } // diagnostic (voir `OpenLab`)
+
     var onDismissed: (() -> Void)?
     /// Présentation finie (voir `ZoomPresenter.Coordinator.presented`).
     var onPresented: (() -> Void)?
@@ -128,6 +148,7 @@ final class PlayerHost: UIHostingController<AnyView> {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        PlayerZoom.opening = false
         OpenLab.shared.note("zoom : fini") // diagnostic (voir `OpenLab`)
         // Au tour suivant : pendant cet appel, iOS compte encore la présentation comme en cours.
         DispatchQueue.main.async { [weak self] in self?.onPresented?() }

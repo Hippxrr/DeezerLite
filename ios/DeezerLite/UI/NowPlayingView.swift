@@ -84,7 +84,8 @@ private struct HeadStartSpring: CustomAnimation {
     }
 
     func animate<V: VectorArithmetic>(value: V, time: TimeInterval, context: inout AnimationContext<V>) -> V? {
-        base.animate(value: value, time: time + skip, context: &context)
+        OpenLab.springFrame(time) // diagnostic (voir `OpenLab`)
+        return base.animate(value: value, time: time + skip, context: &context)
     }
 
     func velocity<V: VectorArithmetic>(value: V, time: TimeInterval, context: AnimationContext<V>) -> V? {
@@ -227,7 +228,11 @@ private struct MiniCarousel: View {
                 .contentShape(Rectangle())
                 .gesture(swipe(width: width))
         }
-        .onChange(of: swiping) { _, on in if !on { slide.recover { steps.settle(slide: slide, player: player) } } }
+        .onChange(of: swiping) { _, on in
+            guard !on else { return }
+            OpenLab.shared.slideReleased() // diagnostic (voir `OpenLab`) : geste annulé par iOS, sans `onEnded`
+            slide.recover { steps.settle(slide: slide, player: player) }
+        }
     }
 
     private func swipe(width: CGFloat) -> some Gesture {
@@ -237,8 +242,10 @@ private struct MiniCarousel: View {
                 if slide.axis == nil {
                     steps.interrupt(slide: slide)
                     slide.axis = abs(v.translation.width) > abs(v.translation.height) ? .horizontal : .vertical
+                    if slide.axis == .horizontal { OpenLab.shared.slideBegan() } // diagnostic (voir `OpenLab`)
                 }
                 guard slide.axis == .horizontal else { return }
+                OpenLab.shared.slideMoved() // diagnostic (voir `OpenLab`)
                 let base = steps.base(player)
                 let blocked = (v.translation.width < 0 && !player.queue.indices.contains(base + 1))
                     || (v.translation.width > 0 && !player.queue.indices.contains(base - 1))
@@ -249,6 +256,7 @@ private struct MiniCarousel: View {
                 let horizontal = slide.axis == .horizontal
                 slide.axis = nil
                 guard horizontal else { steps.settle(slide: slide, player: player); return }
+                OpenLab.shared.slideReleased() // diagnostic (voir `OpenLab`)
                 let base = steps.base(player)
                 let fling = v.predictedEndTranslation.width
                 let forward = fling < -width * 0.35 && player.queue.indices.contains(base + 1)
@@ -642,12 +650,13 @@ final class PullState {
     /// (voir `waitStill`).
     static var moving = false
 
-    /// Attend que le lecteur soit immobile à sa place (vérifié toutes les 0,1 s). Avant, la file d'attente (environ 60 ms) et
-    /// la mise au repos du verre des pages, prévues 0,7 s après l'ouverture, tombaient en plein glissement quand on tirait
-    /// le lecteur juste après l'avoir ouvert : images sautées (vidéo du 4 décembre ; le premier glissement, plus tard, n'en
-    /// perdait aucune).
+    /// Attend que le lecteur soit immobile à sa place, zoom d'ouverture fini (vérifié toutes les 0,1 s). Avant, la file
+    /// d'attente (environ 60 ms) et la mise au repos du verre des pages, prévues 0,7 s après l'ouverture, tombaient en plein
+    /// glissement quand on tirait le lecteur juste après l'avoir ouvert (vidéo du 4 décembre), et en pleine fin du zoom,
+    /// qui dure environ 1 s : file 30 à 40 ms et verre 15 ms, 4 et 1 images sautées à chaque ouverture (diagnostic du
+    /// 5 décembre).
     static func waitStill() async {
-        while moving, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+        while moving || PlayerZoom.opening, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
     }
 
     /// Lecteur tiré par le doigt : vertical seulement, jamais au-dessus de sa place.
@@ -988,7 +997,7 @@ struct NowPlayingView: View {
             .background {
                 // Caché sous le fond pleine largeur (opaque) dès que celui-ci a ses mesures : pas fait pour rien. Avant, il
                 // était préparé et redessiné à chaque titre sans jamais se voir.
-                if !fullBleed || bleedFit(geo) == nil { Backdrop(url: player.cover(player.current), open: player.showFullPlayer) }
+                if !fullBleed || bleedFit(geo) == nil { Backdrop(url: player.cover(player.current)) }
             }
         }
         // Retour haptique à l'appui long seulement (pas à la remise en mode normal quand le lecteur se ferme).
@@ -1076,13 +1085,13 @@ struct NowPlayingView: View {
             let _ = focusFound // relu une fois le sujet trouvé
             let center = cropping ? CoverLoader.cropCenter(focus: url.flatMap { CoverLoader.shared.cachedFocus(url: $0) }, zoom: fit.zoom) : 0.5
             ZStack {
-                Backdrop(url: url, open: player.showFullPlayer, tall: fit.tall, inset: fit.inset, zoom: fit.zoom,
+                Backdrop(url: url, tall: fit.tall, inset: fit.inset, zoom: fit.zoom,
                          classic: bleedShape == .whole, center: center)
                 // Paroles ou file : sa version floutée, faite d'avance à chaque titre, posée en fondu par-dessus. Avant, le fond
                 // était flouté en direct pendant la transition (voir `CoverLoader.bleedBackdrop`). Fondu au ressort de la
                 // pochette (voir `show`). Avant, son propre fondu de 0,3 s, lent au départ : au retour, la pochette nette
                 // grandissait aux bords francs sur un fond encore flou, qui finissait de redevenir net après son arrivée.
-                Backdrop(url: url, open: player.showFullPlayer, tall: fit.tall, inset: fit.inset, zoom: fit.zoom,
+                Backdrop(url: url, tall: fit.tall, inset: fit.inset, zoom: fit.zoom,
                          classic: bleedShape == .whole, center: center, blurred: true)
                     .opacity(shown ? 0 : 1)
             }
@@ -1776,7 +1785,7 @@ struct BleedPreview: View {
             .background {
                 if let url, let fit {
                     let _ = focusFound // relu une fois le sujet trouvé
-                    Backdrop(url: url, open: true, tall: fit.tall, inset: fit.inset, zoom: zoom, classic: bleedShape == .whole,
+                    Backdrop(url: url, tall: fit.tall, inset: fit.inset, zoom: zoom, classic: bleedShape == .whole,
                              center: cropping ? CoverLoader.cropCenter(focus: CoverLoader.shared.cachedFocus(url: url), zoom: zoom) : 0.5,
                              blurKey: "\(blurStart)-\(blurMax)-\(blurMaxWhole)")
                         // Comme dans le lecteur : sujet cherché, puis le fond refait avec le bon cadrage.
@@ -1874,11 +1883,10 @@ private struct BleedFit {
 }
 
 /// Fond du lecteur : la pochette floutée en bonne qualité (voir `CoverLoader.backdrop`), assombrie pour le texte.
-/// Rien n'est calculé en arrière-plan : le fond est fait (ou refait) au retour dans l'app.
+/// Rien n'est calculé en arrière-plan : le fond est fait (ou refait) au retour dans l'app. Pochette téléchargée s'il le faut,
+/// comme la grande pochette (voir `CoverCarousel`) : avant, seulement lecteur marqué ouvert, d'où un fond noir.
 private struct Backdrop: View {
     let url: String?
-    /// Lecteur fermé : fond fait seulement à partir de la pochette déjà en mémoire, sans téléchargement.
-    let open: Bool
     /// Pochette pleine largeur : hauteur de l'écran / largeur. Le fond suit la pochette posée en haut, puis prolonge
     /// les couleurs de son bas (voir `CoverLoader.bleedBackdrop`).
     var tall: CGFloat? = nil
@@ -1905,11 +1913,10 @@ private struct Backdrop: View {
     /// Début du dernier fondu : une image qui arrive pendant un fondu ne fait pas sauter l'affichage.
     @State private var fadeStart = Date.distantPast
 
-    init(url: String?, open: Bool, tall: CGFloat? = nil, inset: CGFloat = 0, zoom: CGFloat = 1, classic: Bool = false,
+    init(url: String?, tall: CGFloat? = nil, inset: CGFloat = 0, zoom: CGFloat = 1, classic: Bool = false,
          center: CGFloat = 0.5, blurred: Bool = false, blurKey: String = "") {
         self.url = url
         self.blurKey = blurKey
-        self.open = open
         self.tall = tall
         self.inset = inset
         self.zoom = zoom
@@ -1945,23 +1952,23 @@ private struct Backdrop: View {
         }
         .ignoresSafeArea()
         // Avec les mesures : un fond fait avec d'autres mesures (rotation, première mise en page) est refait.
-        .task(id: "\(url ?? "")|\(phase == .background)|\(open)|\(tall ?? 0)|\(inset)|\(zoom)|\(classic)|\(center)|\(blurKey)") {
+        .task(id: "\(url ?? "")|\(phase == .background)|\(tall ?? 0)|\(inset)|\(zoom)|\(classic)|\(center)|\(blurKey)") {
             guard phase != .background else { return }
             // Titre sans pochette (image de secours) : fondu vers le noir.
             guard let url else { fadeToBlack(); return }
             func make() async -> UIImage? {
                 if let tall {
-                    return await CoverLoader.shared.bleedBackdrop(url: url, download: open, tall: tall, inset: inset, zoom: zoom, classic: classic,
+                    return await CoverLoader.shared.bleedBackdrop(url: url, download: true, tall: tall, inset: inset, zoom: zoom, classic: classic,
                                                                   center: center, soft: blurred)
                 }
-                return await CoverLoader.shared.backdrop(url: url, download: open, saturation: 1.15)
+                return await CoverLoader.shared.backdrop(url: url, download: true, saturation: 1.15)
             }
             var image = await make()
             // Titre changé pendant la préparation : le fond de l'ancien ne s'affiche pas sous le nouveau.
             guard !Task.isCancelled else { return }
-            // Lecteur ouvert, échec (réseau faible) : fondu vers le noir (pas le fond du titre d'avant), puis nouvel essai
-            // après 2, 5 puis 15 s. Avant, le fond restait noir jusqu'au titre suivant ou au relancement de l'app.
-            if image == nil, open {
+            // Échec (réseau faible) : fondu vers le noir (pas le fond du titre d'avant), puis nouvel essai après 2, 5 puis
+            // 15 s. Avant, le fond restait noir jusqu'au titre suivant ou au relancement de l'app.
+            if image == nil {
                 fadeToBlack()
                 for delay in [2, 5, 15] where image == nil {
                     try? await Task.sleep(for: .seconds(delay))
@@ -1970,19 +1977,7 @@ private struct Backdrop: View {
                 }
                 guard !Task.isCancelled else { return }
             }
-            guard let img = image else {
-                // Lecteur fermé et pochette pas encore en mémoire : le fond sera fait à l'ouverture. Pleine largeur : celui de
-                // l'ancien titre est oublié (il se voyait sous la nouvelle pochette en rouvrant le lecteur) ; le noir de ce
-                // fond s'affiche le temps que le nouveau soit prêt.
-                if open {
-                    fadeToBlack()
-                } else if tall != nil {
-                    below = nil
-                    top = nil
-                    shown = 0
-                }
-                return
-            }
+            guard let img = image else { fadeToBlack(); return }
             guard img !== top || shown < 1 else { return }
             if shown < 1 {
                 // Depuis le noir : la nouvelle pochette apparaît seule, aucun ancien fond dessous.
@@ -2070,7 +2065,6 @@ private struct CoverCarousel: View {
         let _ = OpenLab.shared.saw("CoverCarousel") { Self.perfChanges() } // diagnostic (voir `OpenLab`)
         let base = steps.base(player)
         let active = heldActive ?? (player.isPlaying || player.loading)
-        let open = player.showFullPlayer
         let slots = [(-1, steps.neighbor(player, -1)), (0, steps.current(player)), (1, steps.neighbor(player, 1))]
             .filter { $0.0 == 0 || $0.1 != nil }
             // Identité : la place dans la file et l'image. Au passage au titre voisin, la pochette qui arrive au centre reste
@@ -2088,8 +2082,10 @@ private struct CoverCarousel: View {
                             .frame(width: bleed ? width : side, height: side)
                             .overlay { ProgressView().controlSize(.large).tint(.white) }
                     } else {
-                        // Lecteur fermé : pas de téléchargement de la grande pochette à chaque titre.
-                        page(CoverView(url: player.cover(slot.track), side: side, radius: radius, load: open && !hidden, large: bleed),
+                        // Téléchargée dès que le lecteur existe : fermé, il n'existe plus (voir `PlayerSheet`). Avant, seulement
+                        // s'il était marqué ouvert : affiché alors que l'app le croyait fermé, il restait un carré gris sur fond
+                        // noir jusqu'au titre suivant (captures du 4 décembre).
+                        page(CoverView(url: player.cover(slot.track), side: side, radius: radius, load: !hidden, large: bleed),
                              url: player.cover(slot.track), crop: crop && !hidden)
                     }
                 }

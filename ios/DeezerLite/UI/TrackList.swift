@@ -12,6 +12,9 @@ extension EnvironmentValues {
     /// Ligne d'une liste d'iOS (voir `TrackList`) : hors de la pile des écrans de SwiftUI, elle ne peut pas afficher de
     /// question elle-même (voir `LikeButton`).
     @Entry var uikitRow = false
+    /// Page d'où partent les lectures lancées dans la page (album, playlist, artiste) : Deezer la reçoit avec chaque écoute
+    /// et en tire « Écouté récemment » (voir `ListenContext` dans le cœur).
+    @Entry var playFrom: PlayFrom? = nil
 }
 
 /// Page faite d'un en-tête puis d'une liste de titres (playlist, album, mix, titres aimés, téléchargements), dans une liste
@@ -77,10 +80,12 @@ private struct RowEnvironment: ViewModifier {
     let openRoute: (Route) -> Void
     let glassReacts: Bool
     let phase: ScenePhase
+    let from: PlayFrom?
 
     func body(content: Content) -> some View {
         content
             .environment(player)
+            .environment(\.playFrom, from)
             .environment(\.openRoute, openRoute)
             .environment(\.glassReactsToTouch, glassReacts)
             .environment(\.scenePhase, phase)
@@ -134,6 +139,7 @@ private struct TrackCollection: UIViewRepresentable {
     @Environment(\.openRoute) private var openRoute
     @Environment(\.glassReactsToTouch) private var glassReacts
     @Environment(\.scenePhase) private var phase
+    @Environment(\.playFrom) private var playFrom
     /// Réglages de la page, lus à chaque mise à jour (un `TrackList` de n'importe quel en-tête).
     let key: String
     let tracks: [Track]
@@ -172,7 +178,7 @@ private struct TrackCollection: UIViewRepresentable {
 
     /// Lu pendant la mise à jour de la vue seulement (plus tard, l'environnement n'est plus valable) : gardé par la liste.
     var environment: RowEnvironment {
-        RowEnvironment(player: player, openRoute: openRoute, glassReacts: glassReacts, phase: phase)
+        RowEnvironment(player: player, openRoute: openRoute, glassReacts: glassReacts, phase: phase, from: playFrom)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -261,7 +267,7 @@ private struct TrackCollection: UIViewRepresentable {
             self.page = page
             env = page.environment
             applyInsets(page.insets)
-            let envNow = "\(env.glassReacts)|\(env.phase)|\(page.likeButton)|\(page.hideLiked)"
+            let envNow = "\(env.glassReacts)|\(env.phase)|\(page.likeButton)|\(page.hideLiked)|\(env.from?.id ?? 0)"
             if key != page.key || !Self.same(page.tracks, tracks) || !Self.same(page.list, list) {
                 envKey = envNow
                 shownHeader = page.headerKey

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use dz_api::{DeezerClient, TrackInfo};
+use dz_api::{DeezerClient, ListenContext, TrackInfo};
 use dz_stream::{ChunkDecryptor, Passthrough, CHUNK};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -102,6 +102,9 @@ pub struct PendingListen {
     /// Compte (ou profil) qui a écouté ; 0 = inconnu (app lancée sans réseau).
     #[serde(default)]
     pub user_id: u64,
+    /// D'où le titre a été lancé (voir `ListenContext`) ; absent des écoutes gardées avant son ajout.
+    #[serde(default)]
+    pub context: Option<ListenContext>,
 }
 
 /// Écoutes en attente, plus l'écoute en cours mise de côté à la dernière pause (comptée au prochain lancement si l'app
@@ -2812,7 +2815,7 @@ mod tests {
     }
 
     fn listen(track_id: i64, started_at: u64) -> PendingListen {
-        PendingListen { track_id, format: "FLAC".into(), started_at, listened_s: 120, user_id: 7 }
+        PendingListen { track_id, format: "FLAC".into(), started_at, listened_s: 120, user_id: 7, context: None }
     }
 
     #[test]

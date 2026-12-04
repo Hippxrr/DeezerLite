@@ -1433,7 +1433,9 @@ final class Player {
         let ids = last.tracks.map(\.id)
         Task {
             do {
-                try await core.restoreQueue(ids: ids, index: UInt32(index), positionMs: index == last.index ? position : 0)
+                // shortcut: la page d'origine n'est pas gardée avec la dernière écoute, la file reprise part sans elle (ses
+                // écoutes ne remontent pas l'album dans « Écouté récemment ») ; à garder dans `LastSession` si ça gêne.
+                try await core.restoreQueue(ids: ids, index: UInt32(index), positionMs: index == last.index ? position : 0, from: nil)
             } catch {
                 // Autre lecture demandée entre-temps : elle décide seule (avant, la reprise revenait en attente et
                 // figeait la barre de progression et le bouton lecture du titre lancé).
@@ -2205,7 +2207,8 @@ final class Player {
         track.unavailable && !downloadedIds.contains(track.id)
     }
 
-    func play(_ tracks: [Track], at index: Int) {
+    /// `from` : page d'où la lecture part, envoyée à Deezer avec chaque écoute (voir `playFrom`).
+    func play(_ tracks: [Track], at index: Int, from: PlayFrom? = nil) {
         guard tracks.indices.contains(index) else { return }
         // Titres pas encore sortis ou retirés : hors de la file (Deezer les refuse, la lecture s'arrêtait dessus). Le titre
         // demandé lui-même indisponible (« Lecture » d'un album dont le 1er titre n'est pas sorti) : le suivant lisible.
@@ -2218,7 +2221,7 @@ final class Player {
             // Place comptée parmi les titres lisibles qui le précèdent. Avant, retrouvée par son identifiant : un titre en double
             // dans la liste lançait son premier exemplaire, pas celui touché.
             let start = (index + shift) % count
-            play(tracks.filter { !blocked($0) }, at: tracks[..<start].filter { !blocked($0) }.count)
+            play(tracks.filter { !blocked($0) }, at: tracks[..<start].filter { !blocked($0) }.count, from: from)
             return
         }
         guard let core else { return }
@@ -2231,12 +2234,12 @@ final class Player {
         startLoading()
         let (ids, id) = (tracks.map(\.id), tracks[index].id)
         do {
-            try core.play(ids: ids, index: UInt32(index))
+            try core.play(ids: ids, index: UInt32(index), from: from)
         } catch CoreError.UnknownTrack {
             // Fiches oubliées par le cœur (grosse page ouverte avant d'autres) : redemandées à Deezer par paquets.
             // Avant : « Titre inconnu » et 20 s de chargement sur les titres du haut des grosses listes.
             Task {
-                do { try await core.restoreQueue(ids: ids, index: UInt32(index), positionMs: 0) }
+                do { try await core.restoreQueue(ids: ids, index: UInt32(index), positionMs: 0, from: from) }
                 catch { playFailed(error, before: before, ifShowing: id) }
             }
         } catch {
