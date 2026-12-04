@@ -153,6 +153,8 @@ struct MiniPlayer: View {
     /// Un appui ouvre le grand lecteur, dans toute la forme de la bulle.
     private func opensPlayer<V: View, S: Shape>(_ view: V, _ shape: S) -> some View {
         view
+            // Départ et arrivée du zoom vers le grand lecteur (voir `PlayerZoom`), à la taille de la bulle.
+            .background(ZoomSourceMark())
             .contentShape(shape)
             .onTapGesture { player.showFullPlayer = true }
             .accessibilityAction(named: tr("Ouvrir le lecteur")) { player.showFullPlayer = true }
@@ -668,6 +670,16 @@ struct PlayerSheet: View {
             .presentationBackground(.clear)
             // Fermé sans le geste (navigation, VoiceOver) : il redescend avec les coins de l'écran.
             .onChange(of: player.showFullPlayer) { _, open in if !open { pull.round(true) } }
+            // Petit trait sous l'heure, comme Apple Music : un appui ferme toujours le lecteur, même si le geste ne passe pas.
+            .overlay(alignment: .top) {
+                Capsule().fill(.white.opacity(0.35))
+                    .frame(width: 36, height: 5)
+                    .frame(width: 100, height: 24)
+                    .contentShape(Rectangle())
+                    .onTapGesture { player.showFullPlayer = false }
+                    .padding(.top, screen.top - 2)
+                    .ignoresSafeArea()
+            }
     }
 }
 
@@ -697,7 +709,7 @@ private struct SheetHandle: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            guard window != nil, let pull, let presented = presentedController(), let sheet = presented.view else { return }
+            guard !PlayerZoom.native, window != nil, let pull, let presented = presentedController(), let sheet = presented.view else { return }
             sheet.layer.cornerCurve = .continuous
             pull.view = sheet
             // Coins arrondis pendant qu'il monte, droits une fois en place (voir `PullState.round`).
@@ -926,6 +938,8 @@ struct NowPlayingView: View {
         .accessibilityAction(.escape) { player.showFullPlayer = false }
         // VoiceOver : fermeture proposée dans les actions (avant, seul le geste d'échappement à deux doigts la permettait).
         .accessibilityAction(named: Text(tr("Fermer le lecteur"))) { player.showFullPlayer = false }
+        // Zoom d'iOS : file ou paroles ouvertes, pas de fermeture en tirant vers le bas (la liste défile).
+        .onChange(of: panel, initial: true) { _, now in PlayerZoom.closable = now == .cover }
     }
 
     /// File d'attente, toujours à sa place une fois prête (voir `queueReady`). Au retour, elle descend avec la pochette et
@@ -1388,6 +1402,15 @@ private struct PullToClose: ViewModifier {
     @GestureState private var pulling = false
 
     func body(content: Content) -> some View {
+        // Zoom d'iOS (18 et plus) : c'est son geste qui ferme ; le nôtre n'est pas posé, pour ne pas lui disputer le doigt.
+        if PlayerZoom.native {
+            content
+        } else {
+            pullable(content)
+        }
+    }
+
+    private func pullable(_ content: Content) -> some View {
         content
             .gesture(
                 DragGesture(minimumDistance: 8, coordinateSpace: .global)
@@ -2022,7 +2045,7 @@ private struct CoverCarousel: View {
         .contentShape(Rectangle())
         // Annulé dès que le doigt glisse : le défilement des pochettes et le geste de fermeture restent prioritaires.
         .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in onLongPress() })
-        .gesture(drag)
+        .modifier(CoverPanGesture(drag: drag, onChanged: sideMoved, onEnded: sideEnded))
         .onChange(of: dragging) { _, on in
             if !on { slide.recover { pull.recover(); steps.settle(slide: slide, player: player) } }
         }
@@ -2062,6 +2085,24 @@ private struct CoverCarousel: View {
         }
     }
 
+    /// Glissement de côté du geste UIKit (zoom d'iOS, voir `SidePan`).
+    private func sideMoved(_ x: CGFloat) {
+        if slide.axis == nil {
+            steps.interrupt(slide: slide)
+            slide.axis = .horizontal
+        }
+        follow(x)
+    }
+
+    private func sideEnded(fling: CGFloat, velocity: CGFloat, cancelled: Bool) {
+        guard !cancelled else {
+            slide.recover { steps.settle(slide: slide, player: player) }
+            return
+        }
+        slide.axis = nil
+        release(fling: fling, velocity: velocity)
+    }
+
     /// Pochettes qui suivent le doigt. Pas de voisine de ce côté : résistance élastique.
     private func follow(_ width: CGFloat) {
         let blocked = (width > 0 && steps.neighbor(player, -1) == nil) || (width < 0 && steps.neighbor(player, 1) == nil)
@@ -2081,6 +2122,22 @@ private struct CoverCarousel: View {
                    slide: slide, player: player)
     }
 
+}
+
+/// Glissement des pochettes : avec le zoom d'iOS, un geste UIKit qui ne démarre qu'à l'horizontale (voir `SidePan`) ;
+/// sinon (iOS 17) celui de SwiftUI, qui ferme aussi le lecteur vers le bas.
+private struct CoverPanGesture<G: Gesture>: ViewModifier {
+    let drag: G
+    let onChanged: (CGFloat) -> Void
+    let onEnded: (CGFloat, CGFloat, Bool) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            content.gesture(SidePan(onChanged: onChanged, onEnded: onEnded))
+        } else {
+            content.gesture(drag)
+        }
+    }
 }
 
 /// Barre de progression : fine au repos, plus épaisse sous le doigt ; le saut n'est envoyé qu'au lâcher.

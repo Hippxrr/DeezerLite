@@ -635,27 +635,39 @@ extension View {
     func miniPlayerSpace() -> some View { modifier(MiniPlayerSpace()) }
 }
 
-/// Grand lecteur présenté par iOS : il monte du bas de l'écran et y redescend, verticalement, avec les coins de l'écran ;
-/// tiré vers le bas, il suit le doigt (voir `PullState`). Les mouvements sont faits par iOS, hors de l'app : rien ne
-/// saccade, même lentement. Avant, l'app le déplaçait elle-même, image par image.
+/// Grand lecteur présenté par iOS. iOS 18 et plus : en zoom depuis le mini-lecteur, comme Apple Music (voir `PlayerZoom`).
+/// iOS 17 : il monte du bas de l'écran et y redescend, verticalement, avec les coins de l'écran ; tiré vers le bas, il suit
+/// le doigt (voir `PullState`). Les mouvements sont faits par iOS, hors de l'app : rien ne saccade, même lentement.
 private struct PlayerCover: ViewModifier {
     @Environment(Player.self) private var player
 
     func body(content: Content) -> some View {
-        content.fullScreenCover(isPresented: Binding(get: { player.showFullPlayer }, set: { player.showFullPlayer = $0 })) {
-            PlayerSheet()
-                .environment(player)
-                // Posés sur le lecteur aussi : posés seulement sur l'app, ils restaient cachés dessous.
-                .toastOverlay()
-                .sheet(item: Binding(get: { player.creditsTrack }, set: { player.creditsTrack = $0 })) { track in
-                    CreditsView(track: track).environment(player).presentationDetents([.large])
-                }
-                .alert("Deezer Lite", isPresented: Binding(get: { player.message != nil }, set: { if !$0 { player.message = nil } })) {
-                    Button("OK", role: .cancel) {}
-                } message: {
-                    Text(player.message ?? "")
-                }
+        if #available(iOS 18, *) {
+            content.background(ZoomPresenter(player: player))
+        } else {
+            content.fullScreenCover(isPresented: Binding(get: { player.showFullPlayer }, set: { player.showFullPlayer = $0 })) {
+                PlayerScreen().environment(player)
+            }
         }
+    }
+}
+
+/// Le grand lecteur et ce qui s'affiche sur lui, quelle que soit sa présentation.
+struct PlayerScreen: View {
+    @Environment(Player.self) private var player
+
+    var body: some View {
+        PlayerSheet()
+            // Posés sur le lecteur aussi : posés seulement sur l'app, ils restaient cachés dessous.
+            .toastOverlay()
+            .sheet(item: Binding(get: { player.creditsTrack }, set: { player.creditsTrack = $0 })) { track in
+                CreditsView(track: track).environment(player).presentationDetents([.large])
+            }
+            .alert("Deezer Lite", isPresented: Binding(get: { player.message != nil }, set: { if !$0 { player.message = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(player.message ?? "")
+            }
     }
 }
 
