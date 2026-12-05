@@ -294,13 +294,11 @@ private struct TopArtist: View {
         .padding(14)
         .surface(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .padding(.horizontal, 16)
-        // Dernière sortie : lue sur la page de l'artiste (gardée en mémoire, reprise si on l'ouvre ensuite).
+        // Dernière sortie : lue sur la page de l'artiste (gardée en mémoire, reprise si on l'ouvre ensuite), tout de suite.
+        // Avant, 0,4 s d'attente en plus contre les changements d'artiste pendant la frappe : inutile, la recherche attend
+        // déjà 0,3 s après la dernière lettre et ne montre que les résultats du texte tapé (environ 1 s avant de la voir).
         .task(id: card.id) {
             latest = nil
-            // Courte attente : pendant la frappe (« nin » puis « ninh »), l'artiste trouvé change à chaque lettre, et chaque
-            // page d'artiste coûte plusieurs requêtes (et une place parmi les pages gardées en mémoire).
-            try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled else { return }
             let page = await player.detail(.detail(kind: "artist", id: card.id, title: card.title), force: false)
             guard !Task.isCancelled else { return } // un autre artiste entre-temps
             withAnimation(.easeOut(duration: 0.2)) { latest = page?.latest }
@@ -337,8 +335,9 @@ private struct TrackPages: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHGrid(rows: Array(repeating: GridItem(.fixed(52), spacing: 12), count: min(3, shown.count)), spacing: 16) {
                     ForEach(shown.indices, id: \.self) { i in
-                        TrackRow(track: shown[i], list: tracks, index: i,
-                                 onPlay: { player.remember(.track(shown[i])) },
+                        // Lancé seul, suivi de son mix (voir `Player.followWithMix`).
+                        TrackRow(track: shown[i], list: [shown[i]], index: 0,
+                                 onPlay: { player.remember(.track(shown[i])); player.followWithMix(shown[i]) },
                                  onOpen: onOpen,
                                  swipeToQueue: false)
                             // Colonne un peu plus étroite que l'écran : la suivante dépasse, on voit qu'on peut glisser.
@@ -366,8 +365,8 @@ private struct AllTracks: View {
         ScrollView {
             LazyVStack(spacing: 14) {
                 ForEach(tracks.indices, id: \.self) { i in
-                    TrackRow(track: tracks[i], list: tracks, index: i,
-                             onPlay: { player.remember(.track(tracks[i])) },
+                    TrackRow(track: tracks[i], list: [tracks[i]], index: 0,
+                             onPlay: { player.remember(.track(tracks[i])); player.followWithMix(tracks[i]) },
                              onOpen: onOpen)
                 }
             }

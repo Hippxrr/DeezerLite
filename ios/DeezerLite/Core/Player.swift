@@ -1030,6 +1030,15 @@ final class Player {
     /// Historique de recherche (comme sur le bureau).
     private(set) var history: [HistoryEntry] = HistoryEntry.load()
 
+    /// Titre lancé seul depuis les résultats de la recherche : son mix (titres du même style) suit, comme dans l'app
+    /// Deezer. Avant, la file reprenait les autres résultats : des titres au nom proche, sans rapport. Appelé juste avant
+    /// le lancement du titre, sur le même fil : la tâche ne part qu'après lui, et le cœur n'ajoute rien si une autre
+    /// lecture est partie entre-temps.
+    func followWithMix(_ track: Track) {
+        guard let core else { return }
+        Task { try? await core.followWithMix(id: track.id) }
+    }
+
     func remember(_ entry: HistoryEntry) {
         history = [entry] + history.filter { $0.key != entry.key }
         if history.count > HistoryEntry.limit { history.removeLast(history.count - HistoryEntry.limit) }

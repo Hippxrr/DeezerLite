@@ -2461,6 +2461,8 @@ private struct QueueList: UIViewRepresentable {
         private var indexOf: [String: Int] = [:]
         private var current = 0
         private var nextCount = 0
+        /// Durée totale d'« À suivre », en secondes (affichée avec le nombre de titres).
+        private var nextSeconds = 0
         /// Première mise en place faite (« À suivre » amené en haut une seule fois).
         private var placed = false
         /// Déplacement en cours : la file n'est pas réappliquée pendant ce temps.
@@ -2545,7 +2547,11 @@ private struct QueueList: UIViewRepresentable {
             cell.contentConfiguration = UIHostingConfiguration {
                 HStack(spacing: 8) {
                     Text(section == .history ? tr("Historique") : tr("À suivre")).font(.headline).foregroundStyle(.white)
-                    if count > 0 { Text("\(count)").font(.subheadline).foregroundStyle(.white.opacity(0.55)) }
+                    // « 12 titres · 47 min », comme en haut d'un album.
+                    if count > 0 {
+                        Text(DetailView.summary(count: count, seconds: nextSeconds))
+                            .font(.subheadline).foregroundStyle(.white.opacity(0.55))
+                    }
                     Spacer(minLength: 0)
                 }
             }
@@ -2563,8 +2569,13 @@ private struct QueueList: UIViewRepresentable {
             indexOf = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.index) })
             let history = showsHistory ? rows.prefix(min(current, rows.count)).map(\.id) : []
             let next = rows.dropFirst(min(current + 1, rows.count)).map(\.id)
-            let countChanged = next.count != nextCount
+            let queue = player.queue
+            let seconds = rows.dropFirst(min(current + 1, rows.count)).reduce(0) { sum, row in
+                sum + (queue.indices.contains(row.index) ? Int(queue[row.index].durationS) : 0)
+            }
+            let headerChanged = next.count != nextCount || seconds != nextSeconds
             nextCount = next.count
+            nextSeconds = seconds
             var snapshot = NSDiffableDataSourceSnapshot<Section, String>()
             if !history.isEmpty {
                 snapshot.appendSections([.history])
@@ -2574,7 +2585,6 @@ private struct QueueList: UIViewRepresentable {
             snapshot.appendItems(next.isEmpty ? [Self.empty] : next, toSection: .next)
             // Titre réparé ou pochette retrouvée : lignes déjà là redessinées. Pas au simple passage au titre suivant : avant,
             // toutes les lignes affichées étaient refaites à chaque titre.
-            let queue = player.queue
             let covers = (fixes: player.coverFixes, custom: player.customCovers)
             if covers.fixes != drawnCovers.fixes || covers.custom != drawnCovers.custom
                 || !queue.elementsEqual(drawnQueue, by: { $0.title == $1.title && $0.artist == $1.artist && $0.coverUrl == $1.coverUrl }) {
@@ -2584,7 +2594,7 @@ private struct QueueList: UIViewRepresentable {
             drawnCovers = covers
             dataSource.apply(snapshot, animatingDifferences: placed) { [weak self] in
                 guard let self else { return }
-                if countChanged { self.refreshNextHeader() }
+                if headerChanged { self.refreshNextHeader() }
                 // Historique déjà ouvert à la main (shift négatif) : laissé tel quel.
                 guard let shift, shift >= -1 else { return }
                 view.layoutIfNeeded()

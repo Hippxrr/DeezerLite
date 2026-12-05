@@ -420,6 +420,9 @@ pub struct Detail {
     /// Date de sortie « AAAA-MM-JJ » (album), affichée dans l'en-tête ; pas dans la copie hors ligne.
     #[uniffi(default = None)]
     pub release_date: Option<String>,
+    /// Artistes principaux (album) : leur nom mène à leur page ; pas dans la copie hors ligne.
+    #[uniffi(default = [])]
+    pub artists: Vec<Card>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1143,6 +1146,7 @@ impl Core {
                 offline: false,
                 is_public: false,
                 release_date: None,
+                artists: Vec::new(),
             }),
             Err(error) => self.offline_detail("loved".into(), 0).ok_or(error),
         }
@@ -1362,6 +1366,7 @@ impl Core {
             offline: true,
             is_public: false,
             release_date: None,
+            artists: Vec::new(),
         };
         remember(&self.known, list);
         Some(out)
@@ -1693,6 +1698,21 @@ impl Core {
         self.send(PlayerCmd::PlayQueue { tracks: list, index: 0, context: ListenContext::from_page("trackmix", id) })
     }
 
+    /// Titre lancé seul depuis la recherche (voir `play`) : suivi de son mix, des titres du même style comme dans l'app
+    /// Deezer, ajoutés en fin de file dès qu'ils arrivent (le titre part sans les attendre). Autre lecture lancée
+    /// entre-temps : rien n'est ajouté.
+    pub async fn follow_with_mix(&self, id: i64) -> Result<(), CoreError> {
+        let play = self.play_gen.load(Ordering::SeqCst);
+        let api = self.api.clone();
+        let list = self.run(async move { api.track_mix(id).await }).await??;
+        let rest: Vec<TrackInfo> = list.into_iter().filter(|t| t.id != id).collect();
+        if rest.is_empty() || !self.still_wanted(play) {
+            return Ok(());
+        }
+        remember(&self.known, rest.clone());
+        self.send(PlayerCmd::QueueAdd { tracks: rest, next: false })
+    }
+
     pub async fn queue_add(&self, ids: Vec<i64>, next: bool) -> Result<(), CoreError> {
         // Fiches oubliées par le cache (longue navigation depuis l'affichage du titre) : redemandées à Deezer, comme pour
         // la reprise d'une file. Avant : « Titre inconnu ».
@@ -1955,6 +1975,7 @@ impl Core {
             offline: false,
             is_public: c.public,
             release_date: c.release_date,
+            artists: cards(c.artists),
         };
         remember(&self.known, c.tracks);
         out

@@ -8,6 +8,15 @@ final class TrackListPosition {
     var kept: Int?
 }
 
+/// Nom de la page dans son en-tête : la liste prévient quand il passe sous la barre du haut, ou en ressort (la page
+/// n'affiche son nom en haut qu'à ce moment, comme l'app Deezer). Classe simple : le défilement ne redessine rien.
+final class HeaderTitleMark {
+    /// Bas du nom, depuis le haut de l'en-tête (mesuré par la page).
+    var bottom: CGFloat = 0
+    var onPassed: ((Bool) -> Void)?
+    fileprivate var passed = false
+}
+
 extension EnvironmentValues {
     /// Ligne d'une liste d'iOS (voir `TrackList`) : hors de la pile des écrans de SwiftUI, elle ne peut pas afficher de
     /// question elle-même (voir `LikeButton`).
@@ -42,6 +51,7 @@ struct TrackList<Header: View>: View {
     var onRefresh: (() async -> Void)?
     /// Liste reprise au doigt.
     var onDrag: (() -> Void)?
+    var titleMark: HeaderTitleMark?
     /// Change quand l'en-tête change (titre, pochette, tri, boutons) : sinon il n'est pas refait ni remesuré à chaque mise
     /// à jour de la page (par exemple à chaque image pendant que le clavier monte). `nil` : refait à chaque fois.
     var headerKey: String?
@@ -152,6 +162,7 @@ private struct TrackCollection: UIViewRepresentable {
     let onRemove: ((Track) -> Void)?
     /// Position gardée (nommée autrement que le modificateur `position` de SwiftUI, que Swift prenait à sa place).
     let memory: TrackListPosition?
+    let titleMark: HeaderTitleMark?
     let onRefresh: (() async -> Void)?
     let onDrag: (() -> Void)?
     let headerKey: String?
@@ -171,6 +182,7 @@ private struct TrackCollection: UIViewRepresentable {
         memory = page.position
         onRefresh = page.onRefresh
         onDrag = page.onDrag
+        titleMark = page.titleMark
         headerKey = page.headerKey
         self.header = header
         self.insets = insets
@@ -494,6 +506,16 @@ private struct TrackCollection: UIViewRepresentable {
 
         /// Titre en haut de l'écran, gardé pendant que l'utilisateur fait défiler la liste complète (voir `TrackListPosition`).
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            // Nom de la page passé sous la barre du haut (ou revenu) : à chaque défilement, même posé par l'app (page rouverte
+            // plus bas).
+            if let mark = page.titleMark, mark.bottom > 0, let view, let path = dataSource.indexPath(for: .header),
+               let top = view.layoutAttributesForItem(at: path)?.frame.minY {
+                let passed = view.contentOffset.y + view.adjustedContentInset.top > top + mark.bottom
+                if passed != mark.passed {
+                    mark.passed = passed
+                    mark.onPassed?(passed)
+                }
+            }
             guard !filtered, scrollView.isTracking || scrollView.isDecelerating, let memory = page.memory,
                   let view else { return }
             let point = CGPoint(x: view.bounds.midX, y: view.contentOffset.y + view.contentInset.top + 1)

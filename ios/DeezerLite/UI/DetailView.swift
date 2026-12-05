@@ -65,7 +65,14 @@ struct DetailView: View {
     @Environment(Player.self) private var player
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openRoute) private var openRoute
     let route: Route
+    /// Album en commun : artistes proposés au choix après un appui sur leurs noms.
+    @State private var artistChoice: [Card]?
+    /// Nom de la page affiché en haut seulement une fois celui de l'en-tête passé sous la barre, comme l'app Deezer.
+    /// Avant, il y était tout le temps, en double avec l'en-tête.
+    @State private var titleMark = HeaderTitleMark()
+    @State private var titleShown = false
     @State private var detail: Detail?
     /// Publique ou privée : changement envoyé à Deezer, réponse attendue.
     @State private var changingVisibility = false
@@ -235,10 +242,11 @@ struct DetailView: View {
                          onRemove: d.kind == "playlist" && d.owned ? { (t: Track) in remove(t) } : nil,
                          position: scrollMemory, onRefresh: { await load(force: true) },
                          onDrag: { if toolsOpen { withAnimation(.snappy) { toolsOpen = false } } },
+                         titleMark: titleMark,
                          // Tout ce que l'en-tête affiche : titres et ordre (lastKey), noms, pochette, état de l'aléatoire, langue,
                          // visibilité et copie hors ligne (bouton « Copier le lien »). Avant, sans ces deux-là : passée en publique, la
                          // playlist restait sans lien jusqu'au rechargement de la page.
-                         headerKey: "\(sorted.lastKey)|\(d.title)|\(d.subtitle)|\(d.owned)|\(coverURL(d) ?? "")|\(player.lovedTitle)|"
+                         headerKey: "\(sorted.lastKey)|\(d.title)|\(d.subtitle)|\(d.artists.map(\.id))|\(d.owned)|\(coverURL(d) ?? "")|\(player.lovedTitle)|"
                              + "\(player.mp3Title)|\(shuffleTaps)|\(LanguageStore.shared.current.rawValue)|\(d.isPublic)|\(d.offline)|\(d.releaseDate ?? "")") {
             header(d, tracks: ordered).padding(.bottom, 17)
         }
@@ -246,6 +254,20 @@ struct DetailView: View {
 
     @ToolbarContentBuilder
     private var pageToolbar: some ToolbarContent {
+        // Artiste : son nom est en grand sur sa photo, rien en haut. Posé dès l'ouverture (page encore en chargement) : le
+        // nom n'apparaît pas un instant en haut avant l'en-tête.
+        if detail?.kind != "artist" {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 1) {
+                    Text(pageTitle).font(.subheadline.bold()).lineLimit(1)
+                    if let d = detail, d.kind == "album", !d.artists.isEmpty {
+                        Text(d.artists.map(\.title).joined(separator: ", ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                .opacity(titleShown ? 1 : 0)
+                .animation(.easeOut(duration: 0.2), value: titleShown)
+            }
+        }
         if detail?.kind == "mp3" {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { player.importingMp3 = true } label: { Image(systemName: "plus") }
@@ -339,12 +361,20 @@ struct DetailView: View {
         } message: {
             Text(detail.map { player.downloadEstimate($0.tracks) } ?? "")
         }
+        // Posé sur la page : l'en-tête est dans une liste d'iOS, d'où SwiftUI ne peut pas l'afficher.
+        .confirmationDialog(tr("Artistes"), isPresented: Binding(get: { artistChoice != nil }, set: { if !$0 { artistChoice = nil } }),
+                            titleVisibility: .visible, presenting: artistChoice) { artists in
+            ForEach(artists, id: \.id) { a in
+                Button(a.title) { if let route = Route(a) { openRoute(route) } }
+            }
+        }
         .confirmationDialog(tr("Supprimer le téléchargement ?"), isPresented: $confirmRemoveDownload, titleVisibility: .visible) {
             Button(tr("Supprimer"), role: .destructive) { removeDownload() }
         } message: {
             Text(tr("Les titres de « %@ » seront supprimés de ce téléphone, sauf ceux qui font aussi partie d'une autre playlist ou d'un autre album téléchargé.", pageTitle))
         }
         .task { await load(force: false) }
+        .onAppear { titleMark.onPassed = { titleShown = $0 } }
         // Page MP3 : rechargée après un import, une modification ou une suppression.
         // Seulement si le numéro a changé depuis : `task(id:)` part aussi à l'ouverture, et la page MP3 se chargeait deux fois.
         .task(id: player.mp3Revision) {
@@ -449,8 +479,18 @@ struct DetailView: View {
             VStack(spacing: 4) {
                 Text(d.kind == "loved" ? player.lovedTitle : d.kind == "mp3" ? player.mp3Title : d.title)
                     .font(.title2.bold()).multilineTextAlignment(.center)
+                    // Son bas : passé sous la barre du haut, le nom s'y affiche (voir `titleShown`).
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("pageHeader")).maxY } action: { titleMark.bottom = $0 }
+                // Album : le nom de ses artistes, à la couleur du thème comme dans Apple Music ; un appui ouvre la page de
+                // l'artiste, ou propose le choix s'ils sont plusieurs (album en commun).
+                if d.kind == "album", !d.artists.isEmpty {
+                    Button { openArtists(d.artists) } label: {
+                        Text(d.artists.map(\.title).joined(separator: ", "))
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent).multilineTextAlignment(.center)
+                    }
+                    .buttonStyle(.pressable)
                 // Titres aimés et MP3 : leur sous-titre ne donnait que le nombre de titres, écrit aussi juste en dessous.
-                if !d.subtitle.isEmpty, d.kind != "loved", d.kind != "mp3" {
+                } else if !d.subtitle.isEmpty, d.kind != "loved", d.kind != "mp3" {
                     Text(d.subtitle).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 // Date de sortie (albums), nombre de titres et durée totale (playlists, albums, titres aimés, mixes).
@@ -464,6 +504,11 @@ struct DetailView: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 16)
         .padding(.top, 12)
+        .coordinateSpace(.named("pageHeader"))
+    }
+
+    private func openArtists(_ artists: [Card]) {
+        if artists.count == 1, let route = Route(artists[0]) { openRoute(route) } else { artistChoice = artists }
     }
 
     /// Sous l'en-tête, comme dans l'app Deezer : cœur (album), recherche dans la liste, copier le lien, télécharger, et

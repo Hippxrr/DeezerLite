@@ -104,6 +104,8 @@ pub struct Collection {
     pub related: Vec<Card>,
     /// Date de sortie « AAAA-MM-JJ » (page album), affichée dans l'en-tête.
     pub release_date: Option<String>,
+    /// Artistes principaux (page album) : leur nom mène à leur page, au choix s'ils sont plusieurs (album en commun).
+    pub artists: Vec<Card>,
 }
 
 /// 1234567 -> « 1 234 567 » (espace insécable fine).
@@ -438,6 +440,14 @@ fn release_card(a: &Value) -> Option<Card> {
     })
 }
 
+/// Artistes principaux d'un album (`ROLE_ID` 0, sans les featurings), sinon celui de l'album.
+fn album_artists(d: &Value) -> Vec<Card> {
+    let all = d.get("ARTISTS").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    let main: Vec<Value> = all.iter().filter(|a| vs(a, "ROLE_ID") == "0").cloned().collect();
+    let cards = artist_cards(if main.is_empty() { all } else { &main });
+    if cards.is_empty() { artist_cards(std::slice::from_ref(d)) } else { cards }
+}
+
 fn artist_cards(items: &[Value]) -> Vec<Card> {
     items
         .iter()
@@ -732,6 +742,7 @@ impl DeezerClient {
             related: Vec::new(),
             appears_on: Vec::new(),
             release_date: None,
+            artists: Vec::new(),
         })
     }
 
@@ -958,6 +969,7 @@ impl DeezerClient {
                     related: Vec::new(),
                     appears_on: Vec::new(),
                     release_date: None,
+                    artists: Vec::new(),
                 })
             }
             "loved" => {
@@ -976,6 +988,7 @@ impl DeezerClient {
                     related: Vec::new(),
                     appears_on: Vec::new(),
                     release_date: None,
+                    artists: Vec::new(),
                 })
             }
             "playlist" => {
@@ -1057,6 +1070,7 @@ impl DeezerClient {
                     related: Vec::new(),
                     appears_on: Vec::new(),
                     release_date: None,
+                    artists: Vec::new(),
                 })
             }
             "album" => {
@@ -1080,6 +1094,7 @@ impl DeezerClient {
                     release_date: crate::pick_release_date(
                         ["ORIGINAL_RELEASE_DATE", "DIGITAL_RELEASE_DATE", "PHYSICAL_RELEASE_DATE"].map(|k| d.get(k).and_then(Value::as_str)),
                     ),
+                    artists: album_artists(&d),
                 })
             }
             "artist" => {
@@ -1144,6 +1159,7 @@ impl DeezerClient {
                     albums: releases,
                     appears_on,
                     release_date: None,
+                    artists: Vec::new(),
                     latest,
                     related: artist_cards(data(&r, "RELATED_ARTISTS")),
                 })
@@ -1397,6 +1413,19 @@ mod tests {
         assert_eq!(search_artists(&items, "angel").1.map(|c| c.id), Some(7));
     }
     use super::*;
+
+    #[test]
+    fn album_artists_are_the_main_ones() {
+        use serde_json::json;
+        let d = json!({ "ART_ID": "1", "ART_NAME": "A", "ARTISTS": [
+            { "ART_ID": "1", "ART_NAME": "A", "ROLE_ID": "0" },
+            { "ART_ID": "2", "ART_NAME": "B", "ROLE_ID": "0" },
+            { "ART_ID": "3", "ART_NAME": "C", "ROLE_ID": "5" },
+        ] });
+        assert_eq!(album_artists(&d).iter().map(|c| c.id).collect::<Vec<_>>(), [1, 2], "featuring laissé de côté");
+        let alone = album_artists(&json!({ "ART_ID": "7", "ART_NAME": "X" }));
+        assert_eq!((alone.len(), alone[0].id, alone[0].kind), (1, 7, "artist"), "sans liste : l'artiste de l'album");
+    }
 
     #[tokio::test]
     async fn playlists_beyond_one_page_are_fully_loaded() {
