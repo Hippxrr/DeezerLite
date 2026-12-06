@@ -1169,6 +1169,12 @@ impl Core {
         }
     }
 
+    /// Dernière sortie d'un artiste, sans sa page complète (en tête de la recherche, voir `DeezerClient::artist_latest`).
+    pub async fn artist_latest(&self, id: u64) -> Result<Option<Card>, CoreError> {
+        let api = self.api.clone();
+        Ok(self.run(async move { api.artist_latest(id).await }).await??.map(Card::from))
+    }
+
     /// Mix ou page sans identifiant numérique (clé texte d'une carte).
     pub async fn open_mix(&self, key: String) -> Result<Detail, CoreError> {
         let api = self.api.clone();

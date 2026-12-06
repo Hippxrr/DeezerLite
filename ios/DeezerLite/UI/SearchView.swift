@@ -294,14 +294,18 @@ private struct TopArtist: View {
         .padding(14)
         .surface(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .padding(.horizontal, 16)
-        // Dernière sortie : lue sur la page de l'artiste (gardée en mémoire, reprise si on l'ouvre ensuite), tout de suite.
-        // Avant, 0,4 s d'attente en plus contre les changements d'artiste pendant la frappe : inutile, la recherche attend
-        // déjà 0,3 s après la dernière lettre et ne montre que les résultats du texte tapé (environ 1 s avant de la voir).
+        // Dernière sortie : demandée seule (environ 0,15 s). Avant, lue sur la page complète de l'artiste, qui met 0,4 à 0,9 s
+        // à arriver. La page est quand même demandée en même temps : gardée en mémoire pour son ouverture, et sa mise en
+        // avant sert de repli (hors ligne, ou requête refusée).
         .task(id: card.id) {
             latest = nil
-            let page = await player.detail(.detail(kind: "artist", id: card.id, title: card.title), force: false)
+            async let page = player.detail(.detail(kind: "artist", id: card.id, title: card.title), force: false)
+            let found = await player.artistLatest(card.id)
             guard !Task.isCancelled else { return } // un autre artiste entre-temps
-            withAnimation(.easeOut(duration: 0.2)) { latest = page?.latest }
+            if let found { withAnimation(.easeOut(duration: 0.2)) { latest = found } }
+            let fallback = await page?.latest
+            guard !Task.isCancelled, latest == nil else { return }
+            withAnimation(.easeOut(duration: 0.2)) { latest = fallback }
         }
     }
 

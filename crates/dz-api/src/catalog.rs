@@ -18,6 +18,9 @@ pub struct LyricLine {
 }
 
 /// Paroles d'un titre sur le service récent de Deezer : lignes synchronisées, sinon le texte seul.
+/// Dernière sortie d'un artiste (en tête de la recherche) : la plus récente où il est artiste principal, singles compris.
+const PIPE_ARTIST_LATEST: &str = "query ArtistLatest($artistId: String!) { artist(artistId: $artistId) { albums(first: 1, order: RELEASE_DATE, roles: [MAIN], mode: ALL) { edges { node { id displayTitle releaseDate type subtypes { isCompilation } cover { md5 } } } } } }";
+
 const PIPE_LYRICS: &str = "query TrackLyrics($trackId: String!) { track(trackId: $trackId) { id lyrics { id text copyright synchronizedLines { line milliseconds } } } }";
 
 /// Titres aimés coupés par le réseau en cours de route (message traduit par les apps).
@@ -412,6 +415,31 @@ fn release_role(a: &Value, artist: u64) -> ReleaseRole {
 }
 
 /// Sortie d'un artiste : sous-titre « Album · 2025 », groupe et date pour le tri et le classement.
+/// Sortie renvoyée par GraphQL (voir `artist_latest`), présentée comme celles de la discographie (`release_card`).
+fn latest_card(n: &Value) -> Option<Card> {
+    let id = n.get("id").and_then(Value::as_str).and_then(|s| s.parse().ok()).filter(|&id: &u64| id != 0)?;
+    let date = n.get("releaseDate").and_then(Value::as_str).and_then(|d| d.get(..10)).unwrap_or("").to_owned();
+    let compilation = n.pointer("/subtypes/isCompilation").and_then(Value::as_bool).unwrap_or(false);
+    let (group, label) = match n.get("type").and_then(Value::as_str).unwrap_or("") {
+        _ if compilation => ("compilation", "Compilation"),
+        "SINGLES" => ("single", "Single"),
+        "EP" => ("single", "EP"),
+        _ => ("album", "Album"),
+    };
+    let year = date.get(..4).unwrap_or("");
+    Some(Card {
+        kind: "album",
+        id,
+        title: vs(n, "displayTitle"),
+        subtitle: if year.is_empty() { label.to_owned() } else { format!("{label} · {year}") },
+        cover_url: image("cover", n.pointer("/cover/md5").and_then(Value::as_str).unwrap_or(""), 500),
+        owned: false,
+        date,
+        group,
+        key: String::new(),
+    })
+}
+
 fn release_card(a: &Value) -> Option<Card> {
     let id = vn(a, "ALB_ID");
     if id == 0 {
@@ -702,6 +730,14 @@ impl DeezerClient {
         // Les mixes de titres ne sont affichés que sur l'accueil.
         let sections = parse_sections(&v, uid).into_iter().filter(|s| s.kind != "track-mixes").collect();
         Ok(PageView { title: vs(&v, "title"), sections })
+    }
+
+    /// Dernière sortie d'un artiste, seule : une requête d'environ 0,15 s, contre 0,4 à 0,9 s pour sa page complète
+    /// (`collection("artist")`). Avant, la recherche attendait la page entière pour l'afficher. Aussi plus juste : la
+    /// « highlight » de la page peut être un vieil album (Damso : Ipséité, 2017).
+    pub async fn artist_latest(&self, id: u64) -> Result<Option<Card>> {
+        let data = self.pipe("ArtistLatest", PIPE_ARTIST_LATEST, json!({ "artistId": id.to_string() })).await?;
+        Ok(data.pointer("/artist/albums/edges/0/node").and_then(latest_card))
     }
 
     /// Mix inspiré d'un titre (« Mixes inspirés par » de l'accueil) : ce titre, puis des titres proches choisis par Deezer.
@@ -1413,6 +1449,16 @@ mod tests {
         assert_eq!(search_artists(&items, "angel").1.map(|c| c.id), Some(7));
     }
     use super::*;
+
+    #[test]
+    fn latest_release_from_graphql() {
+        let n = json!({ "id": "1158800421", "displayTitle": "NO LOVE", "releaseDate": "2026-12-04T00:00:00.000Z", "type": "SINGLES",
+                        "subtypes": { "isCompilation": false }, "cover": { "md5": "313822fbc85916e7c815262b98acada6" } });
+        let c = latest_card(&n).unwrap();
+        assert_eq!((c.id, c.title.as_str(), c.subtitle.as_str(), c.date.as_str(), c.group), (1158800421, "NO LOVE", "Single · 2026", "2026-12-04", "single"));
+        assert!(c.cover_url.unwrap().contains("313822fbc85916e7c815262b98acada6"));
+        assert!(latest_card(&json!({ "id": "0" })).is_none());
+    }
 
     #[test]
     fn album_artists_are_the_main_ones() {

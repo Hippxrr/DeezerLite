@@ -1039,6 +1039,12 @@ final class Player {
         Task { try? await core.followWithMix(id: track.id) }
     }
 
+    /// Dernière sortie d'un artiste, sans sa page complète (carte en tête de la recherche) ; `nil` hors ligne.
+    func artistLatest(_ id: UInt64) async -> Card? {
+        guard sessionReady, let core else { return nil }
+        return try? await core.artistLatest(id: id)
+    }
+
     func remember(_ entry: HistoryEntry) {
         history = [entry] + history.filter { $0.key != entry.key }
         if history.count > HistoryEntry.limit { history.removeLast(history.count - HistoryEntry.limit) }

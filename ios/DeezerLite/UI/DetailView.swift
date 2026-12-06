@@ -67,8 +67,6 @@ struct DetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openRoute) private var openRoute
     let route: Route
-    /// Album en commun : artistes proposés au choix après un appui sur leurs noms.
-    @State private var artistChoice: [Card]?
     /// Nom de la page affiché en haut seulement une fois celui de l'en-tête passé sous la barre, comme l'app Deezer.
     /// Avant, il y était tout le temps, en double avec l'en-tête.
     @State private var titleMark = HeaderTitleMark()
@@ -361,13 +359,6 @@ struct DetailView: View {
         } message: {
             Text(detail.map { player.downloadEstimate($0.tracks) } ?? "")
         }
-        // Posé sur la page : l'en-tête est dans une liste d'iOS, d'où SwiftUI ne peut pas l'afficher.
-        .confirmationDialog(tr("Artistes"), isPresented: Binding(get: { artistChoice != nil }, set: { if !$0 { artistChoice = nil } }),
-                            titleVisibility: .visible, presenting: artistChoice) { artists in
-            ForEach(artists, id: \.id) { a in
-                Button(a.title) { if let route = Route(a) { openRoute(route) } }
-            }
-        }
         .confirmationDialog(tr("Supprimer le téléchargement ?"), isPresented: $confirmRemoveDownload, titleVisibility: .visible) {
             Button(tr("Supprimer"), role: .destructive) { removeDownload() }
         } message: {
@@ -484,11 +475,20 @@ struct DetailView: View {
                 // Album : le nom de ses artistes, à la couleur du thème comme dans Apple Music ; un appui ouvre la page de
                 // l'artiste, ou propose le choix s'ils sont plusieurs (album en commun).
                 if d.kind == "album", !d.artists.isEmpty {
-                    Button { openArtists(d.artists) } label: {
-                        Text(d.artists.map(\.title).joined(separator: ", "))
-                            .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent).multilineTextAlignment(.center)
+                    let names = Text(d.artists.map(\.title).joined(separator: ", "))
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent).multilineTextAlignment(.center)
+                    if d.artists.count == 1 {
+                        Button { openArtist(d.artists[0]) } label: { names }
+                            .buttonStyle(.pressable)
+                    } else {
+                        // Plusieurs : le menu d'iOS s'ouvre sur les noms. Avant, une question posée sur la page s'ouvrait en
+                        // bas de l'écran, loin des noms.
+                        Menu {
+                            ForEach(d.artists, id: \.id) { a in
+                                Button(a.title) { openArtist(a) }
+                            }
+                        } label: { names }
                     }
-                    .buttonStyle(.pressable)
                 // Titres aimés et MP3 : leur sous-titre ne donnait que le nombre de titres, écrit aussi juste en dessous.
                 } else if !d.subtitle.isEmpty, d.kind != "loved", d.kind != "mp3" {
                     Text(d.subtitle).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -507,8 +507,8 @@ struct DetailView: View {
         .coordinateSpace(.named("pageHeader"))
     }
 
-    private func openArtists(_ artists: [Card]) {
-        if artists.count == 1, let route = Route(artists[0]) { openRoute(route) } else { artistChoice = artists }
+    private func openArtist(_ artist: Card) {
+        if let route = Route(artist) { openRoute(route) }
     }
 
     /// Sous l'en-tête, comme dans l'app Deezer : cœur (album), recherche dans la liste, copier le lien, télécharger, et
