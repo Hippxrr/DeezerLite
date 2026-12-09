@@ -562,6 +562,9 @@ pub enum Event {
     /// Lecture/pause, saut dans le titre, changement de titre ou position qui dérive : jamais à chaque seconde.
     State { status: Status },
     Error { message: String },
+    /// Deezer a refusé la session pendant la lecture (ARL expiré ou révoqué) : l'app revient à l'écran de connexion,
+    /// comme quand une page le découvre. Avant, la lecture seule n'affichait qu'une bulle « arl invalide ou expiré ».
+    SessionExpired,
     /// Lecture arrêtée (fin de file).
     Stopped,
     /// Titre fermé, file vidée.
@@ -735,6 +738,7 @@ impl Core {
                     // précédent, arrivée juste après un appui, faisait partir `Started` avant que le son soit audible).
                     CoreEvent::TrackUpdated(t) => Event::Track { track: (&t).into() },
                     // Messages techniques traduits ; échec de préparation du titre suivant : rien à dire (réessayé au moment de le jouer).
+                    CoreEvent::Error(message) if message == dz_api::DeezerError::InvalidArl.to_string() => Event::SessionExpired,
                     CoreEvent::Error(message) => match friendly_error(&message) {
                         Some(message) => Event::Error { message },
                         None => continue,

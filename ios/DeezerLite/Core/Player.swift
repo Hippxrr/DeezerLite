@@ -1101,9 +1101,13 @@ final class Player {
                         quality: nil, artistId: 0, albumId: 0, addedAt: nil, releaseDate: nil, artists: [])
         isFlow = false
         startLoading()
+        let request = playRequests
         Task {
             do {
                 try await core.playById(id: id)
+                // Suivi de son mix, comme le même titre touché dans les résultats. Avant, il jouait seul puis tout s'arrêtait.
+                // Pas si une autre lecture a été demandée pendant le chargement de sa fiche : le mix irait dans sa file.
+                if request == playRequests { try? await core.followWithMix(id: id) }
             } catch {
                 playFailed(error, before: before, ifShowing: id)
             }
@@ -3321,6 +3325,11 @@ final class Player {
             syncStatus()
             // Message court du cœur (en français, traduit s'il est connu) : bulle discrète, pas une alerte à fermer.
             showToast(tr(m), seconds: 4)
+        case .sessionExpired:
+            // Session refusée pendant la lecture (suivant, enchaînement, CarPlay) : écran de connexion, comme pour une page.
+            awaiting = nil
+            loading = false
+            if loggedIn == true { sessionExpired() }
         case .stopped:
             loading = false
             syncStatus()

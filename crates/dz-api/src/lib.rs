@@ -876,7 +876,11 @@ fn is_write(method: &str) -> bool {
                     catalog::note(format!("titre {id} : refusé au premier essai ({last_err}), récupéré via « {via} » en {} ms", started.elapsed().as_millis()));
                     return Ok(found); // les essais restants sont abandonnés
                 }
-                Err(e) => last_err = e,
+                // Session refusée (ARL expiré ou révoqué) vue par un essai : c'est elle qui est renvoyée, même si un autre
+                // essai finit après. Avant, l'erreur du dernier essai fini l'emportait (« licence refusée »…) et l'app ne
+                // savait pas qu'il fallait se reconnecter.
+                Err(e) if !matches!(last_err, DeezerError::InvalidArl) => last_err = e,
+                Err(_) => {}
             }
         }
         catalog::note(format!("titre {id} : tous les essais de récupération ont échoué ({last_err}) après {} ms", started.elapsed().as_millis()));
