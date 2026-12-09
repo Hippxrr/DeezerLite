@@ -30,6 +30,20 @@ impl ListenContext {
         };
         (id > 0).then(|| Self { t: t.into(), id: id.to_string() })
     }
+
+    /// L'inverse de `from_page` : page et identifiant, gardés par l'app avec sa dernière écoute pour que la file reprise au
+    /// lancement garde son origine.
+    pub fn page(&self) -> Option<(&'static str, i64)> {
+        let kind = match self.t.as_str() {
+            "album_page" => "album",
+            "playlist_page" => "playlist",
+            "artist_top" => "artist",
+            "dynamic_page_user_radio" => "flow",
+            "track_mix_contextual" => "trackmix",
+            _ => return None,
+        };
+        self.id.parse().ok().map(|id| (kind, id))
+    }
 }
 
 impl DeezerClient {
@@ -59,5 +73,19 @@ impl DeezerClient {
             }
             Err(e) => Err(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ListenContext;
+
+    #[test]
+    fn page_gives_back_what_from_page_received() {
+        for kind in ["album", "playlist", "artist", "flow", "trackmix"] {
+            let context = ListenContext::from_page(kind, 42).unwrap();
+            assert_eq!(context.page(), Some((kind, 42)));
+        }
+        assert!(ListenContext::from_page("search", 42).is_none());
     }
 }

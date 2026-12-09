@@ -127,7 +127,7 @@ struct MiniPlayer: View {
             // un instant celui du titre d'avant (vide, puis plein en même temps que la suite).
             if let t = steps.current(player), t.id != 0, !compact {
                 // S'efface tout de suite : il ne suit pas le mini-lecteur qui rétrécit.
-                LikeButton(track: t, size: inBar ? 16 : 18).frame(width: 36, height: 40)
+                LikeButton(track: t, size: inBar ? 16 : 18, inBar: inBar).frame(width: 36, height: 40)
                     .transition(.opacity.animation(.easeOut(duration: 0.1)))
             }
         }
@@ -518,14 +518,23 @@ struct LikeButton: View {
     @Environment(Player.self) private var player
     let track: Track
     let size: CGFloat
+    /// Mini-lecteur dans la barre d'onglets : pas de menu d'iOS (voir `body`).
+    var inBar = false
     /// Ajouts faits par un appui : seul cela déclenche le rebond et la vibration (pas l'arrivée sur un titre aimé).
     @State private var likes = 0
+    /// Mini-lecteur de la barre : titre à retirer, gardé à l'appui (le titre peut changer pendant que la bulle est ouverte).
+    @State private var unlike: Track?
 
     var body: some View {
         let liked = player.lovedIds.contains(track.id)
         Button {
-            likes += 1
-            player.setLiked(track, true)
+            // Déjà aimé : seulement dans le mini-lecteur de la barre (ailleurs, le menu posé par-dessus prend l'appui).
+            if liked {
+                unlike = track
+            } else {
+                likes += 1
+                player.setLiked(track, true)
+            }
         } label: {
             Image(systemName: liked ? "heart.fill" : "heart")
                 .font(.system(size: size))
@@ -537,7 +546,13 @@ struct LikeButton: View {
         .buttonStyle(.pressable)
         // Déjà aimé : l'appui ouvre le menu d'iOS sur le cœur (voir `UnlikeMenu`). Posé par-dessus le cœur, qui reste le
         // même : ses animations (cœur qui se vide, rebond) ne changent pas.
-        .overlay { if liked { UnlikeMenu(track: track, player: player) } }
+        // Mini-lecteur de la barre : un menu d'iOS sort de la bulle de verre qui contient le bouton, ici tout le mini-lecteur,
+        // qui disparaissait le temps du menu. Bulle d'iOS accrochée au cœur à la place, avec la même ligne rouge.
+        .overlay { if liked, !inBar { UnlikeMenu(track: track, player: player) } }
+        .confirmationDialog(tr("Retirer des titres aimés"), isPresented: Binding(get: { unlike != nil }, set: { if !$0 { unlike = nil } }),
+                            titleVisibility: .hidden, presenting: unlike) { t in
+            Button(tr("Retirer des titres aimés"), role: .destructive) { player.setLiked(t, false) }
+        }
         .accessibilityLabel(liked ? tr("Retirer des titres aimés") : tr("J'aime"))
         .accessibilityAddTraits(liked ? .isSelected : [])
         .sensoryFeedback(.success, trigger: likes)

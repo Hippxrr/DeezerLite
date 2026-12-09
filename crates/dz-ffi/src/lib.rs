@@ -1655,6 +1655,15 @@ impl Core {
         Ok(())
     }
 
+    /// Page d'où vient la file en cours (album, playlist, artiste, Flow, mix), gardée par l'app avec sa dernière écoute :
+    /// la file reprise au lancement repart avec (voir `restore_queue`). Avant, sans : ses écoutes ne remontaient pas
+    /// l'album ou la playlist dans « Écouté récemment ».
+    pub fn play_from(&self) -> Option<PlayFrom> {
+        let context = self.player.context()?;
+        let (kind, id) = context.page()?;
+        Some(PlayFrom { kind: kind.into(), id: id as u64 })
+    }
+
     /// Lance un seul titre à partir de son identifiant, même inconnu de cette session (historique de recherche) :
     /// sa fiche est redemandée à Deezer si besoin.
     pub async fn play_by_id(&self, id: i64) -> Result<(), CoreError> {

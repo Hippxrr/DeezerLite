@@ -1462,10 +1462,13 @@ final class Player {
         guard resumeOnLaunch else { LastSession.clear(); return }
         if pendingRestore != nil { return } // déjà gardée, pas encore relancée
         let positionMs = atStart ? 0 : UInt64(max(0, position(at: Date())) * 1000)
-        guard current != nil, let last = LastSession(queue: queue, index: queueIndex, positionMs: positionMs) else {
+        guard current != nil, var last = LastSession(queue: queue, index: queueIndex, positionMs: positionMs) else {
             LastSession.clear()
             return
         }
+        let from = core?.playFrom()
+        last.fromKind = from?.kind
+        last.fromId = from?.id
         // Changement de titre : écrite en tâche de fond (l'interface se met à jour au même moment).
         last.save(wait: !atStart)
     }
@@ -1482,9 +1485,8 @@ final class Player {
         let ids = last.tracks.map(\.id)
         Task {
             do {
-                // shortcut: la page d'origine n'est pas gardée avec la dernière écoute, la file reprise part sans elle (ses
-                // écoutes ne remontent pas l'album dans « Écouté récemment ») ; à garder dans `LastSession` si ça gêne.
-                try await core.restoreQueue(ids: ids, index: UInt32(index), positionMs: index == last.index ? position : 0, from: nil)
+                // Avec sa page d'origine : ses écoutes remontent l'album ou la playlist dans « Écouté récemment ». Avant, sans.
+                try await core.restoreQueue(ids: ids, index: UInt32(index), positionMs: index == last.index ? position : 0, from: last.from)
             } catch {
                 // Autre lecture demandée entre-temps : elle décide seule (avant, la reprise revenait en attente et
                 // figeait la barre de progression et le bouton lecture du titre lancé).

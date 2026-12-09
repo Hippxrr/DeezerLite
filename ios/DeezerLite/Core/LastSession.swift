@@ -33,6 +33,12 @@ struct LastSession: Codable {
     var tracks: [SavedTrack]
     var index: Int
     var positionMs: UInt64
+    /// Page d'où venait la file (voir `Core.playFrom`) : la file reprise au lancement repart avec. Absente des reprises
+    /// gardées avant son ajout.
+    var fromKind: String?
+    var fromId: UInt64?
+
+    var from: PlayFrom? { fromKind.map { PlayFrom(kind: $0, id: fromId ?? 0) } }
 
     /// Autour du titre en cours : 10 avant, 90 après (une file de milliers de titres resterait légère à garder).
     init?(queue: [Track], index: Int, positionMs: UInt64) {

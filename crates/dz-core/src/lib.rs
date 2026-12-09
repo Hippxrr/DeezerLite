@@ -25,6 +25,8 @@ pub struct Snapshot {
     pub volume: f32,
     /// Le Flow est en cours (file continue renouvelée automatiquement).
     pub flow: bool,
+    /// Origine de la file en cours, envoyée avec ses écoutes (voir `ListenContext`).
+    pub context: Option<ListenContext>,
 }
 
 /// Mode de répétition.
@@ -155,6 +157,11 @@ pub struct PlayerHandle {
 }
 
 impl PlayerHandle {
+    /// Origine de la file en cours (voir `Snapshot::context`), sans recopier la file.
+    pub fn context(&self) -> Option<ListenContext> {
+        self.snapshot.lock().ok().and_then(|s| s.context.clone())
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         let mut s = self.snapshot.lock().map(|s| s.clone()).unwrap_or_default();
         s.volume = f32::from_bits(self.shared.volume.load(Ordering::Relaxed));
@@ -886,6 +893,9 @@ impl Actor {
                     return;
                 }
                 self.context = context;
+                if let Ok(mut s) = self.snap.lock() {
+                    s.context = self.context.clone();
+                }
                 self.added.clear();
                 self.set_flow(false);
                 self.index = index.min(tracks.len() - 1);
