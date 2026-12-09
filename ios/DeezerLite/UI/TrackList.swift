@@ -18,9 +18,6 @@ final class HeaderTitleMark {
 }
 
 extension EnvironmentValues {
-    /// Ligne d'une liste d'iOS (voir `TrackList`) : hors de la pile des écrans de SwiftUI, elle ne peut pas afficher de
-    /// question elle-même (voir `LikeButton`).
-    @Entry var uikitRow = false
     /// Page d'où partent les lectures lancées dans la page (album, playlist, artiste) : Deezer la reçoit avec chaque écoute
     /// et en tire « Écouté récemment » (voir `ListenContext` dans le cœur).
     @Entry var playFrom: PlayFrom? = nil
@@ -99,7 +96,6 @@ private struct RowEnvironment: ViewModifier {
             .environment(\.openRoute, openRoute)
             .environment(\.glassReactsToTouch, glassReacts)
             .environment(\.scenePhase, phase)
-            .environment(\.uikitRow, true)
             // Couleur du thème (barres de téléchargement, boutons) : posée sur l'app, elle n'arrive pas jusqu'ici.
             .tint(Theme.accent)
     }

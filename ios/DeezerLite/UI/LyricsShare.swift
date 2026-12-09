@@ -98,7 +98,7 @@ struct LyricsShareSheet: View {
         .sensoryFeedback(.warning, trigger: refused)
         .task {
             // MP3 importé : la pochette choisie sur ce téléphone, comme partout ailleurs.
-            let url = player.mp3Cover(request.track) ?? player.coverFixes[request.track.id] ?? request.track.coverUrl
+            let url = player.cover(request.track)
             if let url {
                 async let c = CoverLoader.shared.image(url: url, pixels: 300)
                 async let b = CoverLoader.shared.backdrop(url: url)

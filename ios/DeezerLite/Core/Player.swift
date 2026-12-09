@@ -149,6 +149,27 @@ final class Player {
     private(set) var downloads: [Track] = []
     private(set) var downloadCollections: [DownloadCollection] = []
     private(set) var downloadedIds: Set<Int64> = []
+    /// Pochette enregistrée sur le téléphone de chaque titre téléchargé, à son chemin actuel : montrée à la place de
+    /// l'adresse de Deezer partout (voir `cover`), même sur une page en ligne (réseau faible : avant, carrés gris malgré
+    /// l'image sur le téléphone). Relue avec les listes de téléchargements : un téléchargement supprimé repasse aussitôt à
+    /// l'adresse de Deezer (avant, une page gardait le chemin du fichier effacé), et un dossier de l'app déplacé par une
+    /// mise à jour ne laisse pas d'ancien chemin (dernière écoute enregistrée).
+    private(set) var savedCovers: [Int64: String] = [:] {
+        didSet { aliasedCovers = [] } // téléchargé de nouveau après un retrait : recopié une nouvelle fois (voir `savedCover`)
+    }
+    /// Titres dont la pochette de Deezer a déjà été recopiée sous celle du fichier (voir `savedCover`).
+    @ObservationIgnored private var aliasedCovers: Set<Int64> = []
+
+    /// Pochette enregistrée d'un titre téléchargé (voir `savedCovers`). Une fois par titre, celle de Deezer déjà en mémoire y
+    /// est recopiée (voir `CoverLoader.alias`) : avant, au téléchargement fini, la ligne, le mini-lecteur et la pochette du
+    /// lecteur ouvert passaient un instant par une case vide (même image, autre adresse, rechargée depuis le fichier).
+    func savedCover(_ track: Track) -> String? {
+        guard let saved = savedCovers[track.id] else { return nil }
+        if aliasedCovers.insert(track.id).inserted, let deezer = coverFixes[track.id] ?? track.coverUrl, deezer.hasPrefix("http") {
+            CoverLoader.shared.alias(deezer, to: saved)
+        }
+        return saved
+    }
     private(set) var downloadStates: [Int64: DownloadUpdate] = [:]
     private(set) var downloadTracks: [Int64: Track] = [:]
     private(set) var downloadBytes: UInt64 = 0
@@ -783,10 +804,11 @@ final class Player {
             // était ignoré, et cette lecture plus ancienne le faisait disparaître de la liste).
             self?.downloadsRefreshTask = nil
             let lists = await Task.detached(priority: .utility) {
-                (Set(core.downloadedIds()), core.standaloneDownloads(), core.downloadCollections())
+                (Set(core.downloadedIds()), core.standaloneDownloads(), core.downloadCollections(), core.savedCovers())
             }.value
             guard !Task.isCancelled, let self, version == self.downloadsVersion else { return }
             if self.downloadedIds != lists.0 { self.downloadedIds = lists.0 }
+            if self.savedCovers != lists.3 { self.savedCovers = lists.3 }
             if !Self.sameDownloads(self.downloads, lists.1) { self.downloads = lists.1 }
             if !Self.sameCollections(self.downloadCollections, lists.2) { self.downloadCollections = lists.2 }
             self.refreshDownloadBytes()
@@ -800,10 +822,11 @@ final class Player {
         cancelBackgroundDownloadsRefresh()
         let version = downloadsVersion
         let lists = await Task.detached(priority: .userInitiated) {
-            (Set(core.downloadedIds()), core.standaloneDownloads(), core.downloadCollections())
+            (Set(core.downloadedIds()), core.standaloneDownloads(), core.downloadCollections(), core.savedCovers())
         }.value
         guard version == downloadsVersion else { return } // une lecture plus récente a eu lieu entre-temps
         if downloadedIds != lists.0 { downloadedIds = lists.0 }
+        if savedCovers != lists.3 { savedCovers = lists.3 }
         if !Self.sameDownloads(downloads, lists.1) { downloads = lists.1 }
         if !Self.sameCollections(downloadCollections, lists.2) { downloadCollections = lists.2 }
         refreshDownloadBytes()
@@ -1031,10 +1054,9 @@ final class Player {
     private(set) var history: [HistoryEntry] = HistoryEntry.load()
 
     /// Titre lancé seul depuis les résultats de la recherche : son mix (titres du même style) suit, comme dans l'app
-    /// Deezer. Avant, la file reprenait les autres résultats : des titres au nom proche, sans rapport. Appelé juste avant
-    /// le lancement du titre, sur le même fil : la tâche ne part qu'après lui, et le cœur n'ajoute rien si une autre
-    /// lecture est partie entre-temps.
-    func followWithMix(_ track: Track) {
+    /// Deezer. Avant, la file reprenait les autres résultats : des titres au nom proche, sans rapport. Appelé une fois la
+    /// lecture partie (voir `play`, `thenMix`) : le cœur n'ajoute rien si une autre lecture est partie entre-temps.
+    private func followWithMix(_ track: Track) {
         guard let core else { return }
         Task { try? await core.followWithMix(id: track.id) }
     }
@@ -1839,6 +1861,7 @@ final class Player {
         downloads = []
         downloadCollections = []
         downloadedIds = []
+        savedCovers = [:]
         downloadStates = [:]
         downloadTracks = [:]
         downloadBytes = 0
@@ -2241,7 +2264,8 @@ final class Player {
     }
 
     /// `from` : page d'où la lecture part, envoyée à Deezer avec chaque écoute (voir `playFrom`).
-    func play(_ tracks: [Track], at index: Int, from: PlayFrom? = nil) {
+    /// `thenMix` : le mix du titre suit une fois la lecture partie (recherche, voir `followWithMix`).
+    func play(_ tracks: [Track], at index: Int, from: PlayFrom? = nil, thenMix: Bool = false) {
         guard tracks.indices.contains(index) else { return }
         // Titres pas encore sortis ou retirés : hors de la file (Deezer les refuse, la lecture s'arrêtait dessus). Le titre
         // demandé lui-même indisponible (« Lecture » d'un album dont le 1er titre n'est pas sorti) : le suivant lisible.
@@ -2254,7 +2278,7 @@ final class Player {
             // Place comptée parmi les titres lisibles qui le précèdent. Avant, retrouvée par son identifiant : un titre en double
             // dans la liste lançait son premier exemplaire, pas celui touché.
             let start = (index + shift) % count
-            play(tracks.filter { !blocked($0) }, at: tracks[..<start].filter { !blocked($0) }.count, from: from)
+            play(tracks.filter { !blocked($0) }, at: tracks[..<start].filter { !blocked($0) }.count, from: from, thenMix: thenMix)
             return
         }
         guard let core else { return }
@@ -2268,12 +2292,17 @@ final class Player {
         let (ids, id) = (tracks.map(\.id), tracks[index].id)
         do {
             try core.play(ids: ids, index: UInt32(index), from: from)
+            if thenMix { followWithMix(tracks[index]) }
         } catch CoreError.UnknownTrack {
             // Fiches oubliées par le cœur (grosse page ouverte avant d'autres) : redemandées à Deezer par paquets.
             // Avant : « Titre inconnu » et 20 s de chargement sur les titres du haut des grosses listes.
+            // Mix demandé après la reprise seulement : avant, demandé avant elle, il était annulé par cette nouvelle lecture.
+            let track = tracks[index]
             Task {
-                do { try await core.restoreQueue(ids: ids, index: UInt32(index), positionMs: 0, from: from) }
-                catch { playFailed(error, before: before, ifShowing: id) }
+                do {
+                    try await core.restoreQueue(ids: ids, index: UInt32(index), positionMs: 0, from: from)
+                    if thenMix { followWithMix(track) }
+                } catch { playFailed(error, before: before, ifShowing: id) }
             }
         } catch {
             playFailed(error, before: before, ifShowing: id)
@@ -2841,6 +2870,7 @@ final class Player {
     func cover(_ track: Track?) -> String? {
         guard let track else { return nil }
         if let mp3 = mp3Cover(track) { return mp3 }
+        if let saved = savedCover(track) { return saved }
         if let saved = track.coverUrl, !saved.hasPrefix("http") { return saved }
         return coverFixes[track.id] ?? track.coverUrl
     }
@@ -3146,8 +3176,9 @@ final class Player {
 
     /// Pochettes des 2 titres suivants préparées à l'avance : au changement de titre, elles s'affichent tout de suite.
     private func prefetchCovers() {
-        let next = queue.dropFirst(queueIndex + 1).prefix(2).compactMap(\.coverUrl)
-        let previous = queueIndex > 0 && queue.indices.contains(queueIndex - 1) ? queue[queueIndex - 1].coverUrl : nil
+        // Les pochettes affichées (voir `cover`) : enregistrée sur le téléphone pour un titre téléchargé, pas celle de Deezer.
+        let next = queue.dropFirst(queueIndex + 1).prefix(2).compactMap { cover($0) }
+        let previous = queueIndex > 0 && queue.indices.contains(queueIndex - 1) ? cover(queue[queueIndex - 1]) : nil
         let around = Array(next) + [previous].compactMap { $0 }
         guard !around.isEmpty else { return }
         // En arrière-plan, seule la grande pochette du titre suivant sert (écran verrouillé) : pas de vignettes.

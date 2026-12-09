@@ -1451,6 +1451,10 @@ impl Actor {
                 self.engine.load(id, r.src, r.ext, norm);
             }
             Err(e) => {
+                // Erreur annoncée avant le retour au titre qui joue : l'app oublie alors le titre demandé, puis affiche
+                // celui qu'on entend. Avant, annoncée après : l'app (iPhone) attendait encore le titre demandé, ignorait
+                // le retour, et gardait le nom et la pochette du titre raté pendant que l'ancien continuait.
+                self.error(e);
                 // Rechargement manqué (reprise après coupure sans réseau…) : rien ne repart, donc le prochain départ de
                 // ce titre (relancé à la main plus tard) sera bien une nouvelle écoute.
                 self.reload_id = None;
@@ -1474,7 +1478,6 @@ impl Actor {
                     self.engine.stop();
                     let _ = self.events.send(CoreEvent::Stopped);
                 }
-                self.error(e);
             }
         }
     }

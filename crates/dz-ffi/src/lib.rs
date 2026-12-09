@@ -1433,6 +1433,12 @@ impl Core {
         self.offline.ids()
     }
 
+    /// Pochette enregistrée de chaque titre téléchargé (titre → fichier), relue par l'app à chaque changement des
+    /// téléchargements (voir `Player.savedCovers`). Un regard sur le disque par image : hors du fil de l'interface.
+    pub fn saved_covers(&self) -> HashMap<i64, String> {
+        self.offline.saved_covers()
+    }
+
     pub fn standalone_downloads(&self) -> Vec<Track> {
         tracks(&self.offline.standalone_infos())
     }

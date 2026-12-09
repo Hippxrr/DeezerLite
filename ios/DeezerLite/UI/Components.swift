@@ -377,6 +377,8 @@ struct TrackRow: View {
     var hideLiked = false
     /// Appelé à la lecture (recherche : ajoute le titre à l'historique).
     var onPlay: (() -> Void)?
+    /// Recherche : le titre est lancé seul, son mix suit (voir `Player.play`, `thenMix`).
+    var thenMix = false
     /// Appelé quand on ouvre l'album ou un artiste depuis le menu (recherche : ils rejoignent l'historique,
     /// comme sur la version bureau ; le titre, lui, n'a pas été lancé).
     var onOpen: ((Card) -> Void)?
@@ -421,7 +423,7 @@ struct TrackRow: View {
     private func activate() {
         guard !blocked else { return }
         onPlay?()
-        player.play(list, at: index, from: playFrom)
+        player.play(list, at: index, from: playFrom, thenMix: thenMix)
     }
 
     /// Pochette à jour : réparée par le cœur si celle de la liste n'existe plus chez Deezer. Titre téléchargé (pochette
@@ -429,6 +431,7 @@ struct TrackRow: View {
     /// remplacerait et resterait vide hors ligne. Sortie du `body` (une longue suite de `??` y pesait sur le compilateur).
     private func rowCover(isCurrent: Bool) -> String? {
         if let mp3 = player.mp3Cover(track) { return mp3 }
+        if let saved = player.savedCover(track) { return saved }
         if let saved = track.coverUrl, !saved.hasPrefix("http") { return saved }
         if let fixed = player.coverFixes[track.id] { return fixed }
         // Seulement si c'est bien le titre en cours : pendant que le grand lecteur est ouvert, la ligne marquée en cours suit

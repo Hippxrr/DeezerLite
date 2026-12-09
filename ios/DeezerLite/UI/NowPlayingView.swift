@@ -516,27 +516,16 @@ struct PlayButton: View {
 /// Cœur « J'aime » : animé, avec une petite vibration à l'ajout.
 struct LikeButton: View {
     @Environment(Player.self) private var player
-    /// Ligne d'une liste d'iOS (voir `TrackList`) : la confirmation est posée par UIKit (voir `askInList`).
-    @Environment(\.uikitRow) private var uikitRow
     let track: Track
     let size: CGFloat
     /// Ajouts faits par un appui : seul cela déclenche le rebond et la vibration (pas l'arrivée sur un titre aimé).
     @State private var likes = 0
-    /// Retirer des titres aimés se confirme (ajouter, non). Titre gardé à l'appui : si le titre change pendant que la
-    /// question est affichée, c'est bien celui-là qui est retiré (avant : le suivant).
-    @State private var unlike: Track?
-    /// Vue UIKit sous le cœur, dans une ligne de liste d'iOS : la question en part (voir `askInList`).
-    @State private var anchor = UIAnchor()
 
     var body: some View {
         let liked = player.lovedIds.contains(track.id)
         Button {
-            if liked {
-                if uikitRow { askInList(track) } else { unlike = track }
-            } else {
-                likes += 1
-                player.setLiked(track, true)
-            }
+            likes += 1
+            player.setLiked(track, true)
         } label: {
             Image(systemName: liked ? "heart.fill" : "heart")
                 .font(.system(size: size))
@@ -546,52 +535,48 @@ struct LikeButton: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .buttonStyle(.pressable)
-        .background { if uikitRow { UIAnchor.Mark(anchor: anchor) } }
+        // Déjà aimé : l'appui ouvre le menu d'iOS sur le cœur (voir `UnlikeMenu`). Posé par-dessus le cœur, qui reste le
+        // même : ses animations (cœur qui se vide, rebond) ne changent pas.
+        .overlay { if liked { UnlikeMenu(track: track, player: player) } }
         .accessibilityLabel(liked ? tr("Retirer des titres aimés") : tr("J'aime"))
         .accessibilityAddTraits(liked ? .isSelected : [])
         .sensoryFeedback(.success, trigger: likes)
-        .confirmationDialog(tr("Retirer « %@ » de « %@ » ?", unlike?.title ?? track.title, player.lovedTitle),
-                            isPresented: Binding(get: { unlike != nil }, set: { if !$0 { unlike = nil } }),
-                            titleVisibility: .visible, presenting: unlike) { t in
-            Button(tr("Retirer"), role: .destructive) { player.setLiked(t, false) }
-        }
-    }
-
-    /// Ligne d'une liste d'iOS : la question est posée par UIKit, depuis le cœur touché (bulle qui pointe vers lui). SwiftUI
-    /// ne peut pas l'afficher depuis la ligne (hors de sa pile des écrans) ; avant, la page la posait, et la bulle pointait
-    /// vers un endroit de la page sans rapport avec le cœur (plusieurs lignes au-dessus).
-    private func askInList(_ t: Track) {
-        guard let view = anchor.view, var top = view.window?.rootViewController else { return }
-        while let next = top.presentedViewController { top = next }
-        let ask = UIAlertController(title: tr("Retirer « %@ » de « %@ » ?", t.title, player.lovedTitle), message: nil,
-                                    preferredStyle: .actionSheet)
-        ask.addAction(UIAlertAction(title: tr("Retirer"), style: .destructive) { [player] _ in
-            MainActor.assumeIsolated { player.setLiked(t, false) }
-        })
-        // Retiré par iOS dans une bulle (appui à côté pour annuler), gardé en bas de l'écran avant iOS 26.
-        ask.addAction(UIAlertAction(title: tr("Annuler"), style: .cancel))
-        ask.popoverPresentationController?.sourceView = view
-        ask.popoverPresentationController?.sourceRect = view.bounds
-        top.present(ask, animated: true)
     }
 }
 
-/// Vue UIKit posée sous une vue SwiftUI : point de départ d'une fenêtre d'UIKit (voir `LikeButton.askInList`).
-@MainActor
-final class UIAnchor {
-    weak var view: UIView?
+/// Retrait d'un titre aimé : menu d'iOS ouvert sur le cœur touché, une seule ligne rouge « Retirer des titres aimés ». Avant,
+/// une question (« Retirer « … » de « … » ? »), posée par SwiftUI ou, dans les listes d'iOS, par UIKit : deux façons, un
+/// long titre, une bulle plus lourde. Bouton d'UIKit : son menu s'ouvre aussi depuis les lignes des listes d'iOS (voir
+/// `TrackList`), où SwiftUI ne peut rien présenter.
+private struct UnlikeMenu: UIViewRepresentable {
+    let track: Track
+    let player: Player
 
-    struct Mark: UIViewRepresentable {
-        let anchor: UIAnchor
+    final class Coordinator {
+        var track: Track?
+        var player: Player?
+    }
 
-        func makeUIView(context: Context) -> UIView {
-            let view = UIView()
-            view.isUserInteractionEnabled = false
-            anchor.view = view
-            return view
-        }
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
-        func updateUIView(_ uiView: UIView, context: Context) { anchor.view = uiView }
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .custom)
+        let coordinator = context.coordinator
+        // Titre lu à l'ouverture du menu et gardé : si le titre change pendant qu'il est ouvert (lecteur), c'est bien
+        // celui-là qui est retiré, pas le suivant. Menu posé une seule fois : refait, il changerait pendant qu'il est ouvert.
+        button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { done in
+            guard let t = coordinator.track, let player = coordinator.player else { return done([]) }
+            done([UIAction(title: tr("Retirer des titres aimés"), image: UIImage(systemName: "heart.slash"), attributes: .destructive) { _ in
+                MainActor.assumeIsolated { player.setLiked(t, false) }
+            }])
+        }])
+        button.showsMenuAsPrimaryAction = true
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        context.coordinator.track = track
+        context.coordinator.player = player
     }
 }
 
@@ -907,7 +892,10 @@ struct NowPlayingView: View {
                     }
                     // Son bas est le haut du titre : mesuré ici, à l'abri du déplacement du titre (voir plus bas).
                     Spacer(minLength: 8)
-                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).maxY } action: { titleTop = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("player")).maxY } action: {
+                            titleTop = $0
+                            BleedFit.remember(titleTop: $0, height: geo.size.height)
+                        }
                 }
                 // Toujours là, sans hauteur avec paroles ou file (posé au-dessus des commandes, invisible). Comme Apple Music
                 // (mesuré image par image) : il monte avec la pochette vers l'en-tête en s'effaçant, au même ressort ; au
@@ -1027,7 +1015,7 @@ struct NowPlayingView: View {
     /// jonction avec le fond se fait en douceur, les logos tout en haut restent lisibles. Sous ces fondus, le fond est flou
     /// (voir `CoverLoader.bleedBackdrop`) : la pochette se fond dans un flou d'elle-même, et pendant un changement de titre
     /// on n'y voit que des couleurs floues, jamais la pochette d'avant.
-    /// Aussi pour l'aperçu des Réglages (voir `BleedPreview`).
+    /// Aussi pour l'Aperçu des Réglages (voir `BleedPreview`).
     fileprivate static let bleedMask = LinearGradient(
         stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.07),
                 .init(color: .black, location: 0.7), .init(color: .black.opacity(0.74), location: 0.8),
@@ -1328,7 +1316,7 @@ struct NowPlayingView: View {
         // la file affichée, pendant son fondu : elles apparaissaient une à une (scintillement).
         if target == .queue {
             let covers = player.queue.dropFirst(player.queueIndex + 1).prefix(15)
-                .compactMap { player.mp3Cover($0) ?? player.coverFixes[$0.id] ?? $0.coverUrl }
+                .compactMap { player.cover($0) }
             CoverLoader.shared.prefetch(covers, pixels: Int(44 * UIScreen.main.scale))
         }
         if target != .cover {
@@ -1693,8 +1681,13 @@ private struct FocusShift: ViewModifier {
 /// Réglages › Grand lecteur › Aperçu : la pochette pleine largeur du titre en cours avec son fond, comme dans le lecteur, et
 /// en bas, à la place des commandes, la hauteur, le recadrage auto et les curseurs du flou. Chaque changement refait le
 /// fond tout de suite. Avant, le recadrage auto n'y était pas (pochette toujours centrée).
+/// Aperçu des Réglages, en plein écran comme le lecteur : mêmes mesures d'écran, et titre posé à la hauteur mesurée dans le
+/// vrai lecteur (voir `BleedFit.playerTitleTop`), d'où une pochette et un fond de la même taille. Avant, ouvert dans la
+/// feuille des Réglages (sous sa barre, moins haute que l'écran) et titre posé au-dessus des curseurs, plus hauts que les
+/// commandes du lecteur : la pochette n'avait pas la taille du vrai lecteur.
 struct BleedPreview: View {
     @Environment(Player.self) private var player
+    @Environment(\.dismiss) private var dismiss
     @AppStorage(BleedShape.key) private var bleedShape = BleedShape.saved
     @AppStorage("autoCrop") private var autoCrop = false
     /// Sujet de la pochette trouvé : le fond est refait avec le bon cadrage (voir `NowPlayingView.focusFound`).
@@ -1709,7 +1702,9 @@ struct BleedPreview: View {
         GeometryReader { geo in
             let url = player.cover(player.current)
             let width = max(geo.size.width, 1)
-            let fit = BleedFit(geo, titleTop: titleTop, shape: bleedShape)
+            // Lecteur jamais ouvert sur cet écran : le titre se pose au-dessus des curseurs (taille approchée).
+            let playerTop = BleedFit.playerTitleTop(height: geo.size.height)
+            let fit = BleedFit(geo, titleTop: playerTop ?? titleTop, shape: bleedShape)
             let zoom = fit?.zoom ?? 1
             ZStack(alignment: .top) {
                 if let url {
@@ -1723,20 +1718,26 @@ struct BleedPreview: View {
                     }
                     .offset(y: -geo.safeAreaInsets.top * 0.3)
                 }
-                VStack(alignment: .leading, spacing: 0) {
-                    Spacer(minLength: 0)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(player.current?.title ?? tr("Aucun titre en cours")).font(.title3.bold()).lineLimit(1)
-                        if let artist = player.current?.artist {
-                            Text(artist).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+                // Curseurs posés en bas, par-dessus : ils ne déplacent pas le titre.
+                ZStack(alignment: .bottom) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if let playerTop { Color.clear.frame(height: playerTop) } else { Spacer(minLength: 0) }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(player.current?.title ?? tr("Aucun titre en cours")).font(.title3.bold()).lineLimit(1)
+                            if let artist = player.current?.artist {
+                                Text(artist).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+                            }
                         }
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("preview")).minY } action: { titleTop = $0 }
+                        .padding(.bottom, playerTop == nil ? 22 + controlsHeight : 0)
+                        if playerTop != nil { Spacer(minLength: 0) }
                     }
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("preview")).minY } action: { titleTop = $0 }
-                    .padding(.bottom, 22)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     controls
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { controlsHeight = $0 }
                 }
                 .padding(.horizontal, 26)
-                .padding(.bottom, 8)
+                .padding(.bottom, 4)
             }
             .coordinateSpace(.named("preview"))
             .foregroundStyle(.white)
@@ -1756,10 +1757,10 @@ struct BleedPreview: View {
                 }
             }
         }
-        .navigationTitle(tr("Aperçu"))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
     }
+
+    /// Hauteur des curseurs (titre posé au-dessus quand le lecteur n'a pas encore été mesuré).
+    @State private var controlsHeight: CGFloat = 0
 
     /// Recadrage auto : pochette haute seulement, comme dans le lecteur.
     private var cropping: Bool { autoCrop && bleedShape == .tall }
@@ -1776,6 +1777,9 @@ struct BleedPreview: View {
                 slider(tr("Flou au départ"), $blurStart, 0...100)
             }
             slider(tr("Flou maximal"), bleedShape == .tall ? $blurMax : $blurMaxWhole, 10...150)
+            // En bas, pas en haut : rien ne se pose sur la pochette, comme dans le lecteur.
+            Button { dismiss() } label: { Text("OK").fontWeight(.semibold).frame(maxWidth: .infinity) }
+                .buttonStyle(.borderedProminent).tint(Theme.accent)
         }
         .padding(16)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -1828,6 +1832,18 @@ private struct BleedFit {
     /// mesure du titre (première image du lecteur, refait à chaque ouverture), le fond était fait une première fois avec une
     /// pochette carrée : un fond calculé pour rien à chaque ouverture, et celui déjà prêt (voir `Backdrop.init`) cherché avec
     /// ces mauvaises mesures, donc pas trouvé.
+    /// Haut du titre dans le vrai lecteur, gardé avec la hauteur de l'écran d'alors (rotation, autre taille : pas repris).
+    static func remember(titleTop: CGFloat, height: CGFloat) {
+        UserDefaults.standard.set([Double(titleTop), Double(height)], forKey: "playerTitleTop")
+    }
+
+    /// Voir `remember` : lu par l'Aperçu des Réglages ; `nil` si le lecteur n'a pas encore été vu sur un écran de cette hauteur.
+    static func playerTitleTop(height: CGFloat) -> CGFloat? {
+        guard let saved = UserDefaults.standard.array(forKey: "playerTitleTop") as? [Double], saved.count == 2,
+              abs(saved[1] - Double(height)) < 1, saved[0] > 0 else { return nil }
+        return CGFloat(saved[0])
+    }
+
     init?(_ geo: GeometryProxy, titleTop: CGFloat, shape: BleedShape) {
         guard geo.size.width >= 1, titleTop > 0 else { return nil }
         let screen = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
@@ -2470,7 +2486,7 @@ private struct QueueList: UIViewRepresentable {
         private var pending: (rows: [QueueRow], current: Int)?
         /// Ce que montrent les lignes, à la dernière mise à jour : comparé pour ne les refaire que s'il a changé.
         private var drawnQueue: [Track] = []
-        private var drawnCovers: (fixes: [Int64: String], custom: [String: String]) = ([:], [:])
+        private var drawnCovers: (fixes: [Int64: String], custom: [String: String], saved: [Int64: String]) = ([:], [:], [:])
 
         init(player: Player) { self.player = player }
 
@@ -2504,7 +2520,7 @@ private struct QueueList: UIViewRepresentable {
                     return
                 }
                 let t = self.player.queue[i]
-                let cover = self.player.mp3Cover(t) ?? self.player.coverFixes[t.id] ?? t.coverUrl
+                let cover = self.player.cover(t)
                 cell.contentConfiguration = UIHostingConfiguration {
                     HStack(spacing: 12) {
                         CoverView(url: cover, side: 44, radius: 6)
@@ -2583,10 +2599,11 @@ private struct QueueList: UIViewRepresentable {
             }
             snapshot.appendSections([.next])
             snapshot.appendItems(next.isEmpty ? [Self.empty] : next, toSection: .next)
-            // Titre réparé ou pochette retrouvée : lignes déjà là redessinées. Pas au simple passage au titre suivant : avant,
-            // toutes les lignes affichées étaient refaites à chaque titre.
-            let covers = (fixes: player.coverFixes, custom: player.customCovers)
-            if covers.fixes != drawnCovers.fixes || covers.custom != drawnCovers.custom
+            // Titre réparé, pochette retrouvée, téléchargé ou supprimé (pochette enregistrée, voir `Player.savedCovers`) :
+            // lignes déjà là redessinées. Pas au simple passage au titre suivant : avant, toutes les lignes affichées étaient
+            // refaites à chaque titre.
+            let covers = (fixes: player.coverFixes, custom: player.customCovers, saved: player.savedCovers)
+            if covers.fixes != drawnCovers.fixes || covers.custom != drawnCovers.custom || covers.saved != drawnCovers.saved
                 || !queue.elementsEqual(drawnQueue, by: { $0.title == $1.title && $0.artist == $1.artist && $0.coverUrl == $1.coverUrl }) {
                 snapshot.reconfigureItems(snapshot.itemIdentifiers.filter { dataSource.indexPath(for: $0) != nil })
             }
@@ -3114,8 +3131,7 @@ struct CreditsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("OK") { dismiss() }.fontWeight(.semibold) }
             .task {
-                let url = player.mp3Cover(track) ?? player.coverFixes[track.id] ?? track.coverUrl
-                if let url, let c = await CoverLoader.shared.color(url: url) { tint = Color(uiColor: c) }
+                if let url = player.cover(track), let c = await CoverLoader.shared.color(url: url) { tint = Color(uiColor: c) }
             }
             .task {
                 credits = await player.credits(track.id)
@@ -3127,7 +3143,7 @@ struct CreditsView: View {
 
     private var header: some View {
         VStack(spacing: 12) {
-            CoverView(url: player.mp3Cover(track) ?? player.coverFixes[track.id] ?? track.coverUrl, side: 150, radius: 14)
+            CoverView(url: player.cover(track), side: 150, radius: 14)
                 .shadow(color: .black.opacity(0.4), radius: 16, y: 8)
             VStack(spacing: 4) {
                 Text(track.title).font(.title3.bold()).multilineTextAlignment(.center)

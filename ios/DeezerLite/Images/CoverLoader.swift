@@ -41,7 +41,8 @@ final class CoverLoader: @unchecked Sendable {
         cache.totalCostLimit = 64 << 20
         backdrops.countLimit = 8 // fonds floutés (≈ 640 Ko chacun ; 1,4 Mo en pleine largeur) : le titre en cours et ses voisins
         let config = URLSessionConfiguration.default
-        config.urlCache = URLCache(memoryCapacity: 0, diskCapacity: 80 << 20) // rien en RAM, 80 Mo sur disque
+        // Rien en RAM ; sur le disque, la place choisie dans les Réglages (80 Mo par défaut).
+        config.urlCache = URLCache(memoryCapacity: 0, diskCapacity: Self.diskLimitMB << 20)
         config.requestCachePolicy = .returnCacheDataElseLoad
         config.httpMaximumConnectionsPerHost = 8
         session = URLSession(configuration: config)
@@ -56,6 +57,32 @@ final class CoverLoader: @unchecked Sendable {
 
     /// Place occupée par les pochettes enregistrées sur le téléphone (octets), affichée dans les Réglages.
     var diskUsage: Int { session.configuration.urlCache?.currentDiskUsage ?? 0 }
+
+    /// Place maximale des pochettes sur le disque (Réglages › Stockage), en Mo. Au choix, pas imposée : 80 Mo par défaut
+    /// (assez pour les écrans habituels), plus pour qui navigue beaucoup et veut moins de rechargements en réseau faible.
+    static let diskLimitKey = "coverCacheMB"
+    static let diskLimits = [80, 150, 250, 500]
+    static var diskLimitMB: Int {
+        let mb = UserDefaults.standard.integer(forKey: diskLimitKey)
+        return diskLimits.contains(mb) ? mb : 80
+    }
+
+    /// Même image sous une autre adresse : la pochette de Deezer déjà en mémoire est recopiée sous celle du fichier enregistré
+    /// du même titre (voir `Player.savedCover`), le passage de l'une à l'autre ne passe plus par une case vide. Jamais l'image
+    /// vide de Deezer (pochette supprimée chez lui) : le fichier, lui, a la vraie.
+    func alias(_ from: String, to: String) {
+        guard !isEmptyPicture(from) else { return }
+        for side in [Self.large] + Self.sizes {
+            let target = Self.key(to, side)
+            guard cache.object(forKey: target) == nil, let image = cache.object(forKey: Self.key(from, side)) else { continue }
+            cache.setObject(image, forKey: target, cost: (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0))
+        }
+    }
+
+    /// Nouvelle place choisie, appliquée tout de suite. Plus petite : c'est iOS qui retire les pochettes en trop.
+    func applyDiskLimit() {
+        session.configuration.urlCache?.diskCapacity = Self.diskLimitMB << 20
+    }
 
     /// Déconnexion : pochettes en mémoire et sur le disque effacées.
     func clear() {

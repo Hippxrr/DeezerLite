@@ -262,7 +262,8 @@ struct DetailView: View {
                         Text(d.artists.map(\.title).joined(separator: ", ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
-                .opacity(titleShown ? 1 : 0)
+                // Page en échec : pas d'en-tête, le nom reste en haut (avant, la barre restait vide).
+                .opacity(titleShown || failed ? 1 : 0)
                 .animation(.easeOut(duration: 0.2), value: titleShown)
             }
         }

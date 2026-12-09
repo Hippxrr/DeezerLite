@@ -451,6 +451,25 @@ impl OfflineStore {
         })
     }
 
+    /// Pochette enregistrée sur le téléphone de chaque titre téléchargé (titre → fichier), à son chemin actuel. Un accès
+    /// disque par image : les titres d'un même album la partagent.
+    pub fn saved_covers(&self) -> std::collections::HashMap<i64, String> {
+        let mut out = std::collections::HashMap::new();
+        let Ok(entries) = self.entries.read() else { return out };
+        let mut files: std::collections::HashMap<&str, Option<String>> = std::collections::HashMap::new();
+        for (id, entry) in entries.iter() {
+            let Some(cover) = entry.cover.as_deref() else { continue };
+            let file = files.entry(cover).or_insert_with(|| {
+                let path = self.root.join(cover);
+                path.exists().then(|| path.to_string_lossy().into_owned())
+            });
+            if let Some(file) = file {
+                out.insert(*id, file.clone());
+            }
+        }
+        out
+    }
+
     /// Fiche enregistrée d'un titre téléchargé, sans regarder son fichier ni sa pochette (aucun accès disque) : ses artistes
     /// complètent une file d'attente avant le lancement du titre.
     pub fn saved_info(&self, id: i64) -> Option<TrackInfo> {

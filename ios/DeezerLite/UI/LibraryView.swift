@@ -359,6 +359,8 @@ struct LibrarySectionView: View {
 struct SettingsView: View {
     @Environment(Player.self) private var player
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var showBleedPreview = false
     @State private var confirmLogout = false
     /// Place prise par les pochettes enregistrées (relue à l'ouverture des Réglages et après effacement).
     @State private var coverBytes = 0
@@ -390,6 +392,7 @@ struct SettingsView: View {
     @AppStorage("downloadCheckGreen") private var downloadCheckGreen = false
     @AppStorage("queueHistory") private var queueHistory = true
     @AppStorage(BackgroundDownloadManager.wifiOnlyKey) private var downloadsWifiOnly = false
+    @AppStorage(CoverLoader.diskLimitKey) private var coverCacheMB = CoverLoader.diskLimitMB
     /// Titres téléchargés dans une autre qualité que celle des téléchargements (« Mettre à jour »).
     @State private var qualityChanges: [QualityChange] = []
     @State private var confirmQualityUpdate = false
@@ -458,6 +461,8 @@ struct SettingsView: View {
         .sheet(isPresented: Binding(get: { player.choosingProfile && player.settingsOpen }, set: { player.choosingProfile = $0 }), onDismiss: { player.keepCurrentProfile() }) {
             ProfilePicker().environment(player).presentationDetents([.medium, .large])
         }
+        // Phase de l'app redonnée : iOS ne la transmet pas à ce qu'il présente (voir `PlayerCover`).
+        .fullScreenCover(isPresented: $showBleedPreview) { BleedPreview().environment(player).environment(\.scenePhase, phase) }
         .onAppear { player.settingsOpen = true }
         .onDisappear { player.settingsOpen = false }
         .tint(Theme.accent)
@@ -614,8 +619,9 @@ struct SettingsView: View {
                 divider
                 percentSlider(tr("Flou maximal"), bleedShape == .tall ? $bleedBlurMax : $bleedBlurMaxWhole, range: 10...150)
                 divider
-                // Aperçu en direct sur la pochette du titre en cours, curseurs à la place des commandes.
-                NavigationLink { BleedPreview().environment(player) } label: { row("eye", tr("Aperçu")) { chevron } }
+                // Aperçu en direct sur la pochette du titre en cours, curseurs à la place des commandes. En plein écran, comme le
+                // lecteur (voir `BleedPreview`).
+                Button { showBleedPreview = true } label: { row("eye", tr("Aperçu")) { chevron } }
                     .buttonStyle(.plain)
             }
             divider
@@ -751,6 +757,22 @@ struct SettingsView: View {
         }
 
         group(tr("Stockage")) {
+            // Paliers au choix (comme le stockage d'Apple Music) plutôt qu'un curseur : 80 Mo par défaut, rien d'imposé.
+            row("internaldrive", tr("Place max. des pochettes")) {
+                Picker(tr("Place max. des pochettes"), selection: $coverCacheMB) {
+                    ForEach(CoverLoader.diskLimits, id: \.self) {
+                        Text(ByteCountFormatter.string(fromByteCount: Int64($0) << 20, countStyle: .memory)).tag($0)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .tint(.secondary)
+            }
+            .onChange(of: coverCacheMB) {
+                CoverLoader.shared.applyDiskLimit()
+                coverBytes = CoverLoader.shared.diskUsage // place occupée relue (sinon celle lue à l'ouverture restait)
+            }
+            divider
             Button { confirmClearCovers = true } label: {
                 row("photo", tr("Effacer les pochettes enregistrées")) {
                     Text(ByteCountFormatter.string(fromByteCount: Int64(coverBytes), countStyle: .file)).foregroundStyle(.secondary)

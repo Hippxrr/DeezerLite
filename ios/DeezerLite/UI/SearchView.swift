@@ -341,7 +341,7 @@ private struct TrackPages: View {
                     ForEach(shown.indices, id: \.self) { i in
                         // Lancé seul, suivi de son mix (voir `Player.followWithMix`).
                         TrackRow(track: shown[i], list: [shown[i]], index: 0,
-                                 onPlay: { player.remember(.track(shown[i])); player.followWithMix(shown[i]) },
+                                 onPlay: { player.remember(.track(shown[i])) }, thenMix: true,
                                  onOpen: onOpen,
                                  swipeToQueue: false)
                             // Colonne un peu plus étroite que l'écran : la suivante dépasse, on voit qu'on peut glisser.
@@ -370,7 +370,7 @@ private struct AllTracks: View {
             LazyVStack(spacing: 14) {
                 ForEach(tracks.indices, id: \.self) { i in
                     TrackRow(track: tracks[i], list: [tracks[i]], index: 0,
-                             onPlay: { player.remember(.track(tracks[i])); player.followWithMix(tracks[i]) },
+                             onPlay: { player.remember(.track(tracks[i])) }, thenMix: true,
                              onOpen: onOpen)
                 }
             }
