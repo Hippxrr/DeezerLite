@@ -544,20 +544,26 @@ async fn pump(
         if switching.is_some() {
             continue;
         }
-        resumes += 1;
-        if inner.lock()?.closed {
-            return Ok(());
-        }
-        if resumes > MAX_RESUMES || total.is_none() {
-            return Err(failure);
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(500 * u64::from(resumes))).await;
-        match resume_from(http.clone(), url.to_owned(), cursor, total, true).await {
-            Ok(s) => {
-                stream = Some(s);
-                pending.clear();
+        // Relance ratée pour une raison passagère (réseau pas encore revenu au passage Wi-Fi <-> 4G/5G, 503) : nouvel
+        // essai, 3 en tout. Avant, ce premier échec, 0,5 s après la coupure, abandonnait le titre tout de suite.
+        loop {
+            resumes += 1;
+            if inner.lock()?.closed {
+                return Ok(());
             }
-            Err(_) => return Err(failure),
+            if resumes > MAX_RESUMES || total.is_none() {
+                return Err(failure);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500 * u64::from(resumes))).await;
+            match resume_from(http.clone(), url.to_owned(), cursor, total, true).await {
+                Ok(s) => {
+                    stream = Some(s);
+                    pending.clear();
+                    break;
+                }
+                Err(NoResume::Failed) => continue,
+                Err(NoResume::Refused) => return Err(failure),
+            }
         }
     }
 }
@@ -743,6 +749,38 @@ impl Drop for StreamReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Coupure en plein titre, puis une relance refusée par un 503 (réseau pas encore revenu) : la relance suivante
+    /// réussit et le titre arrive en entier.
+    #[test]
+    fn cut_then_failed_resume_retries_and_completes() {
+        use std::io::{BufRead, BufReader, Write};
+        let body: Vec<u8> = (0..8192u32).map(|i| (i % 251) as u8).collect();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/t", listener.local_addr().unwrap());
+        let served = body.clone();
+        std::thread::spawn(move || {
+            for (n, conn) in listener.incoming().take(3).enumerate() {
+                let mut conn = conn.unwrap();
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    line.clear();
+                }
+                let _ = match n {
+                    // Premier envoi coupé à la moitié.
+                    0 => conn.write_all(&[b"HTTP/1.1 200 OK\r\nContent-Length: 8192\r\n\r\n".as_slice(), &served[..4096]].concat()),
+                    1 => conn.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                    _ => conn.write_all(&[b"HTTP/1.1 206 Partial Content\r\nContent-Length: 4096\r\nContent-Range: bytes 4096-8191/8192\r\n\r\n".as_slice(), &served[4096..]].concat()),
+                };
+            }
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut reader = StreamReader::spawn(rt.handle(), reqwest::Client::new(), url, Arc::new(Passthrough));
+        let mut out = Vec::new();
+        reader.read_to_end(&mut out).unwrap();
+        assert_eq!(out, body);
+    }
 
     #[test]
     fn disk_write_failure_falls_back_to_memory_with_what_was_received() {
