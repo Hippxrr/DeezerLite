@@ -962,9 +962,11 @@ struct RenameLovedMenu: View {
 struct LovedArt: View {
     let side: CGFloat
     var radius: CGFloat = Theme.radius
+    /// Même carré pour la ligne Podcasts de la Bibliothèque (« mic.fill »).
+    var icon = "heart.fill"
 
     var body: some View {
-        Image(systemName: "heart.fill")
+        Image(systemName: icon)
             .font(.system(size: side * 0.32, weight: .semibold))
             .foregroundStyle(Theme.onAccent)
             .frame(width: side, height: side)

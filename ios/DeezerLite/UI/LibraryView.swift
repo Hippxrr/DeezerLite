@@ -87,8 +87,8 @@ struct LibraryView: View {
 
     private var sections: some View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-            // Podcasts : seulement si l'option est allumée.
-            ForEach(LibrarySection.allCases.filter { $0 != .podcasts || player.podcastsOn }, id: \.self) { section in
+            // Podcasts : une ligne parmi les playlists (voir `libraryRows`), pas une rubrique.
+            ForEach(LibrarySection.allCases.filter { $0 != .podcasts }, id: \.self) { section in
                 NavigationLink(value: section) {
                     HStack(spacing: 10) {
                         Image(systemName: section.icon)
@@ -197,6 +197,13 @@ struct LibraryView: View {
                 CoverMenu(card: player.mp3MenuCard)
                 reorderButton(canReorder)
             }
+        case .podcasts:
+            // Podcasts (option) : comme une playlist ; la page montre les épisodes en cours, les derniers et les podcasts suivis.
+            NavigationLink(value: LibrarySection.podcasts) {
+                ItemRow(title: tr("Podcasts"), subtitle: "") { LovedArt(side: 64, radius: 10, icon: "mic.fill") }
+            }
+            .buttonStyle(.pressable)
+            .contextMenu { reorderButton(canReorder) }
         case .playlist(let card):
             CardRow(card: card, onReorder: canReorder ? { reordering = true } : nil, reorderLabel: tr("Réorganiser les playlists"))
         }
@@ -205,7 +212,7 @@ struct LibraryView: View {
 
 /// Une ligne de la liste des playlists de la Bibliothèque.
 enum LibraryRow: Identifiable {
-    case flow, loved, mp3
+    case flow, loved, mp3, podcasts
     case playlist(Card)
 
     var id: String {
@@ -213,6 +220,7 @@ enum LibraryRow: Identifiable {
         case .flow: "flow"
         case .loved: "loved"
         case .mp3: "mp3"
+        case .podcasts: "podcasts"
         case .playlist(let card): "playlist-\(card.id)"
         }
     }
@@ -226,6 +234,7 @@ func libraryRows(_ player: Player) -> [LibraryRow] {
     if !player.flowOnHome { all.append(.flow) }
     if !player.lovedOnHome { all.append(.loved) }
     if !player.isPinned(player.mp3MenuCard) { all.append(.mp3) }
+    if player.podcastsOn { all.append(.podcasts) }
     all += (player.library[0] ?? []).filter { $0.kind != "loved" && !player.isPinned($0) }.map { .playlist($0) }
     let rank = Dictionary(player.libraryOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
     return all.enumerated()
@@ -278,6 +287,7 @@ private struct LibraryOrderView: View {
         case .loved:
             if let url = player.lovedCover { CoverView(url: url, side: 40, radius: 8) } else { LovedArt(side: 40, radius: 8) }
         case .mp3: CardArt(card: player.mp3MenuCard, side: 40)
+        case .podcasts: LovedArt(side: 40, radius: 8, icon: "mic.fill")
         case .playlist(let card): CardArt(card: card, side: 40)
         }
     }
@@ -287,6 +297,7 @@ private struct LibraryOrderView: View {
         case .flow: "Flow"
         case .loved: player.lovedTitle
         case .mp3: player.mp3Title
+        case .podcasts: tr("Podcasts")
         case .playlist(let card): card.title
         }
     }
