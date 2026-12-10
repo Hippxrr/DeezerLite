@@ -12,6 +12,8 @@ use tokio::sync::{Mutex, RwLock};
 use url::Url;
 
 mod catalog;
+mod podcast;
+pub use podcast::{is_episode, Podcast, EPISODE_BASE};
 mod genius;
 mod personal;
 pub use personal::{cut_mp3, is_mp3, read_mp3_tags, tag_mp3};
@@ -927,6 +929,9 @@ fn is_write(method: &str) -> bool {
 
     /// Infos d'un titre (dont `track_token`, requis par `get_url`) via `song.getListData`.
     pub async fn track_info(&self, id: i64) -> Result<TrackInfo> {
+        if is_episode(id) {
+            return self.episode_info(id).await;
+        }
         #[derive(Deserialize)]
         struct R {
             data: Vec<RawTrack>,
@@ -944,8 +949,21 @@ fn is_write(method: &str) -> bool {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let r: R = self.gw("song.getListData", &json!({ "sng_ids": ids })).await?;
-        Ok(r.data.into_iter().map(Into::into).collect())
+        // Épisodes de podcast (file reprise au lancement, suite de la file…) : demandés à part, un par un.
+        let (episodes, songs): (Vec<i64>, Vec<i64>) = ids.iter().partition(|&&id| is_episode(id));
+        let mut out: Vec<TrackInfo> = if songs.is_empty() {
+            Vec::new()
+        } else {
+            let r: R = self.gw("song.getListData", &json!({ "sng_ids": songs })).await?;
+            r.data.into_iter().map(Into::into).collect()
+        };
+        if episodes.is_empty() {
+            return Ok(out);
+        }
+        let found = futures_util::future::join_all(episodes.iter().map(|&id| self.episode_info(id))).await;
+        out.extend(found.into_iter().filter_map(Result::ok));
+        let by: std::collections::HashMap<i64, TrackInfo> = out.into_iter().map(|t| (t.id, t)).collect();
+        Ok(ids.iter().filter_map(|id| by.get(id).cloned()).collect())
     }
 
     /// URL de l'aperçu de 30 s (API publique, non chiffré, sans authentification).

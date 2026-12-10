@@ -1,14 +1,28 @@
 import SwiftUI
 
 extension Track: Identifiable {
-    /// Lien deezer.com du titre (s'ouvre dans l'app Deezer ou le navigateur) ; aucun pour un fichier perso importé.
-    var shareURL: URL? { id > 0 ? URL(string: "https://www.deezer.com/track/\(id)") : nil }
+    /// Épisodes de podcast : leur numéro Deezer décalé de 2^52 (voir `dz_api::EPISODE_BASE`), jamais celui d'un titre.
+    static let episodeBase: Int64 = 1 << 52
+
+    /// Épisode de podcast (pas de « J'aime », de téléchargement, de paroles ni d'artiste ; son podcast tient lieu d'album).
+    var isEpisode: Bool { id >= Self.episodeBase }
+
+    /// Lien deezer.com du titre ou de l'épisode (s'ouvre dans l'app Deezer ou le navigateur) ; aucun pour un fichier perso
+    /// importé.
+    var shareURL: URL? {
+        if isEpisode { return URL(string: "https://www.deezer.com/episode/\(id - Self.episodeBase)") }
+        return id > 0 ? URL(string: "https://www.deezer.com/track/\(id)") : nil
+    }
+
+    /// Page de son album, ou de son podcast pour un épisode.
+    var albumRoute: Route { .detail(kind: isEpisode ? "podcast" : "album", id: albumId, title: album) }
 }
 
-/// Lien deezer.com d'un album, d'une playlist ou d'un artiste (une playlist privée ne s'ouvre que pour son propriétaire).
+/// Lien deezer.com d'un album, d'une playlist, d'un artiste ou d'un podcast (une playlist privée ne s'ouvre que pour son
+/// propriétaire).
 func deezerLink(kind: String, id: UInt64) -> URL? {
-    guard id > 0, ["album", "playlist", "artist"].contains(kind) else { return nil }
-    return URL(string: "https://www.deezer.com/\(kind)/\(id)")
+    guard id > 0, ["album", "playlist", "artist", "podcast"].contains(kind) else { return nil }
+    return URL(string: "https://www.deezer.com/\(kind == "podcast" ? "show" : kind)/\(id)")
 }
 
 /// « Copier le lien » dans le menu d'une carte (album, playlist, artiste) : copié directement (avant, la feuille de partage).
@@ -76,7 +90,7 @@ enum Route: Hashable {
     init?(_ card: Card) {
         switch card.kind {
         case "loved": self = .loved
-        case "playlist", "album", "artist", "mp3": self = .detail(kind: card.kind, id: card.id, title: card.title)
+        case "playlist", "album", "artist", "mp3", "podcast": self = .detail(kind: card.kind, id: card.id, title: card.title)
         // Genre : sa page n'est pas une `Route` (voir `GenrePage`).
         case "channel": return nil
         default:
@@ -411,8 +425,9 @@ struct TrackRow: View {
     private var blocked: Bool { track.unavailable && !isDownloaded }
 
     private func openAlbum() {
-        onOpen?(Card(kind: "album", id: track.albumId, title: track.album, subtitle: track.artist, coverUrl: track.coverUrl, owned: false, key: ""))
-        openRoute(.detail(kind: "album", id: track.albumId, title: track.album))
+        onOpen?(Card(kind: track.isEpisode ? "podcast" : "album", id: track.albumId, title: track.album, subtitle: track.artist,
+                     coverUrl: track.coverUrl, owned: false, key: ""))
+        openRoute(track.albumRoute)
     }
 
     /// Plus grand déplacement du doigt pendant le glissement en cours.
@@ -667,7 +682,9 @@ struct TrackMenu: View, Equatable {
     /// L'action a-t-elle un sens pour ce titre ? Pas encore sorti ou retiré, et pas téléchargé : ni file ni téléchargement,
     /// Deezer le refuse (voir `Player.blocked`).
     private func visible(_ action: TrackMenuAction) -> Bool {
-        switch action {
+        // Épisode de podcast : ni playlist, ni téléchargement, ni « J'aime », ni crédits, ni artiste (Deezer ne les gère pas).
+        if track.isEpisode, [.playlist, .download, .like, .credits, .artist].contains(action) { return false }
+        return switch action {
         case .playNext: !track.unavailable || downloaded
         case .playFrom: onPlayFrom != nil && (!track.unavailable || downloaded)
         case .download: downloaded || !track.unavailable
@@ -728,7 +745,11 @@ struct TrackMenu: View, Equatable {
         case .share:
             ShareTrackButton(track: track)
         case .album:
-            Button(action: onOpenAlbum) { Label(compact ? tr("Album") : tr("Aller à l'album"), systemImage: action.icon) }
+            if track.isEpisode {
+                Button(action: onOpenAlbum) { Label(compact ? tr("Podcast") : tr("Aller au podcast"), systemImage: "mic") }
+            } else {
+                Button(action: onOpenAlbum) { Label(compact ? tr("Album") : tr("Aller à l'album"), systemImage: action.icon) }
+            }
         case .artist:
             let artists = track.artistLinks
             if artists.count == 1, let a = artists.first {

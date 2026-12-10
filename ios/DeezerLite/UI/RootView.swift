@@ -581,7 +581,13 @@ struct TabStack<Content: View>: View {
                 .background(EdgeOnlyBack())
                 .pageBackground()
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).width } action: { rootWidth = $0 }
-                .navigationDestination(for: Route.self) { DetailView(route: $0).miniPlayerSpace().pageBackground() }
+                .navigationDestination(for: Route.self) { route in
+                    Group {
+                        // Podcast : sa propre page (épisodes, suivre).
+                        if case .detail("podcast", let id, let title) = route { PodcastView(id: id, title: title) } else { DetailView(route: route) }
+                    }
+                    .miniPlayerSpace().pageBackground()
+                }
                 .navigationDestination(for: LibrarySection.self) { LibrarySectionView(section: $0).miniPlayerSpace().pageBackground() }
                 .navigationDestination(for: GenrePage.self) { GenreView(page: $0).miniPlayerSpace().pageBackground() }
         }

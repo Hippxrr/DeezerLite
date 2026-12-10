@@ -65,6 +65,8 @@ pub enum PlayerCmd {
     /// « Lire à partir de » : le titre en cours continue, puis `tracks` dans l'ordre (la suite de la file est remplacée),
     /// lancés depuis `context`.
     ContinueWith { tracks: Vec<TrackInfo>, context: Option<ListenContext> },
+    /// Épisodes de podcast à reprendre là où ils en étaient (numéro décalé, position en ms), au départ de chacun.
+    ResumeAt { positions: Vec<(i64, u64)> },
     QueueRemove { index: usize },
     QueueMove { from: usize, to: usize },
     QueuePlay { index: usize },
@@ -256,7 +258,7 @@ pub fn spawn_player(
         cmd_tx, flow: false, flow_fetching: false,
         api, decryptors, offline, engine, events, changed, snap: snapshot,
         quality: Quality::Flac, shuffle: false, repeat: RepeatMode::Off, original: Vec::new(), rng: seed(), prefetched_idx: None, retries: 0, recover_at: None, queue: Vec::new(), index: 0, infos: HashMap::new(), prefetched: None, enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(), covers_checked: std::collections::HashSet::new(),
-        formats: HashMap::new(), listen: None, restart: false, reload_id: None, loading: None, end_listen: false, no_listen_for: None, streams: Vec::new(),
+        formats: HashMap::new(), listen: None, restart: false, reload_id: None, loading: None, resume_at: HashMap::new(), end_listen: false, no_listen_for: None, streams: Vec::new(),
         context: None, added: std::collections::HashSet::new(),
     };
     tokio::spawn(actor.run(rx, erx));
@@ -306,6 +308,8 @@ struct Actor {
     reload_id: Option<i64>,
     /// Titre confié au moteur et pas encore audible : le départ d'un autre titre, remplacé pendant son ouverture, est ignoré.
     loading: Option<i64>,
+    /// Épisodes à reprendre à une position (voir `PlayerCmd::ResumeAt` ; 0 : depuis le début), oubliés une fois partis.
+    resume_at: HashMap<i64, u64>,
     /// Changement de profil demandé (voir `EndListen`) : l'écoute en cours se termine au prochain relevé.
     end_listen: bool,
     /// Titre dont la suite ne compte pour personne (écoute arrêtée par un changement de profil), jusqu'au titre suivant.
@@ -938,6 +942,7 @@ impl Actor {
                 self.emit_edit(QueueEdit::Insert { at, tracks: added, index: self.index });
                 self.enrich_ahead(); // titres ajoutés (suite du Flow, ajout à la file)
             }
+            PlayerCmd::ResumeAt { positions } => self.resume_at.extend(positions),
             PlayerCmd::ContinueWith { tracks, context } => {
                 if tracks.is_empty() {
                     return;
@@ -1173,7 +1178,8 @@ impl Actor {
     /// dans le lecteur sans retarder la lecture.
     /// Vérifie, une fois par titre, que sa pochette existe encore chez Deezer ; sinon la remplace par celle de l'album.
     fn check_cover(&mut self, id: i64) {
-        if id <= 0 || id == LOCAL_ID || self.covers_checked.contains(&id) {
+        // Épisode : sa pochette est celle du podcast (rien à réparer depuis un album).
+        if id <= 0 || id == LOCAL_ID || dz_api::is_episode(id) || self.covers_checked.contains(&id) {
             return;
         }
         let Some((url, album)) = self.infos.get(&id).and_then(|i| Some((i.cover_url.clone()?, i.album_id))) else { return };
@@ -1248,7 +1254,7 @@ impl Actor {
             .take(100)
             .copied()
             .filter(|&id| {
-                id > 0 && id != LOCAL_ID && !self.enriched.contains(&id) && !self.ahead_asked.contains(&id)
+                id > 0 && id != LOCAL_ID && !dz_api::is_episode(id) && !self.enriched.contains(&id) && !self.ahead_asked.contains(&id)
                 && !self.offline.as_ref().is_some_and(|s| s.contains(id))
                     && !self.infos.get(&id).is_some_and(|i| i.artists.len() > 1)
             })
@@ -1275,7 +1281,8 @@ impl Actor {
     }
 
     fn maybe_enrich(&mut self, id: i64) {
-        if id <= 0 || id == LOCAL_ID || self.enriched.contains(&id)
+        // Épisode : sa fiche est déjà complète (pas d'artistes à compléter).
+        if id <= 0 || id == LOCAL_ID || dz_api::is_episode(id) || self.enriched.contains(&id)
             || self.offline.as_ref().is_some_and(|store| store.contains(id))
         {
             return;
@@ -1499,6 +1506,10 @@ impl Actor {
                 self.streams.extend(r.cancel.map(|c| (id, c)));
                 self.loading = Some(id);
                 self.engine.load(id, r.src, r.ext, norm);
+                // Épisode commencé : il reprend où il en était.
+                if let Some(ms) = self.resume_at.remove(&id).filter(|&ms| ms > 0) {
+                    self.engine.seek(ms);
+                }
             }
             Err(e) => {
                 // Erreur annoncée avant le retour au titre qui joue : l'app oublie alors le titre demandé, puis affiche
@@ -1544,6 +1555,21 @@ impl Actor {
     }
 
     async fn resolve(&mut self, id: i64) -> Result<Resolved, ResolveError> {
+        // Épisode de podcast : un simple fichier chez l'hébergeur du podcast, non chiffré. Pas d'écoute comptée chez Deezer
+        // (aucun format retenu, voir `track_listen`) : ce n'est pas un titre.
+        if dz_api::is_episode(id) {
+            let url = self.api.episode_url(id).await?;
+            let mut info = match self.infos.get(&id) {
+                Some(info) => info.clone(),
+                None => self.api.episode_info(id).await?,
+            };
+            let ext = url.split(['?', '#']).next().and_then(|u| u.rsplit_once('.')).map(|(_, e)| e.to_lowercase()).filter(|e| e.len() <= 4);
+            info.quality = Some(ext.as_deref().unwrap_or("mp3").to_uppercase());
+            self.infos.insert(id, info.clone());
+            let reader = StreamReader::spawn(&Handle::current(), self.api.http().clone(), url, Arc::new(Passthrough));
+            let cancel = Some(reader.cancel_handle());
+            return Ok(Resolved { src: Box::new(reader), ext: ext.or(Some("mp3".into())), info, preview: false, cancel });
+        }
         if let Some(local) = self.offline.as_ref().and_then(|store| store.local(id)) {
             self.infos.insert(id, local.info.clone());
             // Format pour le rapport d'écoute : sans lui, un titre téléchargé n'était jamais compté (voir `track_listen`).
@@ -1606,6 +1632,10 @@ impl Actor {
                 }
                 if self.loading == Some(id) {
                     self.loading = None;
+                }
+                // Épisode préparé d'avance (enchaîné après le précédent) : il reprend aussi où il en était.
+                if let Some(ms) = self.resume_at.remove(&id).filter(|&ms| ms > 0) {
+                    self.engine.seek(ms);
                 }
                 // Nouveau départ du titre (y compris le même, répété) ; un rechargement à la même position n'en est pas un.
                 if self.reload_id.take() != Some(id) {
@@ -1825,6 +1855,17 @@ fn seed() -> u64 {
 mod tests {
     use super::*;
 
+    /// Épisode repris : la position demandée est appliquée à son départ, une seule fois.
+    #[tokio::test]
+    async fn an_episode_resumes_once_at_its_position() {
+        let ep = dz_api::EPISODE_BASE + 5;
+        let mut a = actor(vec![ep], 0);
+        a.on_cmd(PlayerCmd::ResumeAt { positions: vec![(ep, 90_000)] }).await;
+        assert_eq!(a.resume_at.get(&ep), Some(&90_000));
+        a.on_engine(EngineEvent::TrackStarted { id: ep }).await;
+        assert!(a.resume_at.is_empty());
+    }
+
     /// « Lire à partir de » : le titre en cours reste, la suite devient la liste choisie, dans l'ordre (ou mélangée après le
     /// titre choisi en aléatoire).
     #[tokio::test]
@@ -1888,6 +1929,7 @@ mod tests {
             restart: false,
             reload_id: None,
             loading: None,
+            resume_at: HashMap::new(),
             end_listen: false,
             no_listen_for: None,
             streams: Vec::new(),

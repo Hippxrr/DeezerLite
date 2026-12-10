@@ -433,6 +433,28 @@ pub struct SearchResults {
     pub playlists: Vec<Card>,
     /// L'artiste cherché, s'il y en a un (voir `dz_api::SearchResults`).
     pub top_artist: Option<Card>,
+    /// Podcasts, montrés seulement si l'option Podcasts est allumée.
+    #[uniffi(default = [])]
+    pub podcasts: Vec<Card>,
+}
+
+/// Page d'un podcast : sa carte, sa description, s'il est suivi, et une page de ses épisodes (du plus récent au plus
+/// ancien). Un épisode est un `Track` (voir `dz_api::EPISODE_BASE`).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PodcastPage {
+    pub card: Card,
+    pub description: String,
+    pub favorite: bool,
+    pub episodes: Vec<Track>,
+    /// Nombre total d'épisodes (les suivants se demandent avec `start`).
+    pub total: u32,
+}
+
+/// Position où reprendre un épisode (numéro décalé, en ms).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct EpisodePosition {
+    pub id: i64,
+    pub ms: u64,
 }
 
 /// Une ligne de paroles ; `ms` = instant d'affichage (0 si les paroles ne sont pas synchronisées).
@@ -1053,9 +1075,56 @@ impl Core {
         let api = self.api.clone();
         let r = self.run(async move { api.search_all(&query).await }).await??;
         let top_artist = cards(r.top_artist.into_iter().collect()).pop();
-        let out = SearchResults { tracks: tracks(&r.tracks), albums: cards(r.albums), artists: cards(r.artists), playlists: cards(r.playlists), top_artist };
+        let out = SearchResults {
+            tracks: tracks(&r.tracks), albums: cards(r.albums), artists: cards(r.artists), playlists: cards(r.playlists), top_artist,
+            podcasts: cards(r.podcasts),
+        };
         remember(&self.known, r.tracks);
         Ok(out)
+    }
+
+    /// Page d'un podcast, avec `nb` épisodes à partir de `start`.
+    pub async fn podcast(&self, id: u64, start: u32, nb: u32) -> Result<PodcastPage, CoreError> {
+        let api = self.api.clone();
+        let p = self.run(async move { api.podcast(id, start, nb).await }).await??;
+        let out = PodcastPage { card: p.card.into(), description: p.description, favorite: p.favorite, episodes: tracks(&p.episodes), total: p.total };
+        remember(&self.known, p.episodes); // épisodes lançables sans redemander leur fiche
+        Ok(out)
+    }
+
+    /// Podcasts suivis par le compte.
+    pub async fn my_podcasts(&self) -> Result<Vec<Card>, CoreError> {
+        let api = self.api.clone();
+        Ok(cards(self.run(async move { api.user_podcasts().await }).await??))
+    }
+
+    /// Derniers épisodes des podcasts suivis (Bibliothèque › Podcasts).
+    pub async fn latest_episodes(&self) -> Result<Vec<Track>, CoreError> {
+        let api = self.api.clone();
+        let list = self.run(async move { api.latest_episodes().await }).await??;
+        let out = tracks(&list);
+        remember(&self.known, list);
+        Ok(out)
+    }
+
+    /// Fiches d'épisodes (Bibliothèque › Podcasts › En cours), dans l'ordre demandé.
+    pub async fn episodes(&self, ids: Vec<i64>) -> Result<Vec<Track>, CoreError> {
+        let api = self.api.clone();
+        let list = self.run(async move { api.tracks_info(&ids).await }).await??;
+        let out = tracks(&list);
+        remember(&self.known, list);
+        Ok(out)
+    }
+
+    /// Suit (ou ne suit plus) un podcast.
+    pub async fn set_podcast_favorite(&self, id: u64, on: bool) -> Result<(), CoreError> {
+        let api = self.api.clone();
+        Ok(self.run(async move { api.set_podcast_favorite(id, on).await }).await??)
+    }
+
+    /// Épisodes à reprendre là où ils en étaient, à leur départ (voir `PlayerCmd::ResumeAt`).
+    pub fn resume_at(&self, positions: Vec<EpisodePosition>) -> Result<(), CoreError> {
+        self.send(PlayerCmd::ResumeAt { positions: positions.into_iter().map(|p| (p.id, p.ms)).collect() })
     }
 
     pub async fn my_playlists(&self) -> Result<Vec<Card>, CoreError> {

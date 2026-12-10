@@ -41,7 +41,7 @@ struct HomeView: View {
                     // Recommandations désactivées dans Réglages : rien n'est demandé à Deezer.
                     EmptyView()
                 } else if let all = player.home {
-                    let shelves = player.reco.shelves(all)
+                    let shelves = player.shownShelves(all)
                     // Rangées identifiées par leur contenu, pas leur rang : en masquer une ne donne plus sa place (et son
                     // défilement) à la suivante.
                     ForEach(ShelfSlot.slots(shelves)) { slot in

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Rubriques de la Bibliothèque qui ouvrent leur propre page (les playlists sont directement sur la page d'accueil).
 enum LibrarySection: Hashable, CaseIterable {
-    case albums, artists, downloads, stats
+    case albums, artists, downloads, stats, podcasts
 
     var title: String {
         switch self {
@@ -10,6 +10,7 @@ enum LibrarySection: Hashable, CaseIterable {
         case .artists: tr("Artistes")
         case .downloads: tr("Téléchargés")
         case .stats: tr("Stats")
+        case .podcasts: tr("Podcasts")
         }
     }
 
@@ -19,6 +20,7 @@ enum LibrarySection: Hashable, CaseIterable {
         case .artists: "music.mic"
         case .downloads: "arrow.down.circle.fill"
         case .stats: "chart.bar.fill"
+        case .podcasts: "mic.fill"
         }
     }
 }
@@ -85,7 +87,8 @@ struct LibraryView: View {
 
     private var sections: some View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-            ForEach(LibrarySection.allCases, id: \.self) { section in
+            // Podcasts : seulement si l'option est allumée.
+            ForEach(LibrarySection.allCases.filter { $0 != .podcasts || player.podcastsOn }, id: \.self) { section in
                 NavigationLink(value: section) {
                     HStack(spacing: 10) {
                         Image(systemName: section.icon)
@@ -301,7 +304,7 @@ struct LibrarySectionView: View {
         switch section {
         case .albums: 1
         case .artists: 2
-        case .downloads, .stats: nil
+        case .downloads, .stats, .podcasts: nil
         }
     }
 
@@ -310,6 +313,8 @@ struct LibrarySectionView: View {
             if section == .downloads {
                 // Sa propre liste (titres téléchargés dans une liste d'iOS, voir `DownloadsView`).
                 DownloadsView()
+            } else if section == .podcasts {
+                PodcastsLibraryView()
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
@@ -492,6 +497,10 @@ struct SettingsView: View {
             }
         }
         lecture
+        group(tr("Podcasts")) {
+            toggle("mic", tr("Podcasts"), Binding(get: { player.podcastsOn }, set: { player.podcastsOn = $0 }),
+                   detail: tr("Dans la recherche, l'accueil et la Bibliothèque"))
+        }
         account
     }
 
@@ -1017,8 +1026,10 @@ struct RecoSettingsView: View {
                 }
             }
             if player.reco.enabled {
+                // Podcasts : catégorie proposée seulement si l'option est allumée.
+                let shown = player.reco.order.filter { $0 != "podcasts" || player.podcastsOn }
                 Section {
-                    ForEach(player.reco.order, id: \.self) { kind in
+                    ForEach(shown, id: \.self) { kind in
                         Toggle(RecoPrefs.label(kind), isOn: Binding(
                             get: { !player.reco.hidden.contains(kind) },
                             set: { on in player.updateReco { r in
@@ -1026,7 +1037,13 @@ struct RecoSettingsView: View {
                             } }
                         ))
                     }
-                    .onMove { from, to in player.updateReco { $0.order.move(fromOffsets: from, toOffset: to) } }
+                    .onMove { from, to in
+                        player.updateReco { r in
+                            var moved = shown
+                            moved.move(fromOffsets: from, toOffset: to)
+                            r.order = moved + r.order.filter { !moved.contains($0) }
+                        }
+                    }
                 } header: {
                     Text(tr("Catégories"))
                 } footer: {

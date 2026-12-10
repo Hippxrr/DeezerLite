@@ -6,6 +6,8 @@ struct RecoPrefs: Codable, Equatable {
         ("recent", "Écouté récemment"), ("followed", "Playlists suivies"), ("new-releases", "Nouveautés pour toi"),
         ("playlists-for-you", "Playlists pour toi"), ("mixes", "Mixes pour toi"), ("track-mixes", "Mixes inspirés par"), ("on-repeat", "En boucle chez toi"),
         ("similar-artists", "Parce que tu aimes…"), ("genres", "Tes genres favoris"), ("curated", "Sélections de la rédaction"),
+        // Montrés seulement si l'option Podcasts est allumée (voir `Player.shownShelves`).
+        ("podcasts", "Podcasts"),
     ]
 
     static func label(_ kind: String) -> String { tr(kinds.first { $0.id == kind }?.label ?? kind) }
@@ -49,7 +51,8 @@ struct RecoPrefs: Codable, Equatable {
         let known = kinds.map { $0.id }
         let added = known.filter { !saved.order.contains($0) }
         saved.order = saved.order.filter(known.contains)
-        saved.order.insert(contentsOf: added, at: min(1, saved.order.count))
+        saved.order.insert(contentsOf: added.filter { $0 != "podcasts" }, at: min(1, saved.order.count))
+        if added.contains("podcasts") { saved.order.append("podcasts") } // en dernier : rangée en option
         saved.hidden = saved.hidden.filter(known.contains)
         saved.curatedMax = min(max(saved.curatedMax, 0), 12)
         if mixesToSettle {

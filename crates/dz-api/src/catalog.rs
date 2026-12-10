@@ -80,6 +80,8 @@ pub struct SearchResults {
     pub albums: Vec<Card>,
     pub artists: Vec<Card>,
     pub playlists: Vec<Card>,
+    /// Podcasts (rubrique `SHOW`), montrés seulement si l'option Podcasts est allumée.
+    pub podcasts: Vec<Card>,
     /// L'artiste cherché, s'il y en a un (fiche en tête des résultats) ; il est aussi le premier de `artists`.
     pub top_artist: Option<Card>,
 }
@@ -161,7 +163,7 @@ fn section_kind(tech: &str) -> &'static str {
     }
 }
 
-/// Convertit un élément de page Deezer en carte ; `None` pour les types non gérés (podcasts, Flow à thème…).
+/// Convertit un élément de page Deezer en carte ; `None` pour les types non gérés (Flow à thème…).
 fn page_item_card(item: &Value, uid: u64) -> Option<Card> {
     let data = item.get("data").unwrap_or(&Value::Null);
     match vs(item, "type").as_str() {
@@ -204,6 +206,22 @@ fn page_item_card(item: &Value, uid: u64) -> Option<Card> {
                 key: String::new(),
             })
         }
+        // Podcast : affiché seulement si l'option Podcasts est allumée (l'app écarte sinon ses cartes).
+        "show" => crate::podcast::podcast_card(data).or_else(|| {
+            let id = vs(item, "id").parse().ok().filter(|&n: &u64| n > 0)?;
+            let picture = item.get("pictures").and_then(|p| p.get(0)).unwrap_or(&Value::Null);
+            Some(Card {
+                kind: "podcast",
+                id,
+                title: vs(item, "title"),
+                subtitle: "Podcast".into(),
+                cover_url: image(&vs(picture, "type"), &vs(picture, "md5"), 500),
+                owned: false,
+                date: String::new(),
+                group: "",
+                key: String::new(),
+            })
+        }),
         "channel" => {
             let target = vs(item, "target");
             let path = target.trim_start_matches('/').to_owned();
@@ -250,7 +268,7 @@ fn parse_sections(v: &Value, uid: u64) -> Vec<Section> {
         .unwrap_or_default()
 }
 
-fn vs(v: &Value, k: &str) -> String {
+pub(crate) fn vs(v: &Value, k: &str) -> String {
     match v.get(k) {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Number(n)) => n.to_string(),
@@ -266,7 +284,7 @@ fn vn(v: &Value, k: &str) -> u64 {
     vs(v, k).parse().unwrap_or(0)
 }
 
-fn image(kind: &str, md5: &str, size: u32) -> Option<String> {
+pub(crate) fn image(kind: &str, md5: &str, size: u32) -> Option<String> {
     (!md5.is_empty())
         .then(|| format!("https://cdn-images.dzcdn.net/images/{kind}/{md5}/{size}x{size}-000000-80-0-0.jpg"))
 }
@@ -583,7 +601,7 @@ fn within_typos(a: &str, b: &str, max: usize) -> bool {
 }
 
 impl DeezerClient {
-    async fn user_id(&self) -> Result<u64> {
+    pub(crate) async fn user_id(&self) -> Result<u64> {
         // Session déjà ouverte, ou ouverte une seule fois même si plusieurs chargements la demandent en même temps.
         Ok(self.ensure_session().await?.user_id)
     }
@@ -601,6 +619,7 @@ impl DeezerClient {
             albums: album_cards(data(&r, "ALBUM")),
             artists,
             playlists: playlist_cards(data(&r, "PLAYLIST"), uid),
+            podcasts: r.get("SHOW").map(crate::podcast::podcast_cards).unwrap_or_default(),
             top_artist,
         })
     }
@@ -678,7 +697,7 @@ impl DeezerClient {
         // Mises en page acceptées : Deezer n'envoie que les rangées qui en utilisent une. Avec « long-card-horizontal-grid »
         // et plus de types par grille (comme son site), les rangées qui s'en servent ne sont plus écartées d'office. Les
         // éléments d'un type que l'app ne sait pas ouvrir sont simplement ignorés (voir `page_item_card`).
-        let cards = ["album", "artist", "channel", "playlist", "smarttracklist"];
+        let cards = ["album", "artist", "channel", "playlist", "smarttracklist", "show"];
         let support = json!({
             "grid": cards,
             "horizontal-grid": cards,
@@ -1610,6 +1629,9 @@ mod reco_tests {
         let g = page_item_card(&genre, 0).unwrap();
         assert_eq!((g.kind, g.key.as_str()), ("channel", "channels/french-rap"));
         assert!(page_item_card(&show, 0).is_none());
+        let podcast = json!({ "type": "show", "id": "48593", "data": { "SHOW_ID": "48593", "SHOW_NAME": "Affaires sensibles", "SHOW_ART_MD5": "abc" } });
+        let p = page_item_card(&podcast, 0).unwrap();
+        assert_eq!((p.kind, p.id, p.title.as_str()), ("podcast", 48593, "Affaires sensibles"));
         // une section qui ne contient que des éléments non gérés disparaît
         let v = json!({ "sections": [ { "title": "Podcasts", "section_id": "module_type=podcast,content_source=none", "items": [show] } ] });
         assert!(parse_sections(&v, 0).is_empty());

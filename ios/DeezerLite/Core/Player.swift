@@ -618,6 +618,7 @@ final class Player {
 
     /// `alone` : « Télécharger » sur un titre (gardé même si une collection qui le contient est supprimée).
     func download(_ tracks: [Track], alone: Bool = false) {
+        let tracks = tracks.filter { !$0.isEpisode } // épisodes de podcast : pas encore téléchargeables
         // Compte fermé (synchro encore en route pendant la déconnexion) : rien n'est ajouté pour le compte suivant.
         guard core != nil, loggedIn == true, !loggingOut, !tracks.isEmpty else { return }
         // Redemandés par l'utilisateur : de nouveau suivis par la synchro.
@@ -1426,7 +1427,7 @@ final class Player {
             if case .pin(let pin) = item, let url = coverURL(pin.card) { out.append((url, small)) }
         }
         if let all = home {
-            for shelf in reco.shelves(all).prefix(2) {
+            for shelf in shownShelves(all).prefix(2) {
                 let side = shelf.kind == "track-mixes" ? small : large
                 out += shelf.items.prefix(3).compactMap { coverURL($0) }.map { ($0, side) }
             }
@@ -1469,6 +1470,7 @@ final class Player {
 
     /// Garde la dernière écoute (passage en arrière-plan, fermeture) ; rien à garder si aucun titre.
     private func saveLastSession(atStart: Bool = false) {
+        noteEpisodeProgress() // pause, arrière-plan, fermeture : la position de l'épisode aussi
         guard resumeOnLaunch else { LastSession.clear(); return }
         if pendingRestore != nil { return } // déjà gardée, pas encore relancée
         let positionMs = atStart ? 0 : UInt64(max(0, position(at: Date())) * 1000)
@@ -1493,6 +1495,8 @@ final class Player {
         startLoading()
         let request = playRequests
         let ids = last.tracks.map(\.id)
+        // Épisodes de la file reprise : chacun repart où il en était (le titre gardé, lui, à la position gardée).
+        resumeEpisodes(queue.indices.filter { $0 != index || index != last.index }.map { queue[$0] })
         Task {
             do {
                 // Avec sa page d'origine : ses écoutes remontent l'album ou la playlist dans « Écouté récemment ». Avant, sans.
@@ -1611,6 +1615,7 @@ final class Player {
             // Historique de recherche et éléments épinglés : ceux de ce profil (gardés à part pour chacun).
             history = HistoryEntry.load()
             pins = Pin.load()
+            reloadEpisodeProgress()
             profileEpoch += 1
             // Onglets de la bibliothèque déjà ouverts (albums, artistes) : rechargés aussi, sinon ils restaient vides.
             let openTabs = library.keys.filter { $0 != 0 }
@@ -1647,6 +1652,7 @@ final class Player {
     private func reloadProfileData() {
         history = HistoryEntry.load()
         pins = Pin.load()
+        reloadEpisodeProgress()
     }
 
     /// Ce qui venait du profil d'avant : accueil, bibliothèque, titres aimés, pages ouvertes, paroles.
@@ -1905,7 +1911,10 @@ final class Player {
         LastSession.clear()
         pins = []
         Pin.save(pins)
-        ProfileData.clearAll() // historique, épinglés et dernière écoute de chaque profil
+        ProfileData.clearAll() // historique, épinglés, dernière écoute et avancée des épisodes de chaque profil
+        episodeProgress = [:]
+        episodeRecent = []
+        audibleEpisode = nil
         skippedDownloads = []
         saveSkippedDownloads()
         homeOrder = []
@@ -2226,7 +2235,7 @@ final class Player {
     @ObservationIgnored private var likeGeneration: [Int64: Int] = [:]
 
     func setLiked(_ track: Track, _ liked: Bool) {
-        guard let core else { return }
+        guard let core, !track.isEpisode else { return } // pas de « J'aime » pour un épisode de podcast
         // Tout de suite à l'écran ; annulé si Deezer refuse.
         if liked { lovedIds.insert(track.id) } else { lovedIds.remove(track.id) }
         lovedEdits += 1
@@ -2303,6 +2312,7 @@ final class Player {
         isFlow = false
         startLoading()
         let (ids, id) = (tracks.map(\.id), tracks[index].id)
+        resumeEpisodes(tracks)
         do {
             try core.play(ids: ids, index: UInt32(index), from: from)
             if thenMix { followWithMix(tracks[index]) }
@@ -2676,6 +2686,7 @@ final class Player {
     }
 
     func queueAdd(_ tracks: [Track], next: Bool) {
+        resumeEpisodes(tracks)
         let pending = editPendingQueue { queue, index in queue.insert(contentsOf: tracks, at: next ? index + 1 : queue.count) }
         if !pending, let core {
             let ids = tracks.map(\.id)
@@ -2695,6 +2706,7 @@ final class Player {
         // Titres pas encore sortis ou retirés : hors de la file, comme pour une lecture (Deezer les refuse).
         let rest = tracks[index...].filter { !blocked($0) }
         guard let first = rest.first else { return }
+        resumeEpisodes(Array(rest))
         Task {
             do {
                 try await core.continueWith(ids: rest.map(\.id), from: from)
@@ -2887,6 +2899,16 @@ final class Player {
     var deletingMp3: Track?
     /// Titre téléchargé dont la suppression attend la confirmation (menu d'un titre).
     var removingDownload: Track?
+    /// Réglages › Général › Podcasts : podcasts dans la recherche, l'accueil et la Bibliothèque. Éteint par défaut.
+    var podcastsOn = UserDefaults.standard.bool(forKey: "podcasts") {
+        didSet { UserDefaults.standard.set(podcastsOn, forKey: "podcasts") }
+    }
+    /// Où en est chaque épisode de podcast (ms) ; -1 : écouté jusqu'au bout. Propre au profil.
+    var episodeProgress: [Int64: Int] = Dictionary(Player.loadEpisodeProgress(), uniquingKeysWith: { _, b in b })
+    /// Épisodes avec une avancée, du moins au plus récemment écouté (Bibliothèque › Podcasts › En cours).
+    @ObservationIgnored var episodeRecent: [Int64] = Player.loadEpisodeProgress().map { $0.0 }
+    /// Épisode qu'on entend : sa position est gardée quand on passe à autre chose (voir `noteEpisodeProgress`).
+    @ObservationIgnored var audibleEpisode: Track?
     /// Augmente après un import, une modification ou une suppression : la page MP3 se recharge.
     private(set) var mp3Revision = 0
 
@@ -3142,6 +3164,8 @@ final class Player {
     /// Change à chaque lecture demandée (titre, file, suivant…) : l'échec d'une demande dépassée ne touche plus à rien.
     @ObservationIgnored private var playRequests = 0
     private func startLoading() {
+        // Épisode de podcast quitté : sa position est gardée avant que le moteur passe à la suite.
+        noteEpisodeProgress()
         playRequests &+= 1
         loading = true
         // Une rafale de suivant / précédent ne laisse pas une tâche en attente par appui.
@@ -3317,6 +3341,10 @@ final class Player {
             // Rafale de suivant / précédent : un titre intermédiaire encore annoncé par le cœur (il traite les demandes une
             // par une) n'écrase plus celui demandé (avant, mini-lecteur, fond et écran verrouillé y repassaient un instant).
             if let target = skipTarget ?? awaitedIndex, queue.indices.contains(target), queue[target].id != track.id { break }
+            // Épisode de podcast quitté sans lecture demandée : sa position dit s'il est fini. Avant, il était toujours
+            // marqué écouté, même retiré de la file ou coupé en plein milieu.
+            if let ended = audibleEpisode, ended.id != track.id, !loading { noteEpisodeProgress() }
+            if audibleEpisode?.id != track.id { audibleEpisode = track.isEpisode ? track : nil }
             // Même titre que celui déjà affiché (passage au suivant) : sa pochette reste la même adresse.
             // Un titre téléchargé arrive d'abord avec son image enregistrée puis avec celle de Deezer : changer
             // d'adresse relançait le fondu du fond du lecteur en plein milieu (saut d'image).
@@ -3566,6 +3594,85 @@ enum HomeItem: Hashable {
         case .flow: "flow"
         case .loved: "loved"
         case .pin(let p): "pin:\(p.kind):\(p.id):\(p.key)"
+        }
+    }
+}
+
+// MARK: - Podcasts
+
+extension Player {
+    /// `[[id, ms], …]`, du moins au plus récemment écouté.
+    static func loadEpisodeProgress() -> [(Int64, Int)] {
+        guard let data = UserDefaults.standard.data(forKey: ProfileData.key("episode_progress")),
+              let saved = try? JSONDecoder().decode([[Int64]].self, from: data) else { return [] }
+        return saved.compactMap { $0.count == 2 ? ($0[0], Int($0[1])) : nil }
+    }
+
+    func reloadEpisodeProgress() {
+        let saved = Self.loadEpisodeProgress()
+        episodeProgress = Dictionary(saved, uniquingKeysWith: { _, b in b })
+        episodeRecent = saved.map { $0.0 }
+    }
+
+    private func saveEpisodeProgress() {
+        let key = ProfileData.key("episode_progress")
+        // shortcut: jamais élagué (quelques octets par épisode écouté), à limiter si la liste devient grosse.
+        let saved = episodeRecent.compactMap { id in episodeProgress[id].map { [id, Int64($0)] } }
+        guard !saved.isEmpty else { UserDefaults.standard.removeObject(forKey: key); return }
+        if let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: key) }
+    }
+
+    /// Bibliothèque › Podcasts › En cours : les 20 derniers épisodes commencés et pas finis.
+    var ongoingEpisodeIds: [Int64] {
+        Array(episodeRecent.reversed().filter { (episodeProgress[$0] ?? 0) >= 10_000 }.prefix(20))
+    }
+
+    /// Garde la position de l'épisode qu'on entend (changement de titre, pause, arrière-plan). Position lue sur l'état du
+    /// moteur, qui est encore celui de l'épisode : `position(at:)` vaut 0 pendant un chargement.
+    func noteEpisodeProgress() {
+        guard let episode = audibleEpisode, pendingRestore == nil else { return }
+        let base = Double(status.positionMs)
+        let ms = status.playing ? base + Date().timeIntervalSince(statusAt) * 1000 : base
+        let total = Int(episode.durationS) * 1000
+        let done = total > 0 && Int(ms) >= total - 30_000
+        // Quitté dans ses 10 premières secondes : l'avancée gardée ne bouge pas (épisode fini relancé puis quitté aussitôt
+        // : il reste écouté ; position d'un titre suivant déjà arrivée au changement de titre : rien n'est perdu).
+        if !done, ms < 10_000 { return }
+        setEpisodeProgress(episode.id, done ? -1 : Int(ms))
+    }
+
+    /// « Marquer comme écouté / non écouté » (et fin d'un épisode).
+    func markEpisode(_ episode: Track, played: Bool) {
+        setEpisodeProgress(episode.id, played ? -1 : nil)
+    }
+
+    private func setEpisodeProgress(_ id: Int64, _ value: Int?) {
+        guard episodeProgress[id] != value else { return }
+        episodeProgress[id] = value
+        episodeRecent.removeAll { $0 == id }
+        if value != nil { episodeRecent.append(id) }
+        saveEpisodeProgress()
+    }
+
+    /// Épisodes lancés : chacun reprend là où il en était (à partir de 10 s), les autres depuis le début.
+    func resumeEpisodes(_ tracks: [Track]) {
+        guard let core else { return }
+        let positions = tracks.filter(\.isEpisode).map { t in
+            let ms = episodeProgress[t.id] ?? 0
+            return EpisodePosition(id: t.id, ms: ms >= 10_000 ? UInt64(ms) : 0)
+        }
+        guard !positions.isEmpty else { return }
+        try? core.resumeAt(positions: positions)
+    }
+
+    /// Rangées de l'accueil à afficher : celles choisies, sans podcasts si l'option est éteinte.
+    func shownShelves(_ all: [Shelf]) -> [Shelf] {
+        let shelves = reco.shelves(all)
+        guard !podcastsOn, shelves.contains(where: { $0.kind == "podcasts" || $0.items.contains { $0.kind == "podcast" } }) else { return shelves }
+        return shelves.compactMap { shelf in
+            guard shelf.kind != "podcasts" else { return nil }
+            let items = shelf.items.filter { $0.kind != "podcast" }
+            return items.isEmpty ? nil : Shelf(kind: shelf.kind, title: shelf.title, items: items)
         }
     }
 }

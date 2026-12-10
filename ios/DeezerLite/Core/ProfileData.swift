@@ -3,7 +3,7 @@ import Foundation
 /// Données gardées à part pour chaque profil d'un compte Famille : historique de recherche, éléments épinglés, dernière
 /// écoute. Un enfant ne voit plus les recherches ni les playlists épinglées du parent (ni l'inverse).
 enum ProfileData {
-    private static let bases = ["search_history", "pins", "lastSession"]
+    private static let bases = ["search_history", "pins", "lastSession", "episode_progress"]
 
     /// Clé du profil ouvert. Compte simple (aucun profil choisi) : la clé de base, comme avant.
     static func key(_ base: String) -> String {

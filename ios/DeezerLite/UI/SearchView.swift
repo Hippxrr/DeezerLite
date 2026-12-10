@@ -174,7 +174,7 @@ struct SearchView: View {
                 } else if searching {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
                 } else if let r = results {
-                    if r.tracks.isEmpty && r.albums.isEmpty && r.artists.isEmpty && r.playlists.isEmpty {
+                    if r.tracks.isEmpty && r.albums.isEmpty && r.artists.isEmpty && r.playlists.isEmpty && (!player.podcastsOn || r.podcasts.isEmpty) {
                         Text(tr("Aucun résultat.")).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 40)
                     }
                     // Un artiste recherché : sa fiche en tête (photo, dernière sortie), puis ses titres et albums.
@@ -193,6 +193,7 @@ struct SearchView: View {
                     // l'ancienne, les premiers résultats étaient hors de l'écran).
                     if !r.albums.isEmpty { ShelfRow(title: tr("Albums"), cards: r.albums, onOpen: remember).id(resultsQuery) }
                     if !r.playlists.isEmpty { ShelfRow(title: tr("Playlists"), cards: r.playlists, onOpen: remember).id(resultsQuery) }
+                    if player.podcastsOn, !r.podcasts.isEmpty { ShelfRow(title: tr("Podcasts"), cards: r.podcasts, onOpen: remember).id(resultsQuery) }
                     let others = r.artists.filter { $0.id != top?.id }
                     if !others.isEmpty { ShelfRow(title: tr("Artistes"), cards: others, onOpen: remember).id(resultsQuery) }
                 }
@@ -463,7 +464,7 @@ private struct HistoryList: View {
                               liked: player.lovedIds.contains(track.id),
                               canRemove: false,
                               onRemove: {},
-                              onOpenAlbum: { openRoute(.detail(kind: "album", id: track.albumId, title: track.album)) },
+                              onOpenAlbum: { openRoute(track.albumRoute) },
                               onOpenArtist: { openRoute(.detail(kind: "artist", id: $0.id, title: $0.name)) })
                         .equatable()
                 } preview: {

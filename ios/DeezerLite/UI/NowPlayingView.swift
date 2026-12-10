@@ -526,8 +526,13 @@ struct LikeButton: View {
     @State private var unlike: Track?
 
     var body: some View {
+        // Épisode de podcast : pas de « J'aime » chez Deezer (la place reste, la mise en page ne bouge pas).
+        if track.isEpisode { Color.clear } else { heart }
+    }
+
+    private var heart: some View {
         let liked = player.lovedIds.contains(track.id)
-        Button {
+        return Button {
             // Déjà aimé : seulement dans le mini-lecteur de la barre (ailleurs, le menu posé par-dessus prend l'appui).
             if liked {
                 unlike = track
@@ -1236,7 +1241,9 @@ struct NowPlayingView: View {
                     .presentationCompactAdaptation(.popover)
                     .preferredColorScheme(.dark)
             }
-            .opacity(plus ? 1 : 0)
+            // Épisode de podcast : pas de playlist (Deezer n'y accepte que des titres).
+            .opacity(plus && !t.isEpisode ? 1 : 0)
+            .disabled(t.isEpisode)
             LikeButton(track: t, size: size).frame(width: 40, height: 44)
                 .opacity(heart ? 1 : 0)
         }
@@ -1299,7 +1306,10 @@ struct NowPlayingView: View {
 
     private var bottomRow: some View {
         HStack {
+            // Épisode de podcast : pas de paroles.
             panelButton(.lyrics, icon: "quote.bubble")
+                .disabled(player.current?.isEpisode == true)
+                .opacity(player.current?.isEpisode == true ? 0.35 : 1)
             Spacer()
             SoundMenuButton()
             Spacer()
@@ -3230,11 +3240,12 @@ private struct TitleMenuButton: UIViewRepresentable {
             }
         }
         if t.albumId != 0 {
-            open.append(UIAction(title: t.album, image: UIImage(systemName: "square.stack")) { [weak player] _ in
-                MainActor.assumeIsolated { player?.navigate(.detail(kind: "album", id: t.albumId, title: t.album)) }
+            open.append(UIAction(title: t.album, image: UIImage(systemName: t.isEpisode ? "mic" : "square.stack")) { [weak player] _ in
+                MainActor.assumeIsolated { player?.navigate(t.albumRoute) }
             })
         }
-        var more: [UIMenuElement] = [UIAction(title: tr("Voir les crédits"), image: UIImage(systemName: "person.2")) { [weak player] _ in
+        // Épisode de podcast : pas de crédits chez Deezer.
+        var more: [UIMenuElement] = t.isEpisode ? [] : [UIAction(title: tr("Voir les crédits"), image: UIImage(systemName: "person.2")) { [weak player] _ in
             MainActor.assumeIsolated { player?.creditsTrack = t }
         }]
         if let url = t.shareURL {

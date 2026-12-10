@@ -1,0 +1,260 @@
+import SwiftUI
+
+/// Page d'un podcast : pochette, description, « Suivre », puis ses épisodes du plus récent au plus ancien (50 à la fois).
+/// Un appui lance l'épisode, qui reprend là où il en était ; la suite de la file, ce sont les épisodes plus anciens.
+struct PodcastView: View {
+    @Environment(Player.self) private var player
+    let id: UInt64
+    let title: String
+    @State private var page: PodcastPage?
+    @State private var episodes: [Track] = []
+    @State private var failed = false
+    @State private var loadingMore = false
+    @State private var following = false
+    @State private var descriptionOpen = false
+
+    private static let pageSize: UInt32 = 50
+
+    var body: some View {
+        ScrollView {
+            if let page {
+                VStack(alignment: .leading, spacing: 18) {
+                    header(page)
+                    LazyVStack(spacing: 4) {
+                        ForEach(episodes.indices, id: \.self) { i in
+                            EpisodeRow(episode: episodes[i]) { play(at: i) }
+                        }
+                    }
+                    if episodes.count < Int(page.total) {
+                        Button { Task { await loadMore() } } label: {
+                            if loadingMore { ProgressView() } else { Text(tr("Plus d'épisodes")).fontWeight(.semibold) }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .disabled(loadingMore)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            } else if failed {
+                RetryNote { await load() }.padding(.top, 80)
+            } else {
+                ProgressView().frame(maxWidth: .infinity).padding(.top, 80)
+            }
+        }
+        .navigationTitle(page?.card.title ?? title)
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: player.profileEpoch) { await load() }
+    }
+
+    private func header(_ page: PodcastPage) -> some View {
+        VStack(spacing: 14) {
+            CoverView(url: page.card.coverUrl, side: 200, radius: 20)
+                .shadow(color: .black.opacity(0.45), radius: 20, y: 10)
+            VStack(spacing: 4) {
+                Text(page.card.title).font(.title2.bold()).multilineTextAlignment(.center)
+                Text(page.card.subtitle).font(.subheadline).foregroundStyle(.secondary)
+            }
+            Button { toggleFollow(page.card) } label: {
+                Label(following ? tr("Suivi") : tr("Suivre"), systemImage: following ? "checkmark" : "plus")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 9)
+                    .foregroundStyle(following ? Color.primary : Color.white)
+                    .background(following ? AnyShapeStyle(Theme.card) : AnyShapeStyle(Theme.accent), in: Capsule())
+            }
+            .buttonStyle(.pressable)
+            .sensoryFeedback(.success, trigger: following) { _, on in on }
+            if !page.description.isEmpty {
+                // Description repliée sur 3 lignes ; un appui la déplie.
+                Text(page.description)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(descriptionOpen ? nil : 3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { withAnimation(.snappy) { descriptionOpen.toggle() } }
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func load() async {
+        guard let core = player.core else { return }
+        failed = false
+        do {
+            let p = try await core.podcast(id: id, start: 0, nb: Self.pageSize)
+            page = p
+            episodes = p.episodes
+            following = p.favorite
+        } catch {
+            if page == nil { failed = true }
+        }
+    }
+
+    private func loadMore() async {
+        guard let core = player.core, !loadingMore else { return }
+        loadingMore = true
+        defer { loadingMore = false }
+        do {
+            let more = try await core.podcast(id: id, start: UInt32(episodes.count), nb: Self.pageSize)
+            // Épisode publié entre-temps : la liste a glissé, ceux déjà là ne sont pas répétés.
+            let known = Set(episodes.map(\.id))
+            episodes += more.episodes.filter { !known.contains($0.id) }
+        } catch {
+            player.showToast(player.describe(error), seconds: 4)
+        }
+    }
+
+    private func play(at index: Int) {
+        player.play(episodes, at: index, from: PlayFrom(kind: "podcast", id: id))
+    }
+
+    /// Suivre / ne plus suivre : tout de suite à l'écran, annulé si Deezer refuse.
+    private func toggleFollow(_ card: Card) {
+        guard let core = player.core else { return }
+        let on = !following
+        following = on
+        Task {
+            do {
+                try await core.setPodcastFavorite(id: card.id, on: on)
+                player.showToast(on ? tr("Podcast suivi") : tr("Podcast retiré"))
+            } catch {
+                following = !on
+                player.showToast(player.describe(error), seconds: 4)
+            }
+        }
+    }
+}
+
+/// Ligne d'un épisode : pochette (marquée s'il est en cours), titre sur deux lignes, date et durée ou ce qu'il reste à
+/// écouter, ou « Écouté ». Appui long : le menu des titres, plus « Marquer comme écouté ».
+struct EpisodeRow: View {
+    @Environment(Player.self) private var player
+    @Environment(\.openRoute) private var openRoute
+    let episode: Track
+    /// Listes de plusieurs podcasts (Bibliothèque) : le nom du podcast avant la date.
+    var showPodcast = false
+    let onPlay: () -> Void
+
+    var body: some View {
+        let isCurrent = player.currentId == episode.id
+        let progress = player.episodeProgress[episode.id]
+        Button(action: onPlay) {
+            HStack(spacing: 12) {
+                CoverView(url: episode.coverUrl, side: 56, radius: 8)
+                    .overlay {
+                        if isCurrent {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(0.5))
+                            PlayingBars(playing: player.isPlaying && !player.showFullPlayer)
+                        }
+                    }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(episode.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                        .foregroundStyle(isCurrent ? Theme.accent : Color.primary)
+                    detail(progress).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.pressable)
+        .disabled(episode.unavailable)
+        .opacity(episode.unavailable ? 0.45 : 1)
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .contextMenu {
+            TrackMenu(track: episode, downloaded: false, downloadState: nil, liked: false, canRemove: false,
+                      onRemove: {}, onOpenAlbum: { openRoute(episode.albumRoute) }, onOpenArtist: { _ in })
+                .equatable()
+            Divider()
+            if progress == -1 {
+                Button { player.markEpisode(episode, played: false) } label: { Label(tr("Marquer comme non écouté"), systemImage: "circle") }
+            } else {
+                Button { player.markEpisode(episode, played: true) } label: { Label(tr("Marquer comme écouté"), systemImage: "checkmark.circle") }
+            }
+        } preview: {
+            TrackMenuPreview(cover: episode.coverUrl, title: episode.title, subtitle: episode.artist)
+        }
+    }
+
+    /// « 9 déc. 2026 · 17 min », « 9 déc. 2026 · Reste 12 min » ou « 9 déc. 2026 · Écouté ».
+    private func detail(_ progress: Int?) -> Text {
+        let date = episode.releaseDate.map(formatDay) ?? ""
+        let minutes = { (s: Int) in max(1, Int((Double(s) / 60).rounded())) }
+        let total = Int(episode.durationS)
+        let state: String
+        if episode.unavailable {
+            state = tr("Indisponible")
+        } else if progress == -1 {
+            state = tr("Écouté")
+        } else if let ms = progress, ms >= 10_000, total > 0 {
+            state = tr("Reste %@ min", "\(minutes(total - ms / 1000))")
+        } else {
+            state = total > 0 ? tr("%@ min", "\(minutes(total))") : ""
+        }
+        return Text([showPodcast ? episode.album : "", date, state].filter { !$0.isEmpty }.joined(separator: " · "))
+    }
+}
+
+/// Bibliothèque › Podcasts, comme sur Deezer : épisodes en cours, derniers épisodes des podcasts suivis, puis ces podcasts.
+struct PodcastsLibraryView: View {
+    @Environment(Player.self) private var player
+    @State private var podcasts: [Card]?
+    @State private var ongoing: [Track] = []
+    @State private var latest: [Track] = []
+    @State private var failed = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                episodes(tr("En cours"), ongoing)
+                episodes(tr("Derniers épisodes"), latest)
+                if let podcasts {
+                    if !ongoing.isEmpty || !latest.isEmpty, !podcasts.isEmpty {
+                        Text(tr("Podcasts suivis")).font(.title3.bold()).padding(.top, 6)
+                    }
+                    if podcasts.isEmpty {
+                        Text(tr("Aucun podcast suivi. Ouvre un podcast et appuie sur « Suivre »."))
+                            .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity).padding(.top, 40)
+                    }
+                    ForEach(podcasts, id: \.id) { CardRow(card: $0) }
+                } else if failed {
+                    RetryNote { await load() }.padding(.top, 40)
+                } else {
+                    SkeletonRows()
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .refreshable { await load() }
+        // Relu à chaque retour sur la page : un podcast suivi ou retiré depuis sa page y apparaît tout de suite.
+        .task(id: player.profileEpoch) { await load() }
+        .onAppear { if podcasts != nil { Task { await load() } } }
+    }
+
+    @ViewBuilder
+    private func episodes(_ title: String, _ list: [Track]) -> some View {
+        if !list.isEmpty {
+            Text(title).font(.title3.bold()).padding(.top, 6)
+            ForEach(list.indices, id: \.self) { i in
+                EpisodeRow(episode: list[i], showPodcast: true) { player.play(list, at: i) }
+            }
+        }
+    }
+
+    private func load() async {
+        guard let core = player.core else { return }
+        failed = false
+        // Les trois en même temps ; une rangée d'épisodes qui échoue garde ce qu'elle montrait.
+        let ids = player.ongoingEpisodeIds
+        async let mine = core.myPodcasts()
+        async let news = core.latestEpisodes()
+        async let started = core.episodes(ids: ids)
+        if let list = try? await started { ongoing = list.filter { (player.episodeProgress[$0.id] ?? 0) >= 10_000 } }
+        if let list = try? await news { latest = Array(list.prefix(10)) }
+        do { podcasts = try await mine } catch { if podcasts == nil { failed = true } }
+    }
+}
