@@ -87,6 +87,17 @@ pub(crate) fn podcast_cards(v: &Value) -> Vec<Card> {
 }
 
 impl DeezerClient {
+    /// Option Podcasts de l'app. Changée : l'accueil gardé est oublié (relu avec ou sans podcasts).
+    pub fn set_podcasts(&self, on: bool) {
+        if self.podcasts.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
+            self.forget_home();
+        }
+    }
+
+    pub(crate) fn podcasts_on(&self) -> bool {
+        self.podcasts.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Page d'un podcast, avec `nb` épisodes à partir de `start`.
     pub async fn podcast(&self, id: u64, start: u32, nb: u32) -> Result<Podcast> {
         let uid = self.user_id().await.unwrap_or(0);

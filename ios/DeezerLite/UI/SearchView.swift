@@ -391,7 +391,9 @@ private struct HistoryList: View {
     let search: (String) -> Void
 
     var body: some View {
-        if !player.history.isEmpty {
+        // Podcast cherché avant, option éteinte : pas affiché (gardé pour quand elle sera rallumée).
+        let shown = player.podcastsOn ? player.history : player.history.filter { $0.card?.kind != "podcast" }
+        if !shown.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(tr("Récents")).font(.title3.bold())
@@ -401,7 +403,7 @@ private struct HistoryList: View {
                         .foregroundStyle(Theme.accent)
                 }
                 .padding(.bottom, 6)
-                ForEach(player.history, id: \.key) { entry in
+                ForEach(shown, id: \.key) { entry in
                     HStack(spacing: 12) {
                         entryButton(entry)
                         Button { withAnimation { player.forget(entry) } } label: {

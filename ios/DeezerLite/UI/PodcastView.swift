@@ -82,13 +82,16 @@ struct PodcastView: View {
     private func load() async {
         guard let core = player.core else { return }
         failed = false
+        let epoch = player.profileEpoch
         do {
             let p = try await core.podcast(id: id, start: 0, nb: Self.pageSize)
+            // Profil changé pendant le chargement : la réponse de l'ancien (« Suivi » ou non) est ignorée.
+            guard epoch == player.profileEpoch else { return }
             page = p
             episodes = p.episodes
             following = p.favorite
         } catch {
-            if page == nil { failed = true }
+            if page == nil, epoch == player.profileEpoch { failed = true }
         }
     }
 
@@ -248,13 +251,19 @@ struct PodcastsLibraryView: View {
     private func load() async {
         guard let core = player.core else { return }
         failed = false
+        let epoch = player.profileEpoch
         // Les trois en même temps ; une rangée d'épisodes qui échoue garde ce qu'elle montrait.
         let ids = player.ongoingEpisodeIds
         async let mine = core.myPodcasts()
         async let news = core.latestEpisodes()
         async let started = core.episodes(ids: ids)
-        if let list = try? await started { ongoing = list.filter { (player.episodeProgress[$0.id] ?? 0) >= 10_000 } }
-        if let list = try? await news { latest = Array(list.prefix(10)) }
-        do { podcasts = try await mine } catch { if podcasts == nil { failed = true } }
+        let startedList = try? await started
+        let newsList = try? await news
+        let mineList = try? await mine
+        // Profil changé pendant le chargement : la réponse de l'ancien est ignorée (le nouveau profil relance la page).
+        guard epoch == player.profileEpoch else { return }
+        if let startedList { ongoing = startedList.filter { (player.episodeProgress[$0.id] ?? 0) >= 10_000 } }
+        if let newsList { latest = Array(newsList.prefix(10)) }
+        if let mineList { podcasts = mineList } else if podcasts == nil { failed = true }
     }
 }

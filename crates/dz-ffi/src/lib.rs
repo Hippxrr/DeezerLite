@@ -1116,6 +1116,11 @@ impl Core {
         Ok(out)
     }
 
+    /// Option Podcasts de l'app : éteinte, aucun podcast n'est demandé à Deezer (accueil, genres, recherche).
+    pub fn set_podcasts(&self, on: bool) {
+        self.api.set_podcasts(on);
+    }
+
     /// Suit (ou ne suit plus) un podcast.
     pub async fn set_podcast_favorite(&self, id: u64, on: bool) -> Result<(), CoreError> {
         let api = self.api.clone();

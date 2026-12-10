@@ -619,7 +619,7 @@ impl DeezerClient {
             albums: album_cards(data(&r, "ALBUM")),
             artists,
             playlists: playlist_cards(data(&r, "PLAYLIST"), uid),
-            podcasts: r.get("SHOW").map(crate::podcast::podcast_cards).unwrap_or_default(),
+            podcasts: r.get("SHOW").filter(|_| self.podcasts_on()).map(crate::podcast::podcast_cards).unwrap_or_default(),
             top_artist,
         })
     }
@@ -697,7 +697,10 @@ impl DeezerClient {
         // Mises en page acceptées : Deezer n'envoie que les rangées qui en utilisent une. Avec « long-card-horizontal-grid »
         // et plus de types par grille (comme son site), les rangées qui s'en servent ne sont plus écartées d'office. Les
         // éléments d'un type que l'app ne sait pas ouvrir sont simplement ignorés (voir `page_item_card`).
-        let cards = ["album", "artist", "channel", "playlist", "smarttracklist", "show"];
+        // Podcasts (« show ») seulement avec l'option allumée : sinon Deezer en mettait dans l'accueil et les genres, à la
+        // place de rangées de musique, pour qu'ils soient retirés ensuite.
+        let all = ["album", "artist", "channel", "playlist", "smarttracklist", "show"];
+        let cards = &all[..if self.podcasts_on() { all.len() } else { all.len() - 1 }];
         let support = json!({
             "grid": cards,
             "horizontal-grid": cards,

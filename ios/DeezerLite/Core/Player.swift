@@ -964,7 +964,8 @@ final class Player {
         var all: [HomeItem] = []
         if flowOnHome { all.append(.flow) }
         if lovedOnHome { all.append(.loved) }
-        all += pins.map { .pin($0) }
+        // Podcast épinglé, option éteinte : pas affiché (gardé pour quand elle sera rallumée).
+        all += pins.filter { podcastsOn || $0.kind != "podcast" }.map { .pin($0) }
         let rank = Dictionary(homeOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         // Éléments jamais déplacés : après les autres, dans leur ordre naturel.
         return all.enumerated()
@@ -1282,6 +1283,7 @@ final class Player {
             // Compte Famille : le profil choisi la dernière fois est rouvert dès la connexion.
             core.setProfile(id: Self.savedProfile)
             core.setDownloadQuality(quality: downloadQuality)
+            core.setPodcasts(on: podcastsOn) // option éteinte : aucun podcast demandé à Deezer
             // Au lancement, seulement ce qui sert tout de suite : la liste des titres téléchargés seuls (avec un regard sur
             // chaque fichier) est lue juste après, hors du fil principal (voir plus bas).
             downloadedIds = Set(core.downloadedIds())
@@ -1609,6 +1611,7 @@ final class Player {
             try await core.switchProfile(id: p.id)
             // Déconnexion pendant le changement : rien n'est gardé pour le compte suivant.
             guard loggedIn == true else { return }
+            noteEpisodeProgress() // épisode en cours : sa position reste au profil quitté
             Self.savedProfile = p.id
             choosingProfile = false
             profileGeneration += 1
@@ -2901,7 +2904,12 @@ final class Player {
     var removingDownload: Track?
     /// Réglages › Général › Podcasts : podcasts dans la recherche, l'accueil et la Bibliothèque. Éteint par défaut.
     var podcastsOn = UserDefaults.standard.bool(forKey: "podcasts") {
-        didSet { UserDefaults.standard.set(podcastsOn, forKey: "podcasts") }
+        didSet {
+            UserDefaults.standard.set(podcastsOn, forKey: "podcasts")
+            // Accueil relu avec ou sans podcasts : éteints, Deezer met des rangées de musique à leur place.
+            core?.setPodcasts(on: podcastsOn)
+            Task { await loadHome(force: true, quiet: true) }
+        }
     }
     /// Où en est chaque épisode de podcast (ms) ; -1 : écouté jusqu'au bout. Propre au profil.
     var episodeProgress: [Int64: Int] = Dictionary(Player.loadEpisodeProgress(), uniquingKeysWith: { _, b in b })

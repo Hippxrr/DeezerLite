@@ -253,6 +253,8 @@ pub struct DeezerClient {
     date_cache: std::sync::Mutex<std::collections::HashMap<i64, String>>,
     /// Recommandations d'accueil déjà chargées (5 min).
     home_cache: std::sync::Mutex<Option<(u64, std::time::Instant, Vec<catalog::Section>)>>,
+    /// Option Podcasts de l'app (voir `set_podcasts`) : éteinte, aucun podcast n'est demandé à Deezer.
+    podcasts: std::sync::atomic::AtomicBool,
     /// Compte Famille : profil à ouvrir à chaque session (`None` : celui par défaut, le titulaire).
     profile: std::sync::Mutex<Option<u64>>,
     /// Profils du compte, lus sur la session du titulaire (une session rattachée à un profil enfant ne les voit
@@ -278,7 +280,7 @@ impl DeezerClient {
     pub fn new() -> Result<Self> {
         let jar = Arc::new(CookieStoreMutex::default());
         let http = std::sync::RwLock::new(Self::build_http(jar.clone())?);
-        Ok(Self { http, jar, session: RwLock::new(None), refresh_lock: Mutex::new(()), loved_cache: std::sync::Mutex::new(None), loved_fetch: Mutex::new(()), date_cache: std::sync::Mutex::new(std::collections::HashMap::new()), home_cache: std::sync::Mutex::new(None), profile: std::sync::Mutex::new(None), family: std::sync::Mutex::new(None), jwt: std::sync::Mutex::new(None), cover_fixes: std::sync::Mutex::new(std::collections::HashMap::new()), cover_fixes_file: std::sync::Mutex::new(None), cover_misses: std::sync::Mutex::new(std::collections::HashMap::new()), loved_gen: std::sync::atomic::AtomicU64::new(0), renewed: std::sync::Mutex::new(None) })
+        Ok(Self { http, jar, session: RwLock::new(None), refresh_lock: Mutex::new(()), loved_cache: std::sync::Mutex::new(None), loved_fetch: Mutex::new(()), date_cache: std::sync::Mutex::new(std::collections::HashMap::new()), home_cache: std::sync::Mutex::new(None), podcasts: std::sync::atomic::AtomicBool::new(false), profile: std::sync::Mutex::new(None), family: std::sync::Mutex::new(None), jwt: std::sync::Mutex::new(None), cover_fixes: std::sync::Mutex::new(std::collections::HashMap::new()), cover_fixes_file: std::sync::Mutex::new(None), cover_misses: std::sync::Mutex::new(std::collections::HashMap::new()), loved_gen: std::sync::atomic::AtomicU64::new(0), renewed: std::sync::Mutex::new(None) })
     }
 
     fn build_http(jar: Arc<CookieStoreMutex>) -> Result<Client> {

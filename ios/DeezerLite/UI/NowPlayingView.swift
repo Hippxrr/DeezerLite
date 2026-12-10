@@ -125,7 +125,8 @@ struct MiniPlayer: View {
             PlayButton(size: inBar ? 16 : 19)
             // Cœur du titre affiché au centre du carrousel. Avant, celui du lecteur : juste après un glissement, il restait
             // un instant celui du titre d'avant (vide, puis plein en même temps que la suite).
-            if let t = steps.current(player), t.id != 0, !compact {
+            // Épisode de podcast : pas de cœur, lecture / pause va tout à droite (avant, une place vide restait).
+            if let t = steps.current(player), t.id != 0, !t.isEpisode, !compact {
                 // S'efface tout de suite : il ne suit pas le mini-lecteur qui rétrécit.
                 LikeButton(track: t, size: inBar ? 16 : 18, inBar: inBar).frame(width: 36, height: 40)
                     .transition(.opacity.animation(.easeOut(duration: 0.1)))
