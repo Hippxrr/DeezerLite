@@ -600,6 +600,9 @@ struct TabStack<Content: View>: View {
         }
         .onChange(of: player.requestedSection) { _, section in
             guard active, let section else { return }
+            // La Bibliothèque puis cette page, même si elle était déjà ouverte dans l'onglet (Réglages ouverts depuis un
+            // autre onglet). Avant, ajoutée par-dessus : la même page deux fois, et deux retours pour revenir.
+            path = NavigationPath()
             path.append(section)
             player.requestedSection = nil
         }

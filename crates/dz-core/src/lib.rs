@@ -253,7 +253,7 @@ pub fn spawn_player(
         cmd_tx, flow: false, flow_fetching: false,
         api, decryptors, offline, engine, events, changed, snap: snapshot,
         quality: Quality::Flac, shuffle: false, repeat: RepeatMode::Off, original: Vec::new(), rng: seed(), prefetched_idx: None, retries: 0, recover_at: None, queue: Vec::new(), index: 0, infos: HashMap::new(), prefetched: None, enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(), covers_checked: std::collections::HashSet::new(),
-        formats: HashMap::new(), listen: None, restart: false, reload_id: None, end_listen: false, no_listen_for: None, streams: Vec::new(),
+        formats: HashMap::new(), listen: None, restart: false, reload_id: None, loading: None, end_listen: false, no_listen_for: None, streams: Vec::new(),
         context: None, added: std::collections::HashSet::new(),
     };
     tokio::spawn(actor.run(rx, erx));
@@ -301,6 +301,8 @@ struct Actor {
     restart: bool,
     /// Titre rechargé à la même position (coupure réseau, changement de qualité) : la même écoute continue.
     reload_id: Option<i64>,
+    /// Titre confié au moteur et pas encore audible : le départ d'un autre titre, remplacé pendant son ouverture, est ignoré.
+    loading: Option<i64>,
     /// Changement de profil demandé (voir `EndListen`) : l'écoute en cours se termine au prochain relevé.
     end_listen: bool,
     /// Titre dont la suite ne compte pour personne (écoute arrêtée par un changement de profil), jusqu'au titre suivant.
@@ -570,10 +572,11 @@ fn supersedes(cmd: &PlayerCmd) -> bool {
     )
 }
 
-/// Commandes qui peuvent recharger le titre (reprise sur moteur vide, autre qualité) : lentes sur réseau faible, elles
-/// s'effacent devant une demande de lecture (voir `race`).
+/// Commandes qui peuvent recharger le titre (reprise ou retour au début sur moteur vide, autre qualité) : lentes sur réseau
+/// faible, elles s'effacent devant une demande de lecture (voir `race`). Avant, « précédent » en fin de file bloquait le
+/// titre touché ensuite jusqu'à la fin de son rechargement.
 fn reloads(cmd: &PlayerCmd) -> bool {
-    matches!(cmd, PlayerCmd::Resume | PlayerCmd::Quality { .. })
+    matches!(cmd, PlayerCmd::Resume | PlayerCmd::Prev | PlayerCmd::Quality { .. })
 }
 
 /// Attend `work` en lisant les commandes qui arrivent : une demande de lecture (voir `supersedes`) l'abandonne et est
@@ -1414,6 +1417,7 @@ impl Actor {
         };
         self.infos.insert(LOCAL_ID, info);
         self.cancel_streams();
+        self.loading = Some(LOCAL_ID);
         self.engine.load(LOCAL_ID, src, ext, 1.0);
     }
 
@@ -1458,6 +1462,7 @@ impl Actor {
                 // Annulés seulement maintenant que le nouveau titre est prêt : si sa résolution échoue, l'ancien continue.
                 self.cancel_streams();
                 self.streams.extend(r.cancel.map(|c| (id, c)));
+                self.loading = Some(id);
                 self.engine.load(id, r.src, r.ext, norm);
             }
             Err(e) => {
@@ -1558,6 +1563,15 @@ impl Actor {
     async fn on_engine(&mut self, ev: EngineEvent) {
         match ev {
             EngineEvent::TrackStarted { id } => {
+                // Départ d'un titre déjà remplacé (autre titre demandé pendant qu'il s'ouvrait) : ni annoncé, ni suivi par la
+                // file. Avant, il s'affichait à la place du titre demandé et comptait comme son départ (chargement arrêté
+                // avant que le son arrive).
+                if self.loading.is_some_and(|l| l != id) && self.prefetched != Some(id) {
+                    return;
+                }
+                if self.loading == Some(id) {
+                    self.loading = None;
+                }
                 // Nouveau départ du titre (y compris le même, répété) ; un rechargement à la même position n'en est pas un.
                 if self.reload_id.take() != Some(id) {
                     self.restart = true;
@@ -1776,6 +1790,18 @@ fn seed() -> u64 {
 mod tests {
     use super::*;
 
+    /// Départ d'un titre remplacé pendant son ouverture : ignoré (avant, la file y revenait et l'app l'affichait à la place
+    /// du titre demandé) ; celui du titre demandé compte normalement.
+    #[tokio::test]
+    async fn a_replaced_track_starting_late_is_ignored() {
+        let mut a = actor(vec![-1, -2], 1);
+        a.loading = Some(-2);
+        a.on_engine(EngineEvent::TrackStarted { id: -1 }).await;
+        assert_eq!((a.index, a.restart, a.loading), (1, false, Some(-2)));
+        a.on_engine(EngineEvent::TrackStarted { id: -2 }).await;
+        assert_eq!((a.index, a.restart, a.loading), (1, true, None));
+    }
+
     fn actor(queue: Vec<i64>, index: usize) -> Actor {
         let (etx, _erx) = mpsc::unbounded_channel();
         let (ctx, _crx) = mpsc::unbounded_channel();
@@ -1809,6 +1835,7 @@ mod tests {
             listen: None,
             restart: false,
             reload_id: None,
+            loading: None,
             end_listen: false,
             no_listen_for: None,
             streams: Vec::new(),

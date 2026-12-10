@@ -21,6 +21,9 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         var upgrade: Bool?
         /// Qualité demandée (« FLAC »…), notée à la préparation : celle des Réglages peut changer avant la fin.
         var target: String?
+        /// Demandé pour lui-même (« Télécharger » sur le titre) : gardé si une collection qui le contient est supprimée,
+        /// même s'il n'était pas encore préparé.
+        var alone: Bool?
 
         var track: Track {
             Track(id: id, title: title, artist: artist, album: "", durationS: 0, coverUrl: coverURL,
@@ -317,7 +320,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         finishBackgroundEventsIfPossible()
     }
 
-    func enqueue(_ tracks: [Track]) -> [Track] {
+    func enqueue(_ tracks: [Track], alone: Bool = false) -> [Track] {
         storageFull = false // nouvelle demande : on réessaie (de la place a pu être libérée)
         var accepted: [Track] = []
         for track in tracks {
@@ -325,7 +328,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                 if retryFailed(track.id) { accepted.append(track) }
             } else {
                 jobs[track.id] = Job(id: track.id, title: track.title, artist: track.artist,
-                                     coverURL: track.coverUrl, preparedURL: nil, incomingPath: nil)
+                                     coverURL: track.coverUrl, preparedURL: nil, incomingPath: nil, alone: alone ? true : nil)
                 order.append(track.id)
                 accepted.append(track)
             }
@@ -376,6 +379,12 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
 
     func cancel(_ id: Int64) {
         cancel([id])
+    }
+
+    /// Titres sortis d'une collection téléchargée : arrêtés, sauf ceux demandés pour eux-mêmes. Avant, un titre demandé seul
+    /// et pas encore préparé était annulé avec l'album ou la playlist supprimés.
+    func cancelLeftCollection(_ ids: [Int64]) {
+        cancel(ids.filter { jobs[$0]?.alone != true })
     }
 
     func cancel(_ ids: [Int64]) {
@@ -515,7 +524,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         player?.downloadUpdated(DownloadUpdate(id: id, state: .queued, progress: 0, error: nil))
         preparations[id] = Task { [weak self] in
             do {
-                let prepared = try await core.prepareDownload(id: id, replace: job.upgrade == true)
+                let prepared = try await core.prepareDownload(id: id, replace: job.upgrade == true, alone: job.alone == true)
                 guard let self, !Task.isCancelled, self.jobs[id] != nil else {
                     if self?.jobs[id] == nil { core.cancelDownload(id: id) }
                     self?.finishBackgroundEventsIfPossible()

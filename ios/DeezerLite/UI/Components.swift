@@ -677,7 +677,7 @@ private struct TrackMenu: View, Equatable {
             case .queued, .downloading:
                 Button { player.cancelDownload(track.id) } label: { Label(tr("Annuler le téléchargement"), systemImage: "xmark.circle") }
             default:
-                Button { player.download([track]) } label: { Label(tr("Télécharger"), systemImage: "arrow.down.circle") }
+                Button { player.download([track], alone: true) } label: { Label(tr("Télécharger"), systemImage: "arrow.down.circle") }
             }
         }
         if canRemove {

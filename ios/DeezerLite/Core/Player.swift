@@ -366,7 +366,7 @@ final class Player {
         guard let core else { return [] }
         let removed = try await core.downloadCollection(detail: detail)
         // Titres sortis de la collection : leur téléchargement en attente ne finit plus en titre téléchargé seul.
-        if !removed.isEmpty { BackgroundDownloadManager.shared.cancel(removed) }
+        if !removed.isEmpty { BackgroundDownloadManager.shared.cancelLeftCollection(removed) }
         // Relues hors du fil principal : sur le fil principal, l'appui sur « Télécharger » figeait l'app avec une grosse
         // bibliothèque hors ligne (toutes les fiches converties, un contrôle de fichier par titre).
         if refresh { await refreshDownloadsInBackground() } else { scheduleDownloadsRefresh() }
@@ -390,7 +390,8 @@ final class Player {
         // la collection supprimée était recréée puis retéléchargée en entier).
         await editDownloads {
             // Profil changé pendant la requête (la réponse peut être celle de l'autre profil), ou collection retirée.
-            guard gen == self.profileGeneration, self.downloadedCollection(kind: kind, id: id) != nil,
+            // Pendant un changement de profil aussi : le cœur range déjà chez le nouveau, avant que `profileGeneration` change.
+            guard gen == self.profileGeneration, !self.switchingProfile, self.downloadedCollection(kind: kind, id: id) != nil,
                   let missing = try? await self.storeDownloadCollection(fresh, refresh: false) else { return }
             // Sauf ceux annulés ou supprimés à la main (voir `skippedDownloads`).
             let new = missing.filter { self.downloadStates[$0.id] == nil && !self.skippedDownloads.contains($0.id) }
@@ -411,8 +412,11 @@ final class Player {
     /// listes figeaient l'écran à chaque cœur (0,05 à 0,3 s).
     private func addDownloadedTrack(kind: String, id: UInt64, track: Track) {
         guard let core, downloadedCollection(kind: kind, id: id) != nil else { return }
-        let (did, tid) = (Self.downloadId(kind: kind, id: id), track.id)
+        let (did, tid, gen) = (Self.downloadId(kind: kind, id: id), track.id, profileGeneration)
         editDownloads {
+            // Titres aimés (rangés par profil dans le cœur) : profil changé ou en train de changer, le titre irait chez le
+            // nouveau. Avant, aimé juste avant un changement de profil, il s'ajoutait à ses titres aimés téléchargés.
+            guard kind != "loved" || (gen == self.profileGeneration && !self.switchingProfile) else { return }
             do {
                 let added = try await Task.detached(priority: .userInitiated) { try core.addDownloadTrackToCollection(kind: kind, id: did, trackId: tid) }.value
                 await self.refreshDownloadsInBackground()
@@ -427,13 +431,14 @@ final class Player {
 
     private func removeDownloadedTrack(kind: String, id: UInt64, trackId: Int64) {
         guard let core, downloadedCollection(kind: kind, id: id) != nil else { return }
-        let did = Self.downloadId(kind: kind, id: id)
+        let (did, gen) = (Self.downloadId(kind: kind, id: id), profileGeneration)
         editDownloads {
+            guard kind != "loved" || (gen == self.profileGeneration && !self.switchingProfile) else { return } // voir `addDownloadedTrack`
             do {
                 let removed = try await Task.detached(priority: .userInitiated) {
                     try core.removeDownloadTrackFromCollection(kind: kind, id: did, trackId: trackId)
                 }.value
-                if !removed.isEmpty { BackgroundDownloadManager.shared.cancel(removed) }
+                if !removed.isEmpty { BackgroundDownloadManager.shared.cancelLeftCollection(removed) }
                 await self.refreshDownloadsInBackground()
             } catch {
                 self.showToast(tr("La copie hors ligne n'a pas pu être actualisée"), seconds: 4)
@@ -611,7 +616,8 @@ final class Player {
         }
     }
 
-    func download(_ tracks: [Track]) {
+    /// `alone` : « Télécharger » sur un titre (gardé même si une collection qui le contient est supprimée).
+    func download(_ tracks: [Track], alone: Bool = false) {
         // Compte fermé (synchro encore en route pendant la déconnexion) : rien n'est ajouté pour le compte suivant.
         guard core != nil, loggedIn == true, !loggingOut, !tracks.isEmpty else { return }
         // Redemandés par l'utilisateur : de nouveau suivis par la synchro.
@@ -624,7 +630,7 @@ final class Player {
         // plus être relancée.
         let accepted = BackgroundDownloadManager.shared.enqueue(tracks.filter {
             !downloadedIds.contains($0.id) || downloadStates[$0.id]?.state == .failed
-        })
+        }, alone: alone)
         var nextTracks = downloadTracks
         var nextStates = downloadStates
         for track in accepted {
@@ -685,7 +691,7 @@ final class Player {
         return editDownloads {
             do {
                 let ids = try await Task.detached(priority: .userInitiated) { try core.removeDownloadCollection(kind: kind, id: id) }.value
-                BackgroundDownloadManager.shared.cancel(ids)
+                BackgroundDownloadManager.shared.cancelLeftCollection(ids)
                 // Copies hors ligne gardées en mémoire : elles montraient encore la collection supprimée.
                 self.forgetOfflineDetails()
                 await self.refreshDownloadsInBackground()
@@ -1792,8 +1798,9 @@ final class Player {
     /// celle d'un autre compte). Les téléchargements ne sont pas concernés.
     private func forgetAccountCopies() {
         // Plus de compte ouvert : la musique s'arrête et l'écran verrouillé se vide (avant, le son continuait derrière
-        // l'écran de connexion).
-        attempt { try $0.pause() }
+        // l'écran de connexion). File du cœur fermée, pas seulement en pause : avant, l'ancien titre annoncé juste après
+        // (session refusée pendant « suivant ») ou un « suivant » de l'écran verrouillé la relançait derrière cet écran.
+        attempt { try $0.closePlayer() }
         status = Status(playing: false, positionMs: 0, durationMs: 0)
         loading = false
         isFlow = false
@@ -2435,6 +2442,9 @@ final class Player {
     func pause() {
         resumePolicy.userDecided()
         defer { saveLastSession() } // position de la pause gardée pour la reprise au lancement
+        // Titre encore en chargement : il arrivera en pause, sans départ du son à attendre. Avant, la roue tournait jusqu'à
+        // 20 s à la place du bouton lecture (écouteurs retirés, pause de l'écran verrouillé…).
+        if loading { loadingTimeout?.cancel(); loading = false }
         attempt { try $0.pause() }
         refreshStatus()
     }
@@ -2481,6 +2491,9 @@ final class Player {
             return
         }
         activateOutput()
+        // Flow encore en chargement, abandonné pour un titre de la file d'avant : plus marqué Flow. Avant, il le restait
+        // pendant tout l'album (répétition et aléatoire cachés, « suivant » toujours actif, la carte Flow mettait en pause).
+        if current?.id == 0 { isFlow = beforeFlow?.isFlow ?? false }
         current = queue[target]
         shownIndex = target
         startLoading()
@@ -3095,6 +3108,7 @@ final class Player {
         activateOutput()
         // Le titre touché devient celui attendu (le « suivant » d'après part de lui, ses annonces s'affichent).
         endSkipBurst()
+        if current?.id == 0 { isFlow = beforeFlow?.isFlow ?? false } // Flow en chargement abandonné (voir `skip`)
         if queue.indices.contains(index) {
             current = queue[index]
             shownIndex = index

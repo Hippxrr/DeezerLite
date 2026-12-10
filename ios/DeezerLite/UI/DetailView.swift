@@ -177,8 +177,10 @@ struct DetailView: View {
         }
     }
 
+    /// Titres aimés et page MP3 : le nom choisi sur ce téléphone. Avant, la page MP3 chargée reprenait « MP3 » (le nom
+    /// donné par le cœur) dans la barre, le bouton retour et les questions de téléchargement.
     private var pageTitle: String {
-        route == .loved ? player.lovedTitle : detail?.title ?? title
+        route == .loved ? player.lovedTitle : route.isMp3 ? player.mp3Title : detail?.title ?? title
     }
 
     /// D'où partent les lectures de la page (voir `playFrom`) ; titres aimés : leur playlist Deezer. Les autres pages

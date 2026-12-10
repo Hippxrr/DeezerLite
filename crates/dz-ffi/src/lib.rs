@@ -1258,7 +1258,8 @@ impl Core {
     }
 
     /// `replace` : titre déjà téléchargé, retéléchargé dans la qualité choisie (Réglages › Qualité, mise à jour).
-    pub async fn prepare_download(&self, id: i64, replace: bool) -> Result<PreparedDownload, CoreError> {
+    /// `alone` : demandé pour lui-même (« Télécharger » sur le titre), voir `pinned` plus bas.
+    pub async fn prepare_download(&self, id: i64, replace: bool, alone: bool) -> Result<PreparedDownload, CoreError> {
         if !replace && self.offline.contains(id) {
             return Err(CoreError::Api("titre déjà téléchargé".into()));
         }
@@ -1297,9 +1298,11 @@ impl Core {
         info.quality = Some(dz_api::format_label(&media.format));
         info.track_token = None;
         let url = media.url;
-        // Demandé hors de toute collection téléchargée : téléchargé pour lui-même, il reste si une collection qui le
-        // contient est supprimée plus tard (une collection enregistre sa liste avant de lancer ses titres).
-        let pinned = !self.offline.in_collection(id);
+        // Demandé pour lui-même, ou hors de toute collection téléchargée : il reste si une collection qui le contient est
+        // supprimée plus tard (une collection enregistre sa liste avant de lancer ses titres). Avant, seul ce dernier cas
+        // comptait : un titre demandé seul puis compris dans un album téléchargé avant sa préparation (file occupée, Wi-Fi
+        // seulement) était supprimé avec l'album.
+        let pinned = alone || !self.offline.in_collection(id);
         let pending = PendingDownload { info, url: url.clone(), stream_id, ext, encrypted, pinned };
         self.offline.save_pending(pending).map_err(|e| CoreError::Api(e.to_string()))?;
         Ok(PreparedDownload { id, url, quality: wanted.into() })
@@ -1770,6 +1773,12 @@ impl Core {
 
     pub fn pause(&self) -> Result<(), CoreError> {
         self.player.pause().map_err(|_| CoreError::Player)
+    }
+
+    /// Ferme la file du lecteur (session expirée). Avant, il n'était qu'en pause : un « suivant » (écran verrouillé,
+    /// écouteurs) ou une annonce arrivée après coup relançait l'ancienne file derrière l'écran de connexion.
+    pub fn close_player(&self) -> Result<(), CoreError> {
+        self.player.send(PlayerCmd::Close).map_err(|_| CoreError::Player)
     }
 
     pub fn resume(&self) -> Result<(), CoreError> {

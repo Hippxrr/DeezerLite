@@ -330,6 +330,8 @@ impl DeezerClient {
         if !valid {
             return Err(DeezerError::InvalidArl);
         }
+        // Même arl qu'avant (vérification de la session, relance) : rien de l'ancien compte à oublier.
+        let same = self.jar.lock().ok().is_some_and(|s| s.get("deezer.com", "/", "arl").is_some_and(|c| c.value() == arl));
         let url = Url::parse("https://www.deezer.com")?;
         let raw = format!("arl={arl}; Domain=.deezer.com; Path=/; Secure; HttpOnly");
         let cookie = reqwest_cookie_store::RawCookie::parse(raw)
@@ -341,6 +343,13 @@ impl DeezerClient {
             .map_err(|e| DeezerError::Cookie(e.to_string()))?;
         // Nouvel arl (connexion après une session expirée) : l'ancien cookie de session ne doit pas être repris.
         self.forget_sid();
+        // Autre arl : profils Famille de l'ancien relus avec le nouveau. Avant, ceux du compte d'avant restaient, et la
+        // connexion à un autre compte après une session expirée échouait (« profil pas accessible ») jusqu'au relancement.
+        if !same {
+            if let Ok(mut f) = self.family.lock() {
+                *f = None;
+            }
+        }
         Ok(())
     }
 
@@ -1434,6 +1443,18 @@ mod tests {
         assert!(gw_error(&json!([])).is_none());
         assert!(gw_error(&json!({})).is_none());
         assert!(gw_error(&Value::Null).is_none());
+    }
+
+    /// Profils Famille gardés pour le même arl (vérification de la session), oubliés pour un autre (autre compte).
+    #[tokio::test]
+    async fn family_list_is_forgotten_only_for_another_arl() {
+        let c = DeezerClient::new().unwrap();
+        c.set_arl("compteA").unwrap();
+        *c.family.lock().unwrap() = Some(Vec::new());
+        c.set_arl("compteA").unwrap();
+        assert!(c.family.lock().unwrap().is_some());
+        c.set_arl("compteB").unwrap();
+        assert!(c.family.lock().unwrap().is_none());
     }
 
     #[tokio::test]
