@@ -21,6 +21,8 @@ pub struct LyricLine {
 /// Dernière sortie d'un artiste (en tête de la recherche) : la plus récente où il est artiste principal, singles compris.
 const PIPE_ARTIST_LATEST: &str = "query ArtistLatest($artistId: String!) { artist(artistId: $artistId) { albums(first: 1, order: RELEASE_DATE, roles: [MAIN], mode: ALL) { edges { node { id displayTitle releaseDate type subtypes { isCompilation } cover { md5 } } } } } }";
 
+/// « Écouté récemment » du site de Deezer : seulement le type et le numéro de chaque élément (voir `add_flow_to_recent`).
+const PIPE_RECENT: &str = "query RecentlyPlayed { me { recentlyPlayed(first: 40) { edges { node { __typename ... on Album { id } ... on Artist { id } ... on Playlist { id } ... on Podcast { id } ... on FlowConfig { id } } } } } }";
 const PIPE_LYRICS: &str = "query TrackLyrics($trackId: String!) { track(trackId: $trackId) { id lyrics { id text copyright synchronizedLines { line milliseconds } } } }";
 
 /// Titres aimés coupés par le réseau en cours de route (message traduit par les apps).
@@ -243,6 +245,38 @@ fn page_item_card(item: &Value, uid: u64) -> Option<Card> {
         }
         _ => None,
     }
+}
+
+/// « Écouté récemment » : Flow, que la page d'accueil de Deezer n'y met jamais (son site, si), à la même place que sur le
+/// site : devant le premier élément qui le suit là-bas et que la rangée contient. Les Flow à thème (Chill…) sont laissés
+/// de côté : l'app ne sait pas les lancer.
+fn add_flow_to_recent(sections: &mut [Section], recent: &Value) {
+    let Some(sec) = sections.iter_mut().find(|s| s.kind == "recent") else { return };
+    let nodes: Vec<&Value> = recent
+        .pointer("/me/recentlyPlayed/edges")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|e| e.get("node")).collect())
+        .unwrap_or_default();
+    let Some(at) = nodes.iter().position(|n| vs(n, "__typename") == "FlowConfig" && vs(n, "id") == "default") else { return };
+    if sec.items.iter().any(|c| c.kind == "flow") {
+        return;
+    }
+    let pos = nodes[at + 1..]
+        .iter()
+        .find_map(|n| {
+            let kind = match vs(n, "__typename").as_str() {
+                "Album" => "album",
+                "Artist" => "artist",
+                "Playlist" => "playlist",
+                "Podcast" => "podcast",
+                _ => return None,
+            };
+            let id: u64 = vs(n, "id").parse().ok()?;
+            sec.items.iter().position(|c| c.kind == kind && c.id == id)
+        })
+        .unwrap_or(sec.items.len());
+    let flow = Card { kind: "flow", id: 0, title: "Flow".into(), subtitle: String::new(), cover_url: None, owned: false, date: String::new(), group: "", key: String::new() };
+    sec.items.insert(pos, flow);
 }
 
 fn parse_sections(v: &Value, uid: u64) -> Vec<Section> {
@@ -725,8 +759,26 @@ impl DeezerClient {
                 }
             }
         }
-        let v = self.page("home").await?;
-        let sections = parse_sections(&v, uid);
+        // « Écouté récemment » du site (pour Flow) demandé en même temps que l'accueil, jamais attendu longtemps : au plus
+        // 0,3 s de plus que l'accueil ; trop lent ou en échec, l'accueil s'affiche sans Flow dans la rangée.
+        let recent = self.pipe("RecentlyPlayed", PIPE_RECENT, json!({}));
+        let page = self.page("home");
+        tokio::pin!(recent, page);
+        let mut early = None;
+        let v = loop {
+            tokio::select! {
+                r = &mut recent, if early.is_none() => early = Some(r.ok()),
+                v = &mut page => break v?,
+            }
+        };
+        let recent = match early {
+            Some(r) => r,
+            None => tokio::time::timeout(std::time::Duration::from_millis(300), recent).await.ok().and_then(Result::ok),
+        };
+        let mut sections = parse_sections(&v, uid);
+        if let Some(r) = recent {
+            add_flow_to_recent(&mut sections, &r);
+        }
         if let Ok(mut g) = self.home_cache.lock() {
             *g = Some((uid, std::time::Instant::now(), sections.clone()));
         }
@@ -1598,6 +1650,26 @@ mod artist_tests {
 #[cfg(test)]
 mod reco_tests {
     use super::*;
+
+    #[test]
+    fn flow_goes_where_deezer_puts_it() {
+        let card = |kind: &'static str, id: u64| Card { kind, id, title: String::new(), subtitle: String::new(), cover_url: None, owned: false, date: String::new(), group: "", key: String::new() };
+        let mut secs = vec![Section { kind: "recent", title: "Écouté récemment".into(), items: vec![card("playlist", 1), card("artist", 2), card("album", 3)] }];
+        // Ordre réel du site : playlist, podcast (absent de la rangée), artiste, Flow, album.
+        let r = json!({ "me": { "recentlyPlayed": { "edges": [
+            { "node": { "__typename": "Playlist", "id": "1" } }, { "node": { "__typename": "Podcast", "id": "9" } },
+            { "node": { "__typename": "Artist", "id": "2" } }, { "node": { "__typename": "FlowConfig", "id": "default" } },
+            { "node": { "__typename": "Album", "id": "3" } } ] } } });
+        add_flow_to_recent(&mut secs, &r);
+        assert_eq!(secs[0].items.iter().map(|c| c.kind).collect::<Vec<_>>(), ["playlist", "artist", "flow", "album"]);
+        add_flow_to_recent(&mut secs, &r); // une seule fois
+        assert_eq!(secs[0].items.len(), 4);
+        // Flow à thème seulement, ou rien du site : la rangée ne change pas.
+        let mut other = vec![Section { kind: "recent", title: String::new(), items: vec![card("album", 3)] }];
+        add_flow_to_recent(&mut other, &json!({ "me": { "recentlyPlayed": { "edges": [ { "node": { "__typename": "FlowConfig", "id": "mood-chill" } } ] } } }));
+        add_flow_to_recent(&mut other, &Value::Null);
+        assert_eq!(other[0].items.len(), 1);
+    }
 
     #[test]
     fn categorises_sections() {

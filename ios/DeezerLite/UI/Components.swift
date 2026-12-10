@@ -848,12 +848,17 @@ struct CardView: View {
 
     var body: some View {
         Button {
+            // Flow (« Écouté récemment ») : lancé ou mis en pause, comme sa carte de l'accueil.
+            if card.kind == "flow" { player.tapFlow(); return }
             onOpen?(card)
             openCard(card, route: openRoute, genre: openGenre)
         } label: {
             VStack(alignment: card.kind == "artist" ? .center : .leading, spacing: 8) {
                 // Pas d'ombre : dans une rangée qui défile, chaque ombre coûte un rendu à part.
-                if let url = player.coverURL(card) {
+                if card.kind == "flow" {
+                    FlowArt(side: side, radius: Theme.radius)
+                        .overlay(alignment: .top) { FlowPulse(side: side).frame(width: side, height: side) }
+                } else if let url = player.coverURL(card) {
                     CoverView(url: url, side: side, radius: Theme.radius, round: card.kind == "artist")
                         .overlay(alignment: .topLeading) { if MixTitle.wanted(card, url) { MixTitle(title: card.title, side: side) } }
                 } else if card.kind == "loved" {
@@ -1172,10 +1177,11 @@ struct CardRow: View {
 struct FlowArt: View {
     @Environment(Player.self) private var player
     var side: CGFloat = 64
+    var radius: CGFloat = 10
 
     var body: some View {
         if let url = player.flowCover {
-            CoverView(url: url, side: side, radius: 10)
+            CoverView(url: url, side: side, radius: radius)
         } else {
             wave
         }
@@ -1186,7 +1192,7 @@ struct FlowArt: View {
             .font(.system(size: side * 0.38, weight: .semibold))
             .foregroundStyle(Theme.onAccent)
             .frame(width: side, height: side)
-            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(Theme.accent, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 }
 
