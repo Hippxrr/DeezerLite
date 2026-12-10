@@ -420,6 +420,14 @@ struct TrackRow: View {
     /// Sous ce déplacement, un « glissement » terminé est en fait un appui où le doigt a un peu bougé.
     private static let tapSlop: CGFloat = 16
 
+    /// « Lire à partir de » (menu) : seulement dans une liste de plusieurs titres, et pas dans la recherche (un titre y est
+    /// lancé seul, suivi de son mix).
+    private var playFromAction: (() -> Void)? {
+        guard list.count > 1, !thenMix else { return nil }
+        let (owner, tracks, at, from) = (player, list, index, playFrom)
+        return { owner.continueFrom(tracks, at: at, from: from) }
+    }
+
     private func activate() {
         guard !blocked else { return }
         onPlay?()
@@ -579,36 +587,23 @@ struct TrackRow: View {
                       canRemove: onRemove != nil,
                       onRemove: { onRemove?() },
                       onOpenAlbum: openAlbum,
-                      onOpenArtist: openArtist)
+                      onOpenArtist: openArtist,
+                      onPlayFrom: playFromAction)
                 .equatable()
         } preview: {
-            // Aperçu de l'appui long, comme Apple Music : grande pochette, titre en entier (deux lignes), artiste et album,
-            // sur une carte opaque. Avant, la ligne recopiée telle quelle (petite pochette, titre coupé).
             // Pochette de 80 points : la même image que celle de la ligne (250 px), déjà en mémoire, affichée tout de
             // suite. Plus grande, il fallait en charger une autre, et l'aperçu restait parfois sans pochette.
-            HStack(spacing: 14) {
-                CoverView(url: rowCover(isCurrent: isCurrent), side: 80, radius: 10)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(track.title).font(.headline).lineLimit(2)
-                    Text(blocked ? unavailableLabel : track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                    if !track.album.isEmpty, !blocked {
-                        Text(track.album).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(14)
-            // Largeur fixe : posée à sa taille idéale, la carte gardait le titre sur une ligne, plus large qu'elle.
-            .frame(width: UIScreen.main.bounds.width - 48, alignment: .leading)
-            .background(Color(uiColor: .secondarySystemBackground))
+            TrackMenuPreview(cover: rowCover(isCurrent: isCurrent), title: track.title,
+                             subtitle: blocked ? unavailableLabel : track.artist, album: blocked ? "" : track.album)
         }
         .task(id: track.id) { player.observeDownloads(downloadStatus, for: track.id) }
     }
 }
 
 /// Menu de l'appui long sur un titre. Ses actions passent par `Player` (rien ne dépend de l'état de la ligne au moment
-/// où il a été construit) ; il n'est reconstruit que si ce qu'il affiche change vraiment.
-private struct TrackMenu: View, Equatable {
+/// où il a été construit) ; il n'est reconstruit que si ce qu'il affiche change vraiment. Ordre, boutons du haut et traits :
+/// ceux choisis dans les Réglages (voir `TrackMenuLayout`).
+struct TrackMenu: View, Equatable {
     /// Ce que le menu affiche, en valeurs simples : c'est la seule chose comparée.
     private struct Key: Equatable, Sendable {
         let trackId: Int64
@@ -618,12 +613,14 @@ private struct TrackMenu: View, Equatable {
         let state: Int8
         let liked: Bool
         let canRemove: Bool
+        let canPlayFrom: Bool
         /// MP3 importé : nom, artiste et album (renommable, même numéro) ; sinon vide. Sans eux, le menu gardait l'ancien
         /// nom après un renommage et « Modifier… » renvoyait l'ancien nom à Deezer.
         let names: String
     }
 
     @Environment(Player.self) private var player
+    @AppStorage(TrackMenuLayout.storageKey) private var layoutRaw = TrackMenuLayout.standard.raw
     private let key: Key
     let track: Track
     let downloaded: Bool
@@ -633,9 +630,12 @@ private struct TrackMenu: View, Equatable {
     let onRemove: () -> Void
     let onOpenAlbum: () -> Void
     let onOpenArtist: (ArtistRef) -> Void
+    /// « Lire à partir de » : seulement dans une liste de plusieurs titres (album, playlist…).
+    let onPlayFrom: (() -> Void)?
 
     init(track: Track, downloaded: Bool, downloadState: DownloadState?, liked: Bool, canRemove: Bool,
-         onRemove: @escaping () -> Void, onOpenAlbum: @escaping () -> Void, onOpenArtist: @escaping (ArtistRef) -> Void) {
+         onRemove: @escaping () -> Void, onOpenAlbum: @escaping () -> Void, onOpenArtist: @escaping (ArtistRef) -> Void,
+         onPlayFrom: (() -> Void)? = nil) {
         self.track = track
         self.downloaded = downloaded
         self.downloadState = downloadState
@@ -644,70 +644,173 @@ private struct TrackMenu: View, Equatable {
         self.onRemove = onRemove
         self.onOpenAlbum = onOpenAlbum
         self.onOpenArtist = onOpenArtist
+        self.onPlayFrom = onPlayFrom
         let state: Int8 = switch downloadState {
         case .queued, .downloading: 1
         case .failed: 2
         default: 0
         }
         key = Key(trackId: track.id, albumId: track.albumId, downloaded: downloaded, state: state, liked: liked, canRemove: canRemove,
-                  names: track.id < 0 ? "\(track.title)|\(track.artist)|\(track.album)" : "")
+                  canPlayFrom: onPlayFrom != nil, names: track.id < 0 ? "\(track.title)|\(track.artist)|\(track.album)" : "")
     }
 
     nonisolated static func == (a: TrackMenu, b: TrackMenu) -> Bool {
         a.key == b.key
     }
 
-    var body: some View {
-        // Pas encore sorti ou retiré, et pas téléchargé : ni file ni téléchargement, Deezer le refuse (voir `Player.blocked`).
-        // Avant, proposés quand même : la lecture s'arrêtait dessus, le téléchargement échouait. « Ajouter à la file » (en fin
-        // de file) retiré : « Lire ensuite » suffit.
-        if !track.unavailable || downloaded {
-            Button { player.queueAdd([track], next: true) } label: { Label(tr("Lire ensuite"), systemImage: "text.line.first.and.arrowtriangle.forward") }
+    /// Icône rouge d'une action qui supprime : dans les menus, iOS la teintait sinon à la couleur de l'app (texte rouge,
+    /// poubelle bleue).
+    private static func red(_ symbol: String) -> Image {
+        Image(uiImage: (UIImage(systemName: symbol) ?? UIImage()).withTintColor(.systemRed, renderingMode: .alwaysOriginal))
+    }
+
+    /// L'action a-t-elle un sens pour ce titre ? Pas encore sorti ou retiré, et pas téléchargé : ni file ni téléchargement,
+    /// Deezer le refuse (voir `Player.blocked`).
+    private func visible(_ action: TrackMenuAction) -> Bool {
+        switch action {
+        case .playNext: !track.unavailable || downloaded
+        case .playFrom: onPlayFrom != nil && (!track.unavailable || downloaded)
+        case .download: downloaded || !track.unavailable
+        case .share: track.shareURL != nil
+        case .album: track.albumId != 0
+        case .artist: !track.artistLinks.isEmpty
+        case .playlist, .like, .credits: true
         }
-        Button { player.playlistTrack = track } label: { Label(tr("Ajouter à une playlist"), systemImage: "text.badge.plus") }
-        if downloaded {
-            Button(role: .destructive) { player.removeDownload(track.id) } label: { Label(tr("Supprimer le téléchargement"), systemImage: "trash") }
-        } else if !track.unavailable {
-            switch downloadState {
-            case .failed:
-                Button { player.download([track]) } label: { Label(tr("Réessayer"), systemImage: "arrow.clockwise") }
-                Button(role: .destructive) { player.cancelDownload(track.id) } label: {
-                    Label(tr("Annuler le téléchargement"), systemImage: "xmark.circle")
-                }
-            case .queued, .downloading:
-                Button { player.cancelDownload(track.id) } label: { Label(tr("Annuler le téléchargement"), systemImage: "xmark.circle") }
-            default:
-                Button { player.download([track], alone: true) } label: { Label(tr("Télécharger"), systemImage: "arrow.down.circle") }
+    }
+
+    var body: some View {
+        let layout = TrackMenuLayout(raw: layoutRaw)
+        let top = layout.top.filter(visible)
+        let list = layout.shownList(visible)
+        // Boutons côte à côte en haut du menu, comme dans Musique.
+        if !top.isEmpty {
+            ControlGroup {
+                ForEach(top) { item($0, compact: true) }
             }
         }
+        ForEach(list.indices, id: \.self) { i in
+            if let action = list[i] { item(action, compact: false) } else { Divider() }
+        }
+        // Propre à ce titre, toujours en bas, à part : retrait de la playlist, MP3 importé.
+        if canRemove || track.id < 0 {
+            Divider()
+        }
         if canRemove {
-            Button(role: .destructive, action: onRemove) { Label(tr("Retirer de la playlist"), systemImage: "minus.circle") }
+            Button(role: .destructive, action: onRemove) { Label { Text(tr("Retirer de la playlist")) } icon: { Self.red("minus.circle") } }
         }
         if track.id < 0 {
             // MP3 importé sur le compte.
             Button {
                 player.mp3Editor = Mp3Edit(track: track, file: nil, fileName: "", title: track.title, artist: track.artist, album: track.album)
             } label: { Label(tr("Modifier…"), systemImage: "pencil") }
-            Button(role: .destructive) { player.deletingMp3 = track } label: { Label(tr("Supprimer du compte…"), systemImage: "trash") }
+            Button(role: .destructive) { player.deletingMp3 = track } label: { Label { Text(tr("Supprimer du compte…")) } icon: { Self.red("trash") } }
         }
-        Button { player.creditsTrack = track } label: { Label(tr("Voir les crédits"), systemImage: "person.2") }
-        ShareTrackButton(track: track)
-        Button { player.setLiked(track, !liked) } label: {
-            Label(liked ? tr("Retirer des titres aimés") : tr("J'aime"), systemImage: liked ? "heart.slash" : "heart")
+    }
+
+    /// `compact` : bouton du haut (titre court, une seule action).
+    @ViewBuilder
+    private func item(_ action: TrackMenuAction, compact: Bool) -> some View {
+        switch action {
+        case .playNext:
+            Button { player.queueAdd([track], next: true) } label: { Label(tr("Lire ensuite"), systemImage: action.icon) }
+        case .playFrom:
+            Button { onPlayFrom?() } label: { Label(tr("Lire à partir de"), systemImage: action.icon) }
+        case .playlist:
+            Button { player.playlistTrack = track } label: { Label(compact ? tr("Playlist") : tr("Ajouter à une playlist"), systemImage: action.icon) }
+        case .download:
+            downloadItems(compact: compact)
+        case .like:
+            Button { player.setLiked(track, !liked) } label: {
+                Label(liked ? (compact ? tr("Retirer") : tr("Retirer des titres aimés")) : tr("J'aime"), systemImage: liked ? "heart.slash" : "heart")
+            }
+        case .credits:
+            Button { player.creditsTrack = track } label: { Label(compact ? tr("Crédits") : tr("Voir les crédits"), systemImage: action.icon) }
+        case .share:
+            ShareTrackButton(track: track)
+        case .album:
+            Button(action: onOpenAlbum) { Label(compact ? tr("Album") : tr("Aller à l'album"), systemImage: action.icon) }
+        case .artist:
+            let artists = track.artistLinks
+            if artists.count == 1, let a = artists.first {
+                Button { onOpenArtist(a) } label: { Label(tr("Aller à l'artiste"), systemImage: action.icon) }
+            } else if artists.count > 1 {
+                // Feat : un sous-menu avec chaque artiste crédité.
+                Menu {
+                    ForEach(artists, id: \.id) { a in
+                        Button { onOpenArtist(a) } label: { Text(a.name) }
+                    }
+                } label: { Label(tr("Aller à l'artiste"), systemImage: action.icon) }
+            }
         }
-        if track.albumId != 0 {
-            Button(action: onOpenAlbum) { Label(tr("Aller à l'album"), systemImage: "square.stack") }
-        }
-        let artists = track.artistLinks
-        if artists.count == 1, let a = artists.first {
-            Button { onOpenArtist(a) } label: { Label(tr("Aller à l'artiste"), systemImage: "music.mic") }
-        } else if artists.count > 1 {
-            // Feat : un sous-menu avec chaque artiste crédité.
-            Menu {
-                ForEach(artists, id: \.id) { a in
-                    Button { onOpenArtist(a) } label: { Text(a.name) }
+    }
+
+    @ViewBuilder
+    private func downloadItems(compact: Bool) -> some View {
+        if downloaded {
+            // Confirmé avant (voir `Player.removingDownload`) : avant, supprimé dès l'appui.
+            Button(role: .destructive) { player.removingDownload = track } label: {
+                Label { Text(compact ? tr("Supprimer") : tr("Supprimer le téléchargement")) } icon: { Self.red("trash") }
+            }
+        } else if !track.unavailable {
+            switch downloadState {
+            case .failed:
+                Button { player.download([track]) } label: { Label(tr("Réessayer"), systemImage: "arrow.clockwise") }
+                if !compact {
+                    Button(role: .destructive) { player.cancelDownload(track.id) } label: {
+                        Label { Text(tr("Annuler le téléchargement")) } icon: { Self.red("xmark.circle") }
+                    }
                 }
-            } label: { Label(tr("Aller à l'artiste"), systemImage: "music.mic") }
+            case .queued, .downloading:
+                Button { player.cancelDownload(track.id) } label: {
+                    Label(compact ? tr("Annuler") : tr("Annuler le téléchargement"), systemImage: "xmark.circle")
+                }
+            default:
+                Button { player.download([track], alone: true) } label: { Label(tr("Télécharger"), systemImage: "arrow.down.circle") }
+            }
+        }
+    }
+}
+
+/// Aperçu de l'appui long sur un titre, comme Musique : grande pochette, titre en entier (deux lignes), artiste et album,
+/// sur une carte opaque. Avant, la ligne recopiée telle quelle (petite pochette, titre coupé).
+struct TrackMenuPreview: View {
+    let cover: String?
+    let title: String
+    let subtitle: String
+    var album = ""
+
+    var body: some View {
+        HStack(spacing: 14) {
+            MenuPreviewCover(url: cover)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline).lineLimit(2)
+                Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                if !album.isEmpty {
+                    Text(album).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        // Largeur fixe : posée à sa taille idéale, la carte gardait le titre sur une ligne, plus large qu'elle.
+        .frame(width: UIScreen.main.bounds.width - 48, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemBackground))
+    }
+}
+
+/// Pochette de l'aperçu, relue dans le cache des pochettes au moment où le menu s'ouvre. Avant, l'aperçu reprenait l'état
+/// de sa pochette au premier affichage de la ligne : pour un titre jamais lancé, sa pochette n'était pas encore chargée,
+/// et la case restait grise (alors que la ligne, elle, l'affichait).
+private struct MenuPreviewCover: View {
+    let url: String?
+
+    var body: some View {
+        if let url, let image = CoverLoader.shared.anyCached(url: url) {
+            Image(uiImage: image).resizable().scaledToFill()
+                .frame(width: 80, height: 80)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        } else {
+            CoverView(url: url, side: 80, radius: 10)
         }
     }
 }

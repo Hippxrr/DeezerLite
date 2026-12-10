@@ -591,6 +591,13 @@ struct SettingsView: View {
                 toggle("magnifyingglass.circle", tr("Recherche à part"), $tabBarSearchApart)
             }
         }
+        // Appui long sur un titre : boutons du haut, ordre, traits, actions masquées.
+        group(tr("Menu des titres")) {
+            NavigationLink { TrackMenuSettingsView() } label: {
+                row("contextualmenu.and.cursorarrow", tr("Personnaliser le menu")) { chevron }
+            }
+            .buttonStyle(.plain)
+        }
         group(tr("Grand lecteur")) {
             toggle("photo", tr("Pochette pleine largeur"), $fullBleedCover)
             // Hauteur de la pochette pleine largeur : entière (carrée, prolongée par son reflet) ou haute jusqu'au titre. Avant,

@@ -12,12 +12,25 @@ struct HistoryEntry: Codable, Hashable {
     var title: String?
     var subtitle: String?
     var coverUrl: String?
+    /// Album et artiste du titre (menu de l'appui long : « Aller à l'album », « Aller à l'artiste ») ; absents des entrées
+    /// gardées avant leur ajout.
+    var album: String?
+    var albumId: UInt64?
+    var artistId: UInt64?
     var card: Pin?
 
     static func query(_ q: String) -> HistoryEntry { HistoryEntry(kind: .query, query: q) }
 
     static func track(_ t: Track) -> HistoryEntry {
-        HistoryEntry(kind: .track, trackId: t.id, title: t.title, subtitle: t.artist, coverUrl: t.coverUrl)
+        HistoryEntry(kind: .track, trackId: t.id, title: t.title, subtitle: t.artist, coverUrl: t.coverUrl,
+                     album: t.album, albumId: t.albumId, artistId: t.artistId)
+    }
+
+    /// Le titre, pour son menu d'appui long (sa fiche complète est redemandée par le cœur au besoin).
+    var track: Track? {
+        guard kind == .track, let id = trackId else { return nil }
+        return Track(id: id, title: title ?? "", artist: subtitle ?? "", album: album ?? "", durationS: 0, coverUrl: coverUrl,
+                     quality: nil, artistId: artistId ?? 0, albumId: albumId ?? 0, addedAt: nil, releaseDate: nil, artists: [])
     }
 
     static func card(_ c: Card) -> HistoryEntry { HistoryEntry(kind: .card, card: Pin(c)) }

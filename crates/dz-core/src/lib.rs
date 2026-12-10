@@ -62,6 +62,9 @@ pub enum PlayerCmd {
     CoverFixed { id: i64, cover: String },
     /// Ajoute à la fin de la file, ou juste après le titre en cours (`next`).
     QueueAdd { tracks: Vec<TrackInfo>, next: bool },
+    /// « Lire à partir de » : le titre en cours continue, puis `tracks` dans l'ordre (la suite de la file est remplacée),
+    /// lancés depuis `context`.
+    ContinueWith { tracks: Vec<TrackInfo>, context: Option<ListenContext> },
     QueueRemove { index: usize },
     QueueMove { from: usize, to: usize },
     QueuePlay { index: usize },
@@ -935,6 +938,38 @@ impl Actor {
                 self.emit_edit(QueueEdit::Insert { at, tracks: added, index: self.index });
                 self.enrich_ahead(); // titres ajoutés (suite du Flow, ajout à la file)
             }
+            PlayerCmd::ContinueWith { tracks, context } => {
+                if tracks.is_empty() {
+                    return;
+                }
+                if self.queue.is_empty() {
+                    return Box::pin(self.on_cmd(PlayerCmd::PlayQueue { tracks, index: 0, context })).await;
+                }
+                let cur = self.queue[self.index.min(self.queue.len() - 1)];
+                // L'écoute en cours garde le contexte noté à son départ ; les suivantes viennent de cette page.
+                self.context = context;
+                if let Ok(mut s) = self.snap.lock() {
+                    s.context = self.context.clone();
+                }
+                self.added.clear();
+                self.set_flow(false);
+                self.queue = std::iter::once(cur).chain(tracks.iter().map(|t| t.id)).collect();
+                self.index = 0;
+                self.original.clear();
+                // Aléatoire : le titre choisi passe quand même juste après, le reste est mélangé.
+                if self.shuffle && self.queue.len() > 2 {
+                    self.original = self.queue.clone();
+                    for i in (3..self.queue.len()).rev() {
+                        let j = 2 + (self.next_random() % (i as u64 - 1)) as usize;
+                        self.queue.swap(i, j);
+                    }
+                }
+                self.forget_old_infos();
+                self.seed_infos(tracks);
+                self.reset_prefetch();
+                self.emit_queue();
+                self.enrich_ahead();
+            }
             PlayerCmd::QueueRemove { index } => {
                 // Le titre en cours ne se retire pas (on passerait au suivant avec « suivant »).
                 if index >= self.queue.len() || index == self.index {
@@ -1789,6 +1824,23 @@ fn seed() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// « Lire à partir de » : le titre en cours reste, la suite devient la liste choisie, dans l'ordre (ou mélangée après le
+    /// titre choisi en aléatoire).
+    #[tokio::test]
+    async fn continue_with_keeps_the_current_track_and_replaces_what_follows() {
+        let mut a = actor(vec![-1, -2, -3], 1);
+        a.on_cmd(PlayerCmd::ContinueWith { tracks: vec![track(-7), track(-8)], context: None }).await;
+        assert_eq!((a.queue.clone(), a.index), (vec![-2, -7, -8], 0));
+        let mut a = actor(vec![-1, -2], 0);
+        a.shuffle = true;
+        a.on_cmd(PlayerCmd::ContinueWith { tracks: (5..30).map(|i| track(-i)).collect(), context: None }).await;
+        assert_eq!((a.queue[0], a.queue[1], a.queue.len()), (-1, -5, 26));
+        let mut rest = a.queue[2..].to_vec();
+        rest.sort_unstable_by(|x, y| y.cmp(x));
+        assert_eq!(rest, (6..30).map(|i| -i).collect::<Vec<_>>());
+        assert_eq!(a.original, std::iter::once(-1).chain((5..30).map(|i| -i)).collect::<Vec<_>>());
+    }
 
     /// Départ d'un titre remplacé pendant son ouverture : ignoré (avant, la file y revenait et l'app l'affichait à la place
     /// du titre demandé) ; celui du titre demandé compte normalement.

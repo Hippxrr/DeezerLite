@@ -525,6 +525,14 @@ struct MainTabs: View {
                  ? tr("Les titres de « %@ » seront supprimés de ce téléphone, sauf ceux qui font aussi partie d'une autre playlist ou d'un autre album téléchargé.", ask.title)
                  : ask.estimate)
         }
+        // Avant, le téléchargement d'un titre était supprimé dès l'appui dans son menu.
+        .confirmationDialog(tr("Supprimer le téléchargement ?"),
+                            isPresented: Binding(get: { player.removingDownload != nil }, set: { if !$0 { player.removingDownload = nil } }),
+                            titleVisibility: .visible, presenting: player.removingDownload) { track in
+            Button(tr("Supprimer"), role: .destructive) { player.removeDownload(track.id) }
+        } message: { track in
+            Text(tr("« %@ » ne sera plus disponible sans réseau.", track.title))
+        }
         .confirmationDialog(tr("Supprimer ce MP3 ?"),
                             isPresented: Binding(get: { player.deletingMp3 != nil }, set: { if !$0 { player.deletingMp3 = nil } }),
                             titleVisibility: .visible, presenting: player.deletingMp3) { track in

@@ -1757,6 +1757,22 @@ impl Core {
         self.send(PlayerCmd::QueueAdd { tracks, next })
     }
 
+    /// « Lire à partir de » : le titre en cours continue, puis `ids` dans l'ordre (la suite de la file est remplacée).
+    /// Fiches oubliées par le cache : redemandées à Deezer, comme pour `queue_add`.
+    pub async fn continue_with(&self, ids: Vec<i64>, from: Option<PlayFrom>) -> Result<(), CoreError> {
+        let tracks = match self.lookup(&ids) {
+            Ok(tracks) => tracks,
+            Err(_) => {
+                for chunk in ids.chunks(100) {
+                    let (api, chunk) = (self.api.clone(), chunk.to_vec());
+                    remember(&self.known, self.run(async move { api.tracks_info(&chunk).await }).await??);
+                }
+                self.lookup(&ids)?
+            }
+        };
+        self.send(PlayerCmd::ContinueWith { tracks, context: context(from) })
+    }
+
     pub fn queue_play(&self, index: u32) -> Result<(), CoreError> {
         self.new_play(); // un Flow encore en attente ne remplace pas le titre choisi dans la file
         self.mark_play();

@@ -7,7 +7,7 @@ struct HomeView: View {
     /// Réglages › Accueil : Flow, titres aimés et épinglés en grille (pochette et nom), au lieu de lignes ; 2, 3 ou 4 par ligne.
     @AppStorage("homeGrid") private var homeGrid = false
     @AppStorage("homeGridColumns") private var columns = 3
-    /// Largeur du haut de la page, marges ôtées : taille des carrés de la grille.
+    /// Largeur de la page, marges ôtées : taille des carrés de la grille.
     @State private var width: CGFloat = 0
 
     var body: some View {
@@ -35,7 +35,6 @@ struct HomeView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
                 .padding(.horizontal, 16)
                 .animation(.snappy(duration: 0.3), value: items.map(\.id))
                 if !player.reco.anyVisible {
@@ -67,6 +66,10 @@ struct HomeView: View {
             .padding(.bottom, 12)
             .animation(.easeOut(duration: 0.25), value: player.home == nil)
         }
+        // Mesurée sur la page (l'écran), pas sur la grille : les carrés, de taille fixe, faisaient la largeur de la grille.
+        // Une seule mesure trop grande (pendant une transition) élargissait la grille, qui se mesurait ensuite à cette
+        // taille : l'accueil restait plus large que l'écran, décalé (« zoomé »), jusqu'au relancement.
+        .onGeometryChange(for: CGFloat.self) { max(0, $0.size.width - 32) } action: { width = $0 }
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $reordering) {
             HomeOrderView().environment(player).presentationDetents([.medium, .large])

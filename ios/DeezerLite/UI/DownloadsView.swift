@@ -112,8 +112,15 @@ struct DownloadsView: View {
                         }
                         .buttonStyle(.pressable)
                         .contextMenu {
-                            Button(role: .destructive) { player.removeDownloadCollection(collection) } label: {
-                                Label(tr("Supprimer le téléchargement"), systemImage: "trash")
+                            // Confirmé avant, comme depuis la carte de la collection (avant, supprimé dès l'appui). Poubelle
+                            // rouge : iOS la teintait sinon à la couleur de l'app.
+                            Button(role: .destructive) {
+                                let name = title(collection)
+                                player.downloadAsk = DownloadAsk(remove: true, title: name) { [player] in player.removeDownloadCollection(collection) }
+                            } label: {
+                                Label { Text(tr("Supprimer le téléchargement")) } icon: {
+                                    Image(uiImage: (UIImage(systemName: "trash") ?? UIImage()).withTintColor(.systemRed, renderingMode: .alwaysOriginal))
+                                }
                             }
                         }
                     }

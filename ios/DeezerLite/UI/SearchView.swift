@@ -402,20 +402,7 @@ private struct HistoryList: View {
                 .padding(.bottom, 6)
                 ForEach(player.history, id: \.key) { entry in
                     HStack(spacing: 12) {
-                        Button { open(entry) } label: {
-                            HStack(spacing: 12) {
-                                thumb(entry)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(entry.label).lineLimit(1)
-                                    if !entry.detail.isEmpty {
-                                        Text(entry.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                    }
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.pressable)
+                        entryButton(entry)
                         Button { withAnimation { player.forget(entry) } } label: {
                             Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 44, height: 44)
                         }
@@ -448,14 +435,65 @@ private struct HistoryList: View {
         }
     }
 
+    /// Ligne de l'historique ; un titre a aussi le menu de l'appui long des listes (« Lire ensuite » ne lance que lui, sans
+    /// son mix).
+    @ViewBuilder
+    private func entryButton(_ entry: HistoryEntry) -> some View {
+        let button = Button { open(entry) } label: {
+            HStack(spacing: 12) {
+                thumb(entry)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.label).lineLimit(1)
+                    if !entry.detail.isEmpty {
+                        Text(entry.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.pressable)
+        if let track = entry.track {
+            button
+                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .contextMenu {
+                    TrackMenu(track: track,
+                              downloaded: player.downloadedIds.contains(track.id),
+                              downloadState: player.downloadStates[track.id]?.state,
+                              liked: player.lovedIds.contains(track.id),
+                              canRemove: false,
+                              onRemove: {},
+                              onOpenAlbum: { openRoute(.detail(kind: "album", id: track.albumId, title: track.album)) },
+                              onOpenArtist: { openRoute(.detail(kind: "artist", id: $0.id, title: $0.name)) })
+                        .equatable()
+                } preview: {
+                    TrackMenuPreview(cover: trackCover(entry), title: track.title, subtitle: track.artist, album: track.album)
+                }
+        } else {
+            button
+        }
+    }
+
+    /// Pochette d'un titre : celle choisie sur ce téléphone pour un MP3 importé, sinon la sienne.
+    private func trackCover(_ entry: HistoryEntry) -> String? {
+        entry.trackId.flatMap { $0 < 0 ? player.customCovers["mp3\($0)"] : nil } ?? entry.coverUrl
+    }
+
     @ViewBuilder
     private func thumb(_ entry: HistoryEntry) -> some View {
         switch entry.kind {
         case .query:
             Image(systemName: "clock.arrow.circlepath").font(.title3).foregroundStyle(.secondary).frame(width: 44, height: 44)
-        // Pochettes choisies sur ce téléphone (MP3, playlists, Titres aimés), comme partout ailleurs.
+        // Pochettes choisies sur ce téléphone (MP3, playlists, Titres aimés), comme partout ailleurs. Titre en cours : marqué
+        // sur sa pochette, comme dans les listes.
         case .track:
-            CoverView(url: entry.trackId.flatMap { $0 < 0 ? player.customCovers["mp3\($0)"] : nil } ?? entry.coverUrl, side: 44, radius: 6)
+            CoverView(url: trackCover(entry), side: 44, radius: 6)
+                .overlay {
+                    if let id = entry.trackId, player.currentId == id {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.black.opacity(0.5))
+                        PlayingBars(playing: player.isPlaying && !player.showFullPlayer)
+                    }
+                }
         case .card:
             CoverView(url: entry.card.flatMap { player.coverURL(kind: $0.kind, id: $0.id, fallback: $0.coverUrl) },
                       side: 44, radius: 6, round: entry.card?.kind == "artist")

@@ -2687,6 +2687,23 @@ final class Player {
         showToast(next ? tr("Lu juste après") : tr("Ajouté à la file"))
     }
 
+    /// « Lire à partir de » : le titre en cours continue, puis la liste à partir de `index`, dans l'ordre (la suite de la file
+    /// est remplacée). Rien en cours (ou dernière écoute pas encore relancée, Flow en chargement) : la liste est lancée là.
+    func continueFrom(_ tracks: [Track], at index: Int, from: PlayFrom?) {
+        guard tracks.indices.contains(index), let core else { return }
+        guard current != nil, current?.id != 0, pendingRestore == nil else { play(tracks, at: index, from: from); return }
+        // Titres pas encore sortis ou retirés : hors de la file, comme pour une lecture (Deezer les refuse).
+        let rest = tracks[index...].filter { !blocked($0) }
+        guard let first = rest.first else { return }
+        Task {
+            do {
+                try await core.continueWith(ids: rest.map(\.id), from: from)
+                isFlow = false // la suite n'est plus le Flow (le cœur l'arrête aussi)
+                showToast(tr("Ensuite : %@", first.title))
+            } catch { showToast(describe(error), seconds: 4) }
+        }
+    }
+
     /// Oublie les copies hors ligne gardées en mémoire (session rouverte, réseau revenu).
     private func forgetOfflineDetails() {
         noLocalDetail = [:] // téléchargements changés : une page sans copie peut en avoir une maintenant
@@ -2868,6 +2885,8 @@ final class Player {
     }
     /// MP3 dont la suppression attend la confirmation.
     var deletingMp3: Track?
+    /// Titre téléchargé dont la suppression attend la confirmation (menu d'un titre).
+    var removingDownload: Track?
     /// Augmente après un import, une modification ou une suppression : la page MP3 se recharge.
     private(set) var mp3Revision = 0
 
