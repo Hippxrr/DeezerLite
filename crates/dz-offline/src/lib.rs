@@ -345,6 +345,38 @@ fn remove_orphans(root: &Path, entries: &BTreeMap<i64, OfflineTrack>, collection
     }
 }
 
+/// Titres dont le fichier audio manque ou n'est pas complet. Un regard sur le disque par titre, au lancement et sur le fil
+/// principal de l'iPhone : faits sur plusieurs cœurs à la fois. Avant, l'un après l'autre (3 000 titres sur PC : 65 ms, 26 ms ainsi).
+fn missing_audio(root: &Path, entries: &BTreeMap<i64, OfflineTrack>) -> Vec<i64> {
+    let gone = |list: &[(&i64, &OfflineTrack)]| -> Vec<i64> {
+        list.iter()
+            .filter(|(id, entry)| {
+                let path = audio_path(root, **id, &entry.ext);
+                let whole = |p: &Path| p.metadata().is_ok_and(|m| m.len() == entry.bytes);
+                // App arrêtée net pendant la mise à jour de la qualité de ce titre (même format) : son fichier d'avant, mis
+                // de côté, est remis en place. Sinon le titre disparaissait des téléchargements.
+                !(whole(&path) || {
+                    let aside = root.join("audio").join(format!("{id}.old"));
+                    whole(&aside) && std::fs::rename(&aside, &path).is_ok()
+                })
+            })
+            .map(|(id, _)| **id)
+            .collect()
+    };
+    let list: Vec<_> = entries.iter().collect();
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4);
+    // Peu de titres : pas de fil à lancer (il coûterait plus que les regards eux-mêmes).
+    if workers < 2 || list.len() < 256 {
+        return gone(&list);
+    }
+    let size = list.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = list.chunks(size).map(|part| (part, scope.spawn(move || gone(part)))).collect();
+        // Fil qui n'a pas pu finir : sa part est revérifiée ici (jamais un titre retiré ou gardé à tort).
+        parts.into_iter().flat_map(|(part, h)| h.join().unwrap_or_else(|_| gone(part))).collect()
+    })
+}
+
 /// Fichiers posés directement dans `root` (index, file d'attente), sans les dossiers.
 fn top_level_bytes(root: &Path) -> u64 {
     std::fs::read_dir(root)
@@ -379,18 +411,11 @@ impl OfflineStore {
         for entry in journal {
             entries.insert(entry.info.id, entry);
         }
-        let before = entries.len();
-        entries.retain(|id, entry| {
-            let path = audio_path(&root, *id, &entry.ext);
-            let whole = |p: &Path| p.metadata().is_ok_and(|m| m.len() == entry.bytes);
-            // App arrêtée net pendant la mise à jour de la qualité de ce titre (même format) : son fichier d'avant, mis
-            // de côté, est remis en place. Sinon le titre disparaissait des téléchargements.
-            whole(&path) || {
-                let aside = root.join("audio").join(format!("{id}.old"));
-                whole(&aside) && std::fs::rename(&aside, &path).is_ok()
-            }
-        });
-        changed |= entries.len() != before;
+        let gone = missing_audio(&root, &entries);
+        for id in &gone {
+            entries.remove(id);
+        }
+        changed |= !gone.is_empty();
         // File des téléchargements illisible : on repart d'une file vide plutôt que d'empêcher l'app de démarrer
         // (les téléchargements en cours sont redemandés par l'app, qui garde sa propre liste).
         let mut pending: BTreeMap<i64, PendingDownload> = read_manifest(&root.join("pending.json")).unwrap_or_default();
@@ -1947,6 +1972,32 @@ mod tests {
         for name in names {
             std::fs::remove_dir_all(root.join(format!("{name}.tmp"))).unwrap();
         }
+    }
+
+    /// Assez de titres pour que la vérification se fasse sur plusieurs fils : mêmes titres gardés qu'un par un.
+    #[test]
+    fn many_downloads_drop_missing_or_partial_files_and_put_back_set_aside_ones() {
+        let root = root("many-missing");
+        let store = OfflineStore::open(root.clone()).unwrap();
+        {
+            let mut entries = store.entries.write().unwrap();
+            for id in 1..=600 {
+                std::fs::write(audio_path(&store.root, id, "mp3"), b"audio").unwrap();
+                let track = OfflineTrack { info: info(id), ext: "mp3".into(), bytes: 5, downloaded_at: 1, cover: None, cover_version: 0, pinned: true, cover_tries: 0, cover_retry_at: 0 };
+                entries.insert(id, track);
+            }
+        }
+        store.persist().unwrap();
+        drop(store);
+        std::fs::remove_file(audio_path(&root, 7, "mp3")).unwrap();
+        std::fs::write(audio_path(&root, 300, "mp3"), b"au").unwrap(); // incomplet
+        std::fs::rename(audio_path(&root, 599, "mp3"), root.join("audio").join("599.old")).unwrap();
+        let store = OfflineStore::open(root.clone()).unwrap();
+        let ids = store.ids();
+        assert_eq!(ids.len(), 598);
+        assert!(!ids.contains(&7) && !ids.contains(&300), "fichier absent ou incomplet : retiré");
+        assert!(store.local(599).is_some(), "fichier mis de côté : remis en place");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
