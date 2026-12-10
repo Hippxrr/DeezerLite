@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use dz_api::{format_label, Cipher, DeezerClient, DeezerError, ListenContext, Quality, TrackInfo};
 use dz_audio::{Engine, EngineEvent, MediaSource, Shared};
 use dz_offline::{OfflineStore, PendingListen};
-use dz_stream::{ChunkDecryptor, Passthrough, StreamCancel, StreamReader};
+use dz_stream::{ChunkDecryptor, Passthrough, Spliced, StreamCancel, StreamReader};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::sync::Notify;
@@ -1558,7 +1558,8 @@ impl Actor {
         // Épisode de podcast : un simple fichier chez l'hébergeur du podcast, non chiffré. Pas d'écoute comptée chez Deezer
         // (aucun format retenu, voir `track_listen`) : ce n'est pas un titre.
         if dz_api::is_episode(id) {
-            let url = self.api.episode_url(id).await?;
+            // Pubs insérées par l'hébergeur (Megaphone, Audiomeans) : retirées du fichier lu, voir `Spliced`.
+            let (url, cuts) = self.api.episode_stream(id).await?;
             let mut info = match self.infos.get(&id) {
                 Some(info) => info.clone(),
                 None => self.api.episode_info(id).await?,
@@ -1568,7 +1569,8 @@ impl Actor {
             self.infos.insert(id, info.clone());
             let reader = StreamReader::spawn(&Handle::current(), self.api.http().clone(), url, Arc::new(Passthrough));
             let cancel = Some(reader.cancel_handle());
-            return Ok(Resolved { src: Box::new(reader), ext: ext.or(Some("mp3".into())), info, preview: false, cancel });
+            let src: Box<dyn MediaSource> = if cuts.is_empty() { Box::new(reader) } else { Box::new(Spliced::new(reader, cuts)) };
+            return Ok(Resolved { src, ext: ext.or(Some("mp3".into())), info, preview: false, cancel });
         }
         if let Some(local) = self.offline.as_ref().and_then(|store| store.local(id)) {
             self.infos.insert(id, local.info.clone());

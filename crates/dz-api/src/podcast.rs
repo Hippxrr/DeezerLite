@@ -74,6 +74,62 @@ pub(crate) fn episode(v: &Value) -> Option<TrackInfo> {
     })
 }
 
+/// Pubs insérées par Megaphone, d'après son en-tête `x-megaphone-payload-2` : des emplacements
+/// « campagne#fin#pre|mid|post#rang#début#… » (octets, fin comprise) séparés par des virgules, puis « @… ».
+pub(crate) fn megaphone_cuts(header: &str) -> Vec<(u64, u64)> {
+    let slots = header.rsplit_once('@').map_or(header, |(s, _)| s);
+    slots
+        .split(',')
+        .filter_map(|s| {
+            let f: Vec<&str> = s.split('#').collect();
+            matches!(f.get(2), Some(&("pre" | "mid" | "post"))).then_some(())?;
+            Some((f.get(4)?.parse().ok()?, f.get(1)?.parse::<u64>().ok()? + 1))
+        })
+        .collect()
+}
+
+/// Pubs insérées par Audiomeans (RTL, Konbini…), d'après le paramètre `ap` de l'adresse finale (« début-fin,… »).
+/// Ses repères sont décalés et imprécis de quelques octets (mesuré sur une vingtaine de podcasts) : des pubs
+/// collées l'une à l'autre sont réunies, la coupe commence au plus tôt au début du son (`audio`, après l'étiquette
+/// ID3) et finit juste avant la trame qui reprend l'épisode. Au pire une trame (26 ms) abîmée à la jonction, que le
+/// décodeur saute.
+pub(crate) fn audiomeans_cuts(ap: &str, audio: u64) -> Vec<(u64, u64)> {
+    let mut cuts: Vec<(u64, u64)> = Vec::new();
+    for (a, b) in ap.split(',').filter_map(|s| {
+        let (a, b) = s.split_once('-')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        match cuts.last_mut() {
+            // Collée à la précédente (début = fin précédente + 1) : une seule coupe.
+            Some(last) if last.1 == a + 3 => last.1 = b + 4,
+            _ => cuts.push(((a + 5).max(audio), b + 4)),
+        }
+    }
+    cuts
+}
+
+/// Épisode Simplecast (RMC, Mel Robbins, Serial…) : son numéro, dans « …simplecastaudio.com/<podcast>/episodes/<numéro>/… »
+/// (aussi derrière des adresses de comptage comme podtrac, qui la gardent entière).
+pub(crate) fn simplecast_episode(url: &str) -> Option<&str> {
+    let id = url.split_once("simplecastaudio.com/")?.1.split_once("/episodes/")?.1.get(..36)?;
+    id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-').then_some(id)
+}
+
+/// Longueur de la trame MP3 (MPEG-1 couche III) au début de `head`, si c'est un en-tête Xing/Info : il donne la durée
+/// du fichier entier, pubs comprises, et doit partir avec elles.
+/// shortcut: MPEG-1 couche III seulement (tous les fichiers Audiomeans vus), à étendre si un autre format apparaît.
+pub(crate) fn info_frame_len(head: &[u8]) -> Option<u64> {
+    let h = head.get(..4)?;
+    if h[0] != 0xFF || h[1] & 0xFE != 0xFA {
+        return None;
+    }
+    const KBPS: [u64; 15] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+    let kbps = KBPS.get(usize::from(h[2] >> 4)).copied().filter(|&k| k > 0)?;
+    let rate = [44_100u64, 48_000, 32_000].get(usize::from((h[2] >> 2) & 3)).copied()?;
+    let len = 144_000 * kbps / rate + u64::from((h[2] >> 1) & 1);
+    head.windows(4).any(|w| w == b"Info" || w == b"Xing").then_some(len)
+}
+
 /// Épisodes d'une réponse (`data` d'une liste, ou la liste elle-même).
 pub(crate) fn episodes(v: &Value) -> Vec<TrackInfo> {
     let list = v.get("data").unwrap_or(v);
@@ -132,6 +188,55 @@ impl DeezerClient {
         Some(vs(&v, "EPISODE_DIRECT_STREAM_URL")).filter(|u| u.starts_with("http")).ok_or(DeezerError::NoMediaSource)
     }
 
+    /// Adresse du fichier d'un épisode et plages d'octets des pubs que son hébergeur y a insérées (vide si inconnues).
+    /// Megaphone et Audiomeans les indiquent : une demande d'un octet donne l'adresse finale (même assemblage de pubs
+    /// pour la lecture) et leur emplacement. En cas d'échec, l'adresse de Deezer, sans rien retirer.
+    pub async fn episode_stream(&self, id: i64) -> Result<(String, Vec<(u64, u64)>)> {
+        let url = self.episode_url(id).await?;
+        let range = |from: u64, to: u64| (reqwest::header::RANGE, format!("bytes={from}-{to}"));
+        // Simplecast (AdsWizz) n'indique pas ses pubs, mais son API publique donne le fichier d'origine, sans elles.
+        if let Some(ep) = simplecast_episode(&url) {
+            let original = async {
+                let api = format!("https://api.simplecast.com/episodes/{ep}");
+                let v: Value = self.http().get(api).timeout(std::time::Duration::from_secs(8)).send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
+                let file = format!("https://cdn.simplecast.com/{}", v.get("audio_file_path_tc")?.as_str()?.strip_prefix("/prod/")?);
+                // Fichier bien là (sinon l'épisode échouerait) : sinon, l'adresse de Deezer, pubs comprises.
+                let (k, v) = range(0, 0);
+                self.http().get(&file).header(k, v).timeout(std::time::Duration::from_secs(8)).send().await.ok()?.error_for_status().ok()?;
+                Some(file)
+            };
+            return Ok((original.await.unwrap_or(url), Vec::new()));
+        }
+        if !url.contains(".megaphone.fm/") && !url.contains("audiomeans.fr/") {
+            return Ok((url, Vec::new()));
+        }
+        let (k, v) = range(0, 0);
+        let probe = self.http().get(&url).header(k, v).timeout(std::time::Duration::from_secs(8)).send().await;
+        let Ok(r) = probe.and_then(|r| r.error_for_status()) else { return Ok((url, Vec::new())) };
+        let fin = r.url().clone();
+        if let Some(h) = r.headers().get("x-megaphone-payload-2").and_then(|v| v.to_str().ok()) {
+            return Ok((fin.to_string(), megaphone_cuts(h)));
+        }
+        let q: std::collections::HashMap<_, _> = fin.query_pairs().collect();
+        // `o3` : taille de l'étiquette ID3 sans ses 10 octets d'en-tête ; le son commence juste après.
+        let (Some(ap), Some(audio)) = (q.get("ap"), q.get("o3").and_then(|o| o.parse::<u64>().ok()).map(|o| o + 10)) else {
+            return Ok((fin.to_string(), Vec::new()));
+        };
+        let mut cuts = audiomeans_cuts(ap, audio);
+        if cuts.first().is_some_and(|c| c.0 != audio) {
+            // Pas de pub au début : l'en-tête Info du fichier compte celles du milieu dans la durée. Retiré aussi.
+            let (k, v) = range(audio, audio + 63);
+            let head = match self.http().get(fin.clone()).header(k, v).timeout(std::time::Duration::from_secs(8)).send().await {
+                Ok(r) => r.bytes().await.ok(),
+                Err(_) => None,
+            };
+            if let Some(n) = head.as_deref().and_then(info_frame_len) {
+                cuts.insert(0, (audio, audio + n));
+            }
+        }
+        Ok((fin.to_string(), cuts))
+    }
+
     /// Podcasts suivis par le compte.
     pub async fn user_podcasts(&self) -> Result<Vec<Card>> {
         let uid = self.user_id().await?;
@@ -182,6 +287,27 @@ mod tests {
         assert_eq!(cards.len(), 1);
         assert_eq!((cards[0].kind, cards[0].id, cards[0].subtitle.as_str()), ("podcast", 48593, "France Inter"));
         assert_eq!(podcast_cards(&json!([ { "SHOW_ID": 7, "SHOW_NAME": "x" } ]))[0].subtitle, "Podcast");
+    }
+
+    #[test]
+    fn ad_cuts() {
+        // En-tête réel (COUCH by Lena Situations) : deux pubs au début, deux à la fin.
+        let h = "#1269375#pre#1#307235##true#true,3d81#2200587#pre#2#1269376#8ddd#true#true,#53913003#post#1#52950863##true#true,#54875980#post#2#53913004##true#true@4d89#256000#307235";
+        assert_eq!(megaphone_cuts(h), vec![(307235, 1269376), (1269376, 2200588), (52950863, 53913004), (53913004, 54875981)]);
+        assert!(megaphone_cuts("n'importe quoi").is_empty());
+        // Audiomeans réel (Transfert) : deux pubs collées au début, réunies ; puis une au milieu.
+        assert_eq!(audiomeans_cuts("34761-516668,516669-1626350,9000000-9481071", 34770), vec![(34770, 1626354), (9000005, 9481075)]);
+        assert!(audiomeans_cuts("", 10).is_empty());
+        // Adresses réelles de Deezer : directe (L'After Foot), et derrière des adresses de comptage (Mel Robbins).
+        assert_eq!(simplecast_episode("https://altice.simplecastaudio.com/f76a158a-7b31-4927-b4eb-1bfdd57c5700/episodes/bb9b09fe-be3c-4ebd-ac46-62f0b782042b/audio/128/default.mp3?aid=rss_feed"), Some("bb9b09fe-be3c-4ebd-ac46-62f0b782042b"));
+        assert_eq!(simplecast_episode("https://mgln.ai/e/2/dts.podtrac.com/redirect.mp3/pdst.fm/e/pdrl.fm/123755/stitcher.simplecastaudio.com/b9de9f5f-6dab-4833-b4c2-05f1d28dd998/episodes/13c43d82-9fac-497b-acaf-0d1100e8a7a5/audio/128/default.mp3"), Some("13c43d82-9fac-497b-acaf-0d1100e8a7a5"));
+        assert_eq!(simplecast_episode("https://traffic.megaphone.fm/BAD5872583683.mp3"), None);
+        // Trame Info réelle d'Audiomeans (128 kbit/s, 44,1 kHz) : 417 octets ; une trame de son ordinaire : rien.
+        let mut info = vec![0xFF, 0xFB, 0x90, 0x00];
+        info.extend([0u8; 32]);
+        info.extend(b"Info");
+        assert_eq!(info_frame_len(&info), Some(417));
+        assert_eq!(info_frame_len(&[0xFF, 0xFB, 0x90, 0x00, 0, 0, 0, 0]), None);
     }
 
     #[test]

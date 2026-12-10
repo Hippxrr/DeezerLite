@@ -732,6 +732,78 @@ impl MediaSource for StreamReader {
     }
 }
 
+/// Fichier dont des plages d'octets sont retirées (pubs insérées par l'hébergeur d'un podcast) : le décodeur ne les
+/// voit jamais, donc la durée, la position et la reprise ne comptent que l'épisode, quelles que soient les pubs du jour.
+pub struct Spliced<R> {
+    inner: R,
+    /// Plages [début, fin) du vrai fichier, triées et disjointes.
+    cuts: Vec<(u64, u64)>,
+    /// Position vue par le décodeur, et position réelle de `inner`.
+    pos: u64,
+    real: u64,
+}
+
+impl<R: Read + Seek> Spliced<R> {
+    /// Plages vides ignorées (emplacement de pub resté libre) ; plages incohérentes (fin avant début, chevauchement) :
+    /// rien n'est retiré.
+    pub fn new(inner: R, mut cuts: Vec<(u64, u64)>) -> Self {
+        cuts.retain(|&(a, b)| a != b);
+        cuts.sort_unstable();
+        if cuts.iter().any(|&(a, b)| a > b) || cuts.windows(2).any(|w| w[0].1 > w[1].0) {
+            cuts.clear();
+        }
+        Self { inner, cuts, pos: 0, real: 0 }
+    }
+
+    /// Position réelle d'une position vue, et fin (exclue) du morceau gardé qui la contient.
+    fn locate(&self, v: u64) -> (u64, Option<u64>) {
+        let mut r = v;
+        for &(a, b) in &self.cuts {
+            if r < a {
+                return (r, Some(a));
+            }
+            r += b - a;
+        }
+        (r, None)
+    }
+}
+
+impl<R: Read + Seek> Read for Spliced<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let (r, end) = self.locate(self.pos);
+        if r != self.real {
+            self.real = self.inner.seek(SeekFrom::Start(r))?;
+        }
+        let max = end.map_or(buf.len(), |e| buf.len().min(usize::try_from(e - r).unwrap_or(usize::MAX)));
+        let n = self.inner.read(&mut buf[..max])?;
+        self.pos += n as u64;
+        self.real += n as u64;
+        Ok(n)
+    }
+}
+
+impl<R: MediaSource> Seek for Spliced<R> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let p = match to {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+            SeekFrom::End(d) => self.byte_len().and_then(|l| l.checked_add_signed(d)),
+        };
+        self.pos = p.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "position hors du fichier"))?;
+        Ok(self.pos)
+    }
+}
+
+impl<R: MediaSource> MediaSource for Spliced<R> {
+    fn is_seekable(&self) -> bool {
+        self.inner.is_seekable()
+    }
+    fn byte_len(&self) -> Option<u64> {
+        let len = self.inner.byte_len()?;
+        Some(len - self.cuts.iter().map(|&(a, b)| b.min(len) - a.min(len)).sum::<u64>())
+    }
+}
+
 impl Drop for StreamReader {
     fn drop(&mut self) {
         if let Ok(mut st) = self.inner.lock() {
@@ -749,6 +821,27 @@ impl Drop for StreamReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Plages retirées : lecture, saut et longueur ne voient que le reste ; plages incohérentes : rien n'est retiré.
+    #[test]
+    fn spliced_skips_cut_ranges() {
+        let data: Vec<u8> = (0..20).collect();
+        let mut s = Spliced::new(io::Cursor::new(data.clone()), vec![(12, 15), (2, 5), (7, 7), (18, 25)]);
+        assert_eq!(s.byte_len(), Some(12));
+        let mut all = Vec::new();
+        s.read_to_end(&mut all).unwrap();
+        assert_eq!(all, [0, 1, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17]);
+        s.seek(SeekFrom::Start(3)).unwrap();
+        let mut b = [0u8; 6];
+        s.read_exact(&mut b).unwrap();
+        assert_eq!(b, [6, 7, 8, 9, 10, 11]);
+        assert_eq!(s.seek(SeekFrom::End(-1)).unwrap(), 11);
+        let mut bad = Spliced::new(io::Cursor::new(data.clone()), vec![(2, 8), (5, 9)]);
+        assert_eq!(bad.byte_len(), Some(20));
+        let mut all = Vec::new();
+        bad.read_to_end(&mut all).unwrap();
+        assert_eq!(all, data);
+    }
 
     /// Coupure en plein titre, puis une relance refusée par un 503 (réseau pas encore revenu) : la relance suivante
     /// réussit et le titre arrive en entier.
