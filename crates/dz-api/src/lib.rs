@@ -255,6 +255,8 @@ pub struct DeezerClient {
     home_cache: std::sync::Mutex<Option<(u64, std::time::Instant, Vec<catalog::Section>)>>,
     /// Option Podcasts de l'app (voir `set_podcasts`) : éteinte, aucun podcast n'est demandé à Deezer.
     podcasts: std::sync::atomic::AtomicBool,
+    /// Rangée « Écouté récemment » affichée (voir `set_recent`).
+    recent_on: std::sync::atomic::AtomicBool,
     /// Langue de l'app (voir `set_language`), pour les textes écrits par Deezer (rangées de l'accueil, genres, mix).
     lang: std::sync::RwLock<String>,
     /// Compte Famille : profil à ouvrir à chaque session (`None` : celui par défaut, le titulaire).
@@ -282,7 +284,7 @@ impl DeezerClient {
     pub fn new() -> Result<Self> {
         let jar = Arc::new(CookieStoreMutex::default());
         let http = std::sync::RwLock::new(Self::build_http(jar.clone())?);
-        Ok(Self { http, jar, session: RwLock::new(None), refresh_lock: Mutex::new(()), loved_cache: std::sync::Mutex::new(None), loved_fetch: Mutex::new(()), date_cache: std::sync::Mutex::new(std::collections::HashMap::new()), home_cache: std::sync::Mutex::new(None), podcasts: std::sync::atomic::AtomicBool::new(false), lang: std::sync::RwLock::new("fr".into()), profile: std::sync::Mutex::new(None), family: std::sync::Mutex::new(None), jwt: std::sync::Mutex::new(None), cover_fixes: std::sync::Mutex::new(std::collections::HashMap::new()), cover_fixes_file: std::sync::Mutex::new(None), cover_misses: std::sync::Mutex::new(std::collections::HashMap::new()), loved_gen: Arc::default(), renewed: std::sync::Mutex::new(None) })
+        Ok(Self { http, jar, session: RwLock::new(None), refresh_lock: Mutex::new(()), loved_cache: std::sync::Mutex::new(None), loved_fetch: Mutex::new(()), date_cache: std::sync::Mutex::new(std::collections::HashMap::new()), home_cache: std::sync::Mutex::new(None), podcasts: std::sync::atomic::AtomicBool::new(false), recent_on: std::sync::atomic::AtomicBool::new(true), lang: std::sync::RwLock::new("fr".into()), profile: std::sync::Mutex::new(None), family: std::sync::Mutex::new(None), jwt: std::sync::Mutex::new(None), cover_fixes: std::sync::Mutex::new(std::collections::HashMap::new()), cover_fixes_file: std::sync::Mutex::new(None), cover_misses: std::sync::Mutex::new(std::collections::HashMap::new()), loved_gen: Arc::default(), renewed: std::sync::Mutex::new(None) })
     }
 
     /// Langue de l'app (« fr », « en », « es »). Changée : l'accueil gardé est oublié (relu dans cette langue).
@@ -716,7 +718,7 @@ impl DeezerClient {
     /// Appel POST gw-light, avec renouvellement automatique du `checkForm` (1 retry). Une écriture (rapport d'écoute,
     /// ajout à une playlist, création…) n'est renvoyée que si elle n'a pas pu partir (connexion impossible) : après un
     /// délai dépassé, Deezer a peut-être déjà fait le travail, la refaire compterait deux fois.
-    pub async fn gw<T: DeserializeOwned>(&self, method: &str, body: &Value) -> Result<T> {
+    pub async fn gw<T: DeserializeOwned + 'static>(&self, method: &str, body: &Value) -> Result<T> {
         self.gw_as(method, body, 0).await
     }
 
@@ -724,7 +726,7 @@ impl DeezerClient {
     /// ouvert entre deux essais (changement de profil pendant un nouvel essai après une coupure) : rien n'est envoyé, et
     /// l'erreur « session à rouvrir » garde l'écoute pour le bon profil. Avant, l'essai suivant partait sur la session du
     /// nouveau profil : une écoute faite sur A pouvait être comptée chez B.
-    pub async fn gw_as<T: DeserializeOwned>(&self, method: &str, body: &Value, user: u64) -> Result<T> {
+    pub async fn gw_as<T: DeserializeOwned + 'static>(&self, method: &str, body: &Value, user: u64) -> Result<T> {
         let write = Self::is_write(method);
         let mut refreshed = false;
         // 3 essais, plus un après le renouvellement du jeton s'il arrive au dernier.
@@ -770,8 +772,16 @@ impl DeezerClient {
 
             match gw_error(&env.error) {
                 None => {
-                    let results = env.results.ok_or(DeezerError::EmptyResults)?;
-                    return Ok(serde_json::from_value(results)?);
+                    let mut results = env.results.ok_or(DeezerError::EmptyResults)?;
+                    // JSON demandé tel quel (presque toujours) : rendu sans être reconstruit (18 ms pour 2 000 titres).
+                    let mut out: Option<T> = None;
+                    if let Some(out) = (&mut out as &mut dyn std::any::Any).downcast_mut::<Option<Value>>() {
+                        *out = Some(results.take());
+                    }
+                    return match out {
+                        Some(v) => Ok(v),
+                        None => Ok(serde_json::from_value(results)?),
+                    };
                 }
                 // Jeton CSRF périmé (typiquement après une longue veille) : on renouvelle la session une fois.
                 Some(e) if !refreshed && is_token_error(&e) => {
@@ -1060,6 +1070,9 @@ pub struct TrackInfo {
     /// Tous les artistes du titre (artiste principal + feats), dans l'ordre de Deezer.
     #[serde(default)]
     pub artists: Vec<ArtistRef>,
+    /// `artists` vient d'une liste de Deezer qui donne tous les artistes : rien à compléter, même s'il n'y en a qu'un.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full_artists: bool,
     /// Volume moyen du titre mesuré par Deezer (« GAIN », en dB : environ -8 pour un titre fort, -18 pour un calme),
     /// pour la normalisation du volume. `None` : inconnu (anciens téléchargements, certaines listes).
     #[serde(default)]
@@ -1174,6 +1187,7 @@ impl From<RawTrack> for TrackInfo {
             .filter(|fid| *fid != r.id && *fid != 0);
         let release_date = pick_release_date([r.original_date.as_deref(), r.digital_date.as_deref(), r.physical_date.as_deref()]);
         TrackInfo {
+            full_artists: !artists.is_empty(),
             id: r.id, title, artist, album: r.album,
             duration_s: r.duration, cover_url, track_token: r.token, quality: None, added_at, release_date, fallback_id, restricted,
             artist_id, album_id: r.album_id, artists, gain: r.gain, disk: u32::try_from(r.disk).unwrap_or(0),

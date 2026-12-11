@@ -479,8 +479,9 @@ struct MainTabs: View {
         .sheet(isPresented: Binding(get: { player.choosingProfile && !player.settingsOpen }, set: { player.choosingProfile = $0 }), onDismiss: { player.keepCurrentProfile() }) {
             ProfilePicker().environment(player).presentationDetents([.medium, .large])
         }
-        // Grand lecteur présenté par iOS : les crédits demandés depuis lui s'ouvrent sur lui (voir `PlayerCover`).
-        .sheet(item: Binding(get: { player.coverShown ? nil : player.creditsTrack }, set: { player.creditsTrack = $0 })) { track in
+        // Grand lecteur présenté par iOS : les crédits demandés depuis lui s'ouvrent sur lui (voir `PlayerCover`). Son ouverture
+        // n'est lue que s'il y en a : sinon, toutes ces fenêtres étaient refaites à chaque ouverture et fermeture du lecteur.
+        .sheet(item: Binding(get: { player.creditsTrack.flatMap { player.coverShown ? nil : $0 } }, set: { player.creditsTrack = $0 })) { track in
             CreditsView(track: track).environment(player).presentationDetents([.large])
         }
         .sheet(item: Binding(get: { player.playlistTrack }, set: { player.playlistTrack = $0 })) { track in

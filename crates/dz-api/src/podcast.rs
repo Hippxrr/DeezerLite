@@ -69,6 +69,7 @@ pub(crate) fn episode(v: &Value) -> Option<TrackInfo> {
         artist_id: 0,
         album_id: vs(v, "SHOW_ID").parse().unwrap_or(0),
         artists: Vec::new(),
+        full_artists: true,
         gain: None,
         disk: 0,
     })

@@ -420,6 +420,14 @@ struct TrackRow: View {
         downloadStatus.id == track.id ? downloadStatus.downloaded : player.downloadedIds.contains(track.id)
     }
 
+    private var isLiked: Bool {
+        downloadStatus.id == track.id ? downloadStatus.liked : player.lovedIds.contains(track.id)
+    }
+
+    private var savedCover: String? {
+        downloadStatus.id == track.id ? downloadStatus.cover.map { player.aliased($0, track) } : player.savedCover(track)
+    }
+
     /// Grisé et sans effet : pas encore sorti ou retiré, sauf s'il est téléchargé (lu depuis le téléphone, voir
     /// `Player.blocked`).
     private var blocked: Bool { track.unavailable && !isDownloaded }
@@ -454,7 +462,7 @@ struct TrackRow: View {
     /// remplacerait et resterait vide hors ligne. Sortie du `body` (une longue suite de `??` y pesait sur le compilateur).
     private func rowCover(isCurrent: Bool) -> String? {
         if let mp3 = player.mp3Cover(track) { return mp3 }
-        if let saved = player.savedCover(track) { return saved }
+        if let saved = savedCover { return saved }
         if let saved = track.coverUrl, !saved.hasPrefix("http") { return saved }
         if let fixed = player.coverFixes[track.id] { return fixed }
         // Seulement si c'est bien le titre en cours : pendant que le grand lecteur est ouvert, la ligne marquée en cours suit
@@ -571,7 +579,7 @@ struct TrackRow: View {
                     // Bouton à part dans la ligne : l'appui aime le titre sans le lancer. Le même que celui du mini lecteur :
                     // retirer des titres aimés se confirme.
                     LikeButton(track: track, size: 19).frame(width: 34, height: 34)
-                } else if !hideLiked, player.lovedIds.contains(track.id) {
+                } else if !hideLiked, isLiked {
                     Image(systemName: "heart.fill").font(.caption).foregroundStyle(Theme.accent).transition(.scale.combined(with: .opacity))
                         .accessibilityLabel(tr("Aimé"))
                 }
@@ -598,7 +606,7 @@ struct TrackRow: View {
             TrackMenu(track: track,
                       downloaded: isDownloaded,
                       downloadState: downloadUpdate?.state,
-                      liked: player.lovedIds.contains(track.id),
+                      liked: isLiked,
                       canRemove: onRemove != nil,
                       onRemove: { onRemove?() },
                       onOpenAlbum: openAlbum,

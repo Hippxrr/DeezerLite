@@ -17,15 +17,12 @@ enum AudioSession {
     /// sur le thread principal, au moment même d'une animation de changement de titre).
     private static var active = false
 
-    /// Activée seulement au moment de jouer : ouvrir l'app ne coupe pas la musique d'une autre app.
+    /// Activée seulement au moment de jouer : ouvrir l'app ne coupe pas la musique d'une autre app. L'appel système se fait sur
+    /// la file du moteur audio, donc toujours avant son démarrage (avant, sur le fil principal, au moment de l'appui).
     static func activate() {
         guard !active else { return }
-        do {
-            try AVAudioSession.sharedInstance().setActive(true)
-            active = true
-        } catch {
-            print("AVAudioSession.setActive : \(error)")
-        }
+        active = true
+        AudioOutput.activateSession()
     }
 
     /// Déconnexion : on rend la main aux autres apps audio.

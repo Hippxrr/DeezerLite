@@ -1109,11 +1109,23 @@ impl Core {
 
     /// Fiches d'épisodes (Bibliothèque › Podcasts › En cours), dans l'ordre demandé.
     pub async fn episodes(&self, ids: Vec<i64>) -> Result<Vec<Track>, CoreError> {
+        // Épisodes déjà connus : pas redemandés (une requête chacun, jusqu'à 20 à chaque visite de la page Podcasts).
+        let (known, missing): (Vec<TrackInfo>, Vec<i64>) = {
+            let known = self.known.lock().map_err(|_| CoreError::Player)?;
+            (ids.iter().filter_map(|id| known.get(id).cloned()).collect(), ids.iter().copied().filter(|id| known.get(id).is_none()).collect())
+        };
         let api = self.api.clone();
-        let list = self.run(async move { api.tracks_info(&ids).await }).await??;
-        let out = tracks(&list);
-        remember(&self.known, list);
-        Ok(out)
+        let mut list = self.run(async move { api.tracks_info(&missing).await }).await??;
+        remember(&self.known, list.clone());
+        list.extend(known);
+        let rank: HashMap<i64, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        list.sort_by_key(|t| rank.get(&t.id).copied());
+        Ok(tracks(&list))
+    }
+
+    /// Rangée « Écouté récemment » masquée dans Réglages : l'historique des écoutes n'est pas demandé avec l'accueil.
+    pub fn set_recent(&self, on: bool) {
+        self.api.set_recent(on);
     }
 
     /// Option Podcasts de l'app : éteinte, aucun podcast n'est demandé à Deezer (accueil, genres, recherche).
@@ -2297,6 +2309,7 @@ mod tests {
             artist_id: 1,
             album_id: 2,
             artists: vec![],
+            full_artists: false,
             gain: None,
             disk: 0,
         }

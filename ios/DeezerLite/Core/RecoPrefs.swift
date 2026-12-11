@@ -19,10 +19,19 @@ struct RecoPrefs: Codable, Equatable {
     /// Nombre maximal de sélections de la rédaction (0 à 12).
     var curatedMax = 4
 
-    /// Au moins une catégorie visible : sinon inutile de demander l'accueil à Deezer.
-    var anyVisible: Bool {
-        enabled && order.contains { !hidden.contains($0) && !($0 == "curated" && curatedMax == 0) }
+    /// Catégories choisies. Option Podcasts éteinte : leur catégorie ne compte pas ; avant, tout masquer laissait l'accueil
+    /// demandé à Deezer pour elle, alors que rien ne s'affichait.
+    func shown(podcasts: Bool) -> [String] {
+        order.filter { !hidden.contains($0) && ($0 != "podcasts" || podcasts) }
     }
+
+    /// Au moins une catégorie visible : sinon inutile de demander l'accueil à Deezer.
+    func anyVisible(podcasts: Bool) -> Bool {
+        enabled && shown(podcasts: podcasts).contains { !($0 == "curated" && curatedMax == 0) }
+    }
+
+    /// Rangée « Écouté récemment » affichée.
+    var showsRecent: Bool { enabled && !hidden.contains("recent") }
 
     /// Rangées à afficher, dans l'ordre choisi.
     func shelves(_ all: [Shelf]) -> [Shelf] {

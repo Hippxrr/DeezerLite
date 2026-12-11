@@ -415,6 +415,12 @@ fn tracks(items: &[Value]) -> Vec<TrackInfo> {
         .collect()
 }
 
+/// Flow et mixes : Deezer n'y met souvent que l'artiste principal, leurs fiches restent à compléter.
+fn main_artist_only(mut list: Vec<TrackInfo>) -> Vec<TrackInfo> {
+    list.iter_mut().for_each(|t| t.full_artists = false);
+    list
+}
+
 /// « STATUS » d'une playlist (0 publique, 1 privée, 2 collaborative), nombre ou texte ; absent : `None` (jamais pris
 /// pour « publique »).
 fn playlist_status(d: &Value) -> Option<u64> {
@@ -694,11 +700,19 @@ impl DeezerClient {
         if let Some(url) = deezer_url(query) {
             return self.open_link(url).await;
         }
-        let body = json!({
-            "query": query, "start": 0, "nb": 24,
-            "suggest": false, "artist_suggest": false, "top_tracks": false
-        });
-        let r: Value = self.gw("deezer.pageSearch", &body).await?;
+        let r = match self.search_parts(query).await {
+            Ok(r) => r,
+            // Pas de réseau : la seconde façon échouerait aussi, l'erreur s'affiche sans attendre.
+            Err(DeezerError::Http(e)) if e.is_connect() || e.is_timeout() => return Err(DeezerError::Http(e)),
+            // Autre échec : la page de recherche complète, d'un coup.
+            Err(_) => {
+                let body = json!({
+                    "query": query, "start": 0, "nb": 24,
+                    "suggest": false, "artist_suggest": false, "top_tracks": false
+                });
+                self.gw("deezer.pageSearch", &body).await?
+            }
+        };
         let uid = self.user_id().await.unwrap_or(0);
         let (artists, top_artist) = search_artists(data(&r, "ARTIST"), query);
         Ok(SearchResults {
@@ -709,6 +723,20 @@ impl DeezerClient {
             podcasts: r.get("SHOW").filter(|_| self.podcasts_on()).map(crate::podcast::podcast_cards).unwrap_or_default(),
             top_artist,
         })
+    }
+
+    /// Ce que la recherche affiche, une demande par sorte de résultat, toutes en même temps : mêmes résultats que
+    /// `deezer.pageSearch`, rangés pareil, environ 2 fois plus vite et 2 fois moins lourds. Avant, cette page envoyait aussi
+    /// épisodes, radios, profils et, option éteinte comprise, podcasts.
+    async fn search_parts(&self, query: &str) -> Result<Value> {
+        let kinds = [("TRACK", 24), ("ALBUM", 20), ("ARTIST", 20), ("PLAYLIST", 20), ("SHOW", 20)];
+        let wanted = kinds.into_iter().filter(|(kind, _)| *kind != "SHOW" || self.podcasts_on());
+        let parts = futures_util::future::try_join_all(wanted.map(|(kind, nb)| async move {
+            let body = json!({ "query": query, "filter": "ALL", "output": kind, "start": 0, "nb": nb });
+            Ok::<_, DeezerError>((kind.to_owned(), self.gw::<Value>("search.music", &body).await?))
+        }))
+        .await?;
+        Ok(Value::Object(parts.into_iter().collect()))
     }
 
     /// Lien Deezer collé dans la recherche : ce qu'il désigne, seul résultat. Page supprimée ou lien d'un autre genre :
@@ -841,7 +869,8 @@ impl DeezerClient {
         let recent = self.pipe("RecentlyPlayed", PIPE_RECENT, json!({}));
         let page = self.page("home");
         tokio::pin!(recent, page);
-        let mut early = None;
+        // Rangée masquée dans Réglages : pas demandé.
+        let mut early = (!self.recent_on.load(std::sync::atomic::Ordering::Relaxed)).then_some(None);
         let v = loop {
             tokio::select! {
                 r = &mut recent, if early.is_none() => early = Some(r.ok()),
@@ -860,6 +889,13 @@ impl DeezerClient {
             *g = Some((uid, std::time::Instant::now(), sections.clone()));
         }
         Ok(sections)
+    }
+
+    /// Rangée « Écouté récemment » affichée ou masquée dans Réglages. Remontrée : l'accueil gardé, lu sans elle, est oublié.
+    pub fn set_recent(&self, on: bool) {
+        if !self.recent_on.swap(on, std::sync::atomic::Ordering::Relaxed) && on {
+            self.forget_home();
+        }
     }
 
     /// Oublie l'accueil gardé : relu chez Deezer à la prochaine demande (écoute reçue, actualisation demandée).
@@ -923,7 +959,7 @@ impl DeezerClient {
             title: vs(&d, "TITLE"),
             subtitle: format!("Mix · {}", vs(&d, "DESCRIPTION")).trim_end_matches(" · ").to_owned(),
             cover_url: image(if cover_type.is_empty() { "cover" } else { &cover_type }, &md5, 1000),
-            tracks: tracks(data(&r, "SONGS")),
+            tracks: main_artist_only(tracks(data(&r, "SONGS"))),
             albums: Vec::new(),
             latest: None,
             related: Vec::new(),
@@ -1183,7 +1219,7 @@ impl DeezerClient {
         let uid = self.user_id().await?;
         let r: Value = self.gw("radio.getUserRadio", &json!({ "user_id": uid.to_string() })).await?;
         let items = r.get("data").and_then(Value::as_array).or_else(|| r.as_array());
-        let t = tracks(items.map_or(&[][..], Vec::as_slice));
+        let t = main_artist_only(tracks(items.map_or(&[][..], Vec::as_slice)));
         if t.is_empty() {
             return Err(DeezerError::EmptyResults);
         }
@@ -1243,6 +1279,7 @@ impl DeezerClient {
                 // Les titres arrivent par pages (2 000 au plus par demande) : on enchaîne jusqu'au total annoncé, sans plafond arbitraire.
                 const PAGE: usize = 2000;
                 const MAX_TRACKS: usize = 50_000;
+                use std::sync::atomic::Ordering::Relaxed;
                 let page = |start: usize| {
                     let body = json!({ "playlist_id": sid.clone(), "lang": self.lang(), "nb": PAGE, "start": start, "tags": true, "header": true });
                     async move { self.gw::<Value>("deezer.pagePlaylist", &body).await }.boxed()
@@ -1253,20 +1290,32 @@ impl DeezerClient {
                     let n = |x: Option<&Value>| x.and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.trim().parse().ok()))).unwrap_or(0) as usize;
                     n(v.pointer("/SONGS/total")).max(n(v.pointer("/DATA/NB_SONG")))
                 };
-                let total = announced(&r);
+                // Titres indisponibles comptés dans le total mais pas envoyés : ils occupent une place dans la playlist. Avant,
+                // la suite était demandée au rang des titres reçus : une demande pour rien, et le dernier titre arrivait en
+                // double (une playlist sur quatre).
+                let filtered = |v: &Value| v.pointer("/SONGS/filtered_count").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let skipped = std::sync::atomic::AtomicUsize::new(filtered(&r));
+                let total = announced(&r).saturating_sub(skipped.load(Relaxed));
                 // Une page en échec et des titres manquants à la fin : erreur plutôt qu'une playlist coupée (la synchro
                 // d'une playlist téléchargée supprimait les titres manquants). Un total annoncé trop grand (titres
                 // indisponibles comptés par Deezer) sans échec de page reste accepté.
                 let mut failed = !collect_pages(&mut songs, total, MAX_TRACKS, |start| {
-                    let fut = page(start);
-                    async move { fut.await.ok().map(|mut v| take_data(&mut v, "SONGS")) }.boxed()
+                    let fut = page(start + skipped.load(Relaxed));
+                    let skipped = &skipped;
+                    async move {
+                        let mut v = fut.await.ok()?;
+                        skipped.fetch_add(filtered(&v), Relaxed);
+                        Some(take_data(&mut v, "SONGS"))
+                    }
+                    .boxed()
                 })
                 .await;
+                let total = announced(&r).saturating_sub(skipped.load(Relaxed));
                 // Deezer plafonne parfois cette méthode (2 000 titres) : la méthode « playlist.getSongs » n'a pas ce plafond.
                 // Même si le total annoncé est « 2 000 » : une page pleine peut signifier un plafond, on tente la suite.
                 // Total annoncé au-delà de ce plafond : il est fiable. Avant, une playlist de 3 000 titres déjà reçue en entier
                 // était redemandée une seconde fois (2,3 Mo et 2,5 s pour rien).
-                let capped = songs.len() >= PAGE && total <= PAGE;
+                let capped = songs.len() >= PAGE && announced(&r) <= PAGE;
                 if total > songs.len() || capped {
                     note(format!("playlist {id} : {} titres reçus sur {total} annoncés par deezer.pagePlaylist, essai de playlist.getSongs", songs.len()));
                     // 1) tout d'un coup (nb = -1 : « tous »)
@@ -1324,9 +1373,14 @@ impl DeezerClient {
                 })
             }
             "album" => {
-                let r: Value = self
-                    .gw("deezer.pageAlbum", &json!({ "alb_id": sid, "lang": self.lang(), "header": true, "tab": 0 }))
-                    .await?;
+                // `nb` 0 : tous les titres de l'album, sans les autres albums de l'artiste ni ses commentaires, que l'app
+                // n'affiche pas (8 fois moins de données, 5 fois plus vite).
+                let mut body = json!({ "alb_id": sid, "lang": self.lang(), "header": true, "tab": 0, "nb": 0 });
+                let mut r: Value = self.gw("deezer.pageAlbum", &body).await?;
+                if data(&r, "SONGS").is_empty() {
+                    body["nb"] = Value::Null;
+                    r = self.gw("deezer.pageAlbum", &body).await?;
+                }
                 let d = r.get("DATA").cloned().unwrap_or(Value::Null);
                 Ok(Collection {
                     public: false,
@@ -1348,7 +1402,8 @@ impl DeezerClient {
                 })
             }
             "artist" => {
-                let page_body = json!({ "art_id": sid, "lang": self.lang(), "tab": 0 });
+                // Onglet 1 : la même page sans la première liste d'albums (3 fois moins de données), inutile ici.
+                let page_body = json!({ "art_id": sid, "lang": self.lang(), "tab": 1 });
                 let disco_body = json!({ "art_id": sid, "discography_mode": "all", "nb": 500, "nb_songs": 0, "start": 0 });
                 let page = self.gw::<Value>("deezer.pageArtist", &page_body);
                 // pageArtist ne renvoie qu'une partie des albums : la discographie complète vient d'une autre méthode.
@@ -1359,7 +1414,11 @@ impl DeezerClient {
 
                 let raw: Vec<Value> = match &disco {
                     Ok(v) => v.get("data").and_then(Value::as_array).cloned().unwrap_or_default(),
-                    Err(_) => data(&r, "ALBUMS").to_vec(), // repli : les albums de la page
+                    // Repli : les albums de la page (onglet 0).
+                    Err(_) => {
+                        let body = json!({ "art_id": sid, "lang": self.lang(), "tab": 0 });
+                        take_data(&mut self.gw::<Value>("deezer.pageArtist", &body).await.unwrap_or_default(), "ALBUMS")
+                    }
                 };
                 // Ses sorties d'un côté, les albums d'autres artistes où il est en featuring de l'autre ; les
                 // compilations d'autres artistes (« Hits 2024 »…) ne sont plus mélangées à sa discographie.

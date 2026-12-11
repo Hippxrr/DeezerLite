@@ -2681,7 +2681,7 @@ private struct QueueList: UIViewRepresentable {
 
         /// À chaque mise en page : place sous la fin de la file, et à la première (taille connue) « À suivre » amené en haut.
         private func laidOut() {
-            guard let view, view.bounds.height > 0, dataSource.snapshot().numberOfItems > 0 else { return }
+            guard let view, view.bounds.height > 0, view.numberOfSections > 0 else { return }
             fitBottom()
             guard !placed else { return }
             placed = true
@@ -2715,9 +2715,10 @@ private struct QueueList: UIViewRepresentable {
         }
 
         private func nextHeader() -> CGRect? {
-            guard let view, let section = dataSource.snapshot().indexOfSection(.next) else { return nil }
+            // « À suivre » : toujours la dernière section. Sans copier l'état de toute la file à chaque image du défilement.
+            guard let view, view.numberOfSections > 0 else { return nil }
             return view.collectionViewLayout.layoutAttributesForSupplementaryView(
-                ofKind: UICollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: section))?.frame
+                ofKind: UICollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: view.numberOfSections - 1))?.frame
         }
 
         // MARK: Gestes

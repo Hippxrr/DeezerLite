@@ -1030,7 +1030,7 @@ struct RecoSettingsView: View {
                     get: { player.reco.enabled },
                     set: { on in player.updateReco { r in
                         r.enabled = on
-                        if on && r.order.allSatisfy(r.hidden.contains) { r.hidden = RecoPrefs().hidden } // tout était masqué : on revient aux catégories de base
+                        if on && r.shown(podcasts: player.podcastsOn).isEmpty { r.hidden = RecoPrefs().hidden } // tout était masqué : on revient aux catégories de base
                     } }
                 )) {
                     SettingLabel(tr("Recommandations"), icon: "sparkles")

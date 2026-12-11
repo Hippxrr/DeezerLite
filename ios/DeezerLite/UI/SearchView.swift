@@ -64,6 +64,9 @@ struct SearchView: View {
     /// Recherche en attente pendant la frappe (remplacée à chaque lettre).
     @State private var pending: Task<Void, Never>?
     @State private var failed = false
+    /// Dernières recherches (10 min) : une lettre effacée ou une recherche de l'historique s'affiche tout de suite, sans rien
+    /// redemander à Deezer.
+    @State private var kept: [String: (at: Date, found: SearchResults)] = [:]
     /// Clavier ouvert sur le champ de recherche.
     @FocusState private var typing: Bool
     /// Recherche en cours de saisie : titre replié et « Annuler » visible, du premier appui sur le champ jusqu'à « Annuler ».
@@ -177,28 +180,7 @@ struct SearchView: View {
                 } else if searching {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
                 } else if let r = results {
-                    if r.tracks.isEmpty && r.albums.isEmpty && r.artists.isEmpty && r.playlists.isEmpty && (!player.podcastsOn || r.podcasts.isEmpty) {
-                        Text(tr("Aucun résultat.")).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 40)
-                    }
-                    // Un artiste recherché : sa fiche en tête (photo, dernière sortie), puis ses titres et albums.
-                    // Choisi par le cœur : nom sans tirets ni accents, petites fautes tolérées, le plus suivi parmi les noms
-                    // proches (« booskap » donne Booska-P). Rien pour un titre de chanson.
-                    let top = r.topArtist
-                    if let top { TopArtist(card: top, onOpen: remember) }
-                    // Nouveaux résultats : une nouvelle grille apparaît en fondu, à partir du début. Avec la même grille, le
-                    // nombre de lignes changeait et les titres glissaient d'une colonne à l'autre, vers la droite.
-                    if !r.tracks.isEmpty {
-                        TrackPages(tracks: r.tracks, onOpen: remember)
-                            .id("\(r.tracks.first?.id ?? 0)-\(r.tracks.count)")
-                            .transition(.opacity)
-                    }
-                    // `.id` : une nouvelle recherche repart au début de chaque rangée (avant : elle gardait le défilement de
-                    // l'ancienne, les premiers résultats étaient hors de l'écran).
-                    if !r.albums.isEmpty { ShelfRow(title: tr("Albums"), cards: r.albums, onOpen: remember).id(resultsQuery) }
-                    if !r.playlists.isEmpty { ShelfRow(title: tr("Playlists"), cards: r.playlists, onOpen: remember).id(resultsQuery) }
-                    if player.podcastsOn, !r.podcasts.isEmpty { ShelfRow(title: tr("Podcasts"), cards: r.podcasts, onOpen: remember).id(resultsQuery) }
-                    let others = r.artists.filter { $0.id != top?.id }
-                    if !others.isEmpty { ShelfRow(title: tr("Artistes"), cards: others, onOpen: remember).id(resultsQuery) }
+                    SearchResultsList(r: r, query: resultsQuery, podcastsOn: player.podcastsOn, onOpen: remember).equatable()
                 }
             }
             // Toute la largeur, même vide : quand la dernière ligne de l'historique part, la colonne ne se réduit plus à rien
@@ -229,6 +211,15 @@ struct SearchView: View {
             return
         }
         failed = false
+        let key = "\(player.profileEpoch) \(player.podcastsOn) \(q)"
+        if let known = kept[key], known.at.timeIntervalSinceNow > -600 {
+            searching = false
+            withAnimation(.easeOut(duration: 0.18)) {
+                results = known.found
+                resultsQuery = q
+            }
+            return
+        }
         pending = Task {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
@@ -237,6 +228,10 @@ struct SearchView: View {
             // Une frappe plus récente a pris le relais : ce résultat est périmé.
             guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
             failed = found == nil
+            if let found {
+                if kept.count >= 20 { kept = [:] }
+                kept[key] = (at: Date(), found: found)
+            }
             withAnimation(.easeOut(duration: 0.18)) {
                 if let found {
                     results = found
@@ -244,6 +239,47 @@ struct SearchView: View {
                 }
             }
             searching = false
+        }
+    }
+}
+
+/// Résultats affichés, refaits seulement quand ils changent. Avant, chaque lettre tapée refaisait tous les titres et toutes les
+/// rangées à l'écran, alors que les nouveaux résultats n'arrivent que 300 ms après la dernière.
+private struct SearchResultsList: View, Equatable {
+    let r: SearchResults
+    /// Recherche qui a donné ces résultats.
+    let query: String
+    let podcastsOn: Bool
+    let onOpen: (Card) -> Void
+
+    nonisolated static func == (a: SearchResultsList, b: SearchResultsList) -> Bool {
+        a.query == b.query && a.podcastsOn == b.podcastsOn && a.r == b.r
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            if r.tracks.isEmpty && r.albums.isEmpty && r.artists.isEmpty && r.playlists.isEmpty && (!podcastsOn || r.podcasts.isEmpty) {
+                Text(tr("Aucun résultat.")).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 40)
+            }
+            // Un artiste recherché : sa fiche en tête (photo, dernière sortie), puis ses titres et albums.
+            // Choisi par le cœur : nom sans tirets ni accents, petites fautes tolérées, le plus suivi parmi les noms
+            // proches (« booskap » donne Booska-P). Rien pour un titre de chanson.
+            let top = r.topArtist
+            if let top { TopArtist(card: top, onOpen: onOpen) }
+            // Nouveaux résultats : une nouvelle grille apparaît en fondu, à partir du début. Avec la même grille, le
+            // nombre de lignes changeait et les titres glissaient d'une colonne à l'autre, vers la droite.
+            if !r.tracks.isEmpty {
+                TrackPages(tracks: r.tracks, onOpen: onOpen)
+                    .id("\(r.tracks.first?.id ?? 0)-\(r.tracks.count)")
+                    .transition(.opacity)
+            }
+            // `.id` : une nouvelle recherche repart au début de chaque rangée (avant : elle gardait le défilement de
+            // l'ancienne, les premiers résultats étaient hors de l'écran).
+            if !r.albums.isEmpty { ShelfRow(title: tr("Albums"), cards: r.albums, onOpen: onOpen).id(query) }
+            if !r.playlists.isEmpty { ShelfRow(title: tr("Playlists"), cards: r.playlists, onOpen: onOpen).id(query) }
+            if podcastsOn, !r.podcasts.isEmpty { ShelfRow(title: tr("Podcasts"), cards: r.podcasts, onOpen: onOpen).id(query) }
+            let others = r.artists.filter { $0.id != top?.id }
+            if !others.isEmpty { ShelfRow(title: tr("Artistes"), cards: others, onOpen: onOpen).id(query) }
         }
     }
 }
@@ -387,6 +423,40 @@ private struct AllTracks: View {
     }
 }
 
+/// Menu d'un titre de l'historique. À part : lui seul suit le téléchargement de son titre (avant, tout l'historique était refait
+/// à chaque avancée de n'importe quel téléchargement).
+private struct HistoryTrackMenu: ViewModifier {
+    @Environment(Player.self) private var player
+    @Environment(\.openRoute) private var openRoute
+    @State private var status = TrackDownloadStatus()
+    let track: Track
+    let cover: String?
+
+    func body(content: Content) -> some View {
+        // Suivi posé juste après l'apparition : d'ici là, l'état du lecteur (voir `TrackDownloadStatus.id`).
+        let followed = status.id == track.id
+        let downloaded = followed ? status.downloaded : player.downloadedIds.contains(track.id)
+        let update = followed ? status.update : player.downloadStates[track.id]
+        let liked = followed ? status.liked : player.lovedIds.contains(track.id)
+        content
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contextMenu {
+                TrackMenu(track: track,
+                          downloaded: downloaded,
+                          downloadState: update?.state,
+                          liked: liked,
+                          canRemove: false,
+                          onRemove: {},
+                          onOpenAlbum: { openRoute(track.albumRoute) },
+                          onOpenArtist: { openRoute(.detail(kind: "artist", id: $0.id, title: $0.name)) })
+                    .equatable()
+            } preview: {
+                TrackMenuPreview(cover: cover, title: track.title, subtitle: track.artist, album: track.album)
+            }
+            .task(id: track.id) { player.observeDownloads(status, for: track.id) }
+    }
+}
+
 /// Recherches et éléments récents (champ vide), comme sur la version bureau.
 private struct HistoryList: View {
     @Environment(Player.self) private var player
@@ -460,21 +530,7 @@ private struct HistoryList: View {
         }
         .buttonStyle(.pressable)
         if let track = entry.track {
-            button
-                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .contextMenu {
-                    TrackMenu(track: track,
-                              downloaded: player.downloadedIds.contains(track.id),
-                              downloadState: player.downloadStates[track.id]?.state,
-                              liked: player.lovedIds.contains(track.id),
-                              canRemove: false,
-                              onRemove: {},
-                              onOpenAlbum: { openRoute(track.albumRoute) },
-                              onOpenArtist: { openRoute(.detail(kind: "artist", id: $0.id, title: $0.name)) })
-                        .equatable()
-                } preview: {
-                    TrackMenuPreview(cover: trackCover(entry), title: track.title, subtitle: track.artist, album: track.album)
-                }
+            button.modifier(HistoryTrackMenu(track: track, cover: trackCover(entry)))
         } else {
             button
         }

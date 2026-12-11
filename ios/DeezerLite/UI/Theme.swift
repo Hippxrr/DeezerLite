@@ -198,14 +198,20 @@ func formatTime(_ seconds: Double) -> String {
     return String(format: "%d:%02d", s / 60, s % 60)
 }
 
-/// Date « AAAA-MM-JJ » de Deezer en toutes lettres : « 20 octobre 2026 », « Aujourd'hui » ou « Hier ».
-/// Une date incomplète (« 2026 », « 2026-10 ») ou illisible est rendue telle quelle.
-func formatDay(_ iso: String) -> String {
+/// Créé une fois (avant, un par épisode affiché).
+private let isoDay: DateFormatter = {
     let parser = DateFormatter()
     parser.locale = Locale(identifier: "en_US_POSIX")
     parser.calendar = Calendar(identifier: .gregorian)
+    parser.timeZone = .autoupdatingCurrent // gardé toute la session : le fuseau peut changer en voyage
     parser.dateFormat = "yyyy-MM-dd"
-    guard let date = parser.date(from: String(iso.prefix(10))) else { return iso }
+    return parser
+}()
+
+/// Date « AAAA-MM-JJ » de Deezer en toutes lettres : « 20 octobre 2026 », « Aujourd'hui » ou « Hier ».
+/// Une date incomplète (« 2026 », « 2026-10 ») ou illisible est rendue telle quelle.
+func formatDay(_ iso: String) -> String {
+    guard let date = isoDay.date(from: String(iso.prefix(10))) else { return iso }
     let calendar = Calendar.current
     if calendar.isDateInToday(date) { return tr("Aujourd'hui") }
     if calendar.isDateInYesterday(date) { return tr("Hier") }

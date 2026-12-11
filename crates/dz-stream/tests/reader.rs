@@ -226,14 +226,14 @@ fn network_cut_resumes_even_when_the_server_ignores_range() {
 
 /// Serveur lent (environ 400 Ko/s) qui sert chaque connexion dans son propre fil, avec ou sans prise en charge de `Range`.
 /// Renvoie l'adresse et la liste des débuts de requête reçus.
-/// `fail_first_range` : la première requête partielle reçoit un 503 (serveur momentanément indisponible).
-fn serve_slow(body: Vec<u8>, honor_range: bool, fail_first_range: bool) -> (String, Arc<std::sync::Mutex<Vec<u64>>>) {
+/// `fail_once` : la première requête partielle dont le début lui convient reçoit un 503 (serveur momentanément indisponible).
+fn serve_slow(body: Vec<u8>, honor_range: bool, fail_once: fn(usize) -> bool) -> (String, Arc<std::sync::Mutex<Vec<u64>>>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     let starts = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = starts.clone();
     let body = Arc::new(body);
-    let failed = Arc::new(std::sync::atomic::AtomicBool::new(!fail_first_range));
+    let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     std::thread::spawn(move || {
         for s in l.incoming().flatten() {
             let body = body.clone();
@@ -250,7 +250,7 @@ fn serve_slow(body: Vec<u8>, honor_range: bool, fail_first_range: bool) -> (Stri
                     .filter(|_| honor_range)
                     .unwrap_or(0);
                 seen.lock().unwrap().push(from as u64);
-                if from > 0 && !failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                if from > 0 && fail_once(from) && !failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     let _ = s.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                     return;
                 }
@@ -285,7 +285,7 @@ fn big_body() -> Vec<u8> {
 fn far_seek_restarts_the_download_there_and_fills_the_gap_afterwards() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let body = big_body();
-    let (url, starts) = serve_slow(body.clone(), true, false);
+    let (url, starts) = serve_slow(body.clone(), true, |_| false);
     let mut r = StreamReader::spawn(rt.handle(), reqwest::Client::new(), url, Arc::new(Xor));
     assert!(r.is_seekable());
 
@@ -312,11 +312,34 @@ fn far_seek_restarts_the_download_there_and_fills_the_gap_afterwards() {
     assert_eq!(&out[full..], &body[full..]);
 }
 
+/// Épisode de podcast repris loin : les longues minutes sautées ne sont pas téléchargées, sauf si le lecteur y revient,
+/// même quand le serveur est momentanément indisponible à ce moment-là.
+#[test]
+fn a_long_skipped_start_is_only_downloaded_if_asked() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let body: Vec<u8> = (0..24 * 1024 * 1024u32).map(|i| (i.wrapping_mul(7) % 253) as u8).collect();
+    let (url, starts) = serve_slow(body.clone(), true, |from| from < 20_000_000);
+    let mut r = StreamReader::spawn(rt.handle(), reqwest::Client::new(), url, Arc::new(Passthrough));
+    let target = body.len() as u64 - 100 * 1024;
+    r.seek(SeekFrom::Start(target)).unwrap();
+    let mut out = Vec::new();
+    r.read_to_end(&mut out).unwrap();
+    assert!(out == body[target as usize..]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(*starts.lock().unwrap(), [0, target], "le début sauté n'est pas redemandé");
+
+    let back = 10_000_001usize;
+    r.seek(SeekFrom::Start(back as u64)).unwrap();
+    let mut b = [0u8; 5000];
+    r.read_exact(&mut b).unwrap();
+    assert!(b == body[back..back + 5000]);
+}
+
 #[test]
 fn far_seek_waits_normally_when_the_server_cannot_resume() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let body: Vec<u8> = big_body()[..600_000].to_vec();
-    let (url, _) = serve_slow(body.clone(), false, false);
+    let (url, _) = serve_slow(body.clone(), false, |_| false);
     let mut r = StreamReader::spawn(rt.handle(), reqwest::Client::new(), url, Arc::new(Passthrough));
     r.seek(SeekFrom::Start(590_000)).unwrap();
     let mut b = [0u8; 100];
@@ -332,7 +355,7 @@ fn far_seek_waits_normally_when_the_server_cannot_resume() {
 fn far_seek_still_jumps_after_a_passing_server_error() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let body = big_body();
-    let (url, starts) = serve_slow(body.clone(), true, true);
+    let (url, starts) = serve_slow(body.clone(), true, |_| true);
     let mut r = StreamReader::spawn(rt.handle(), reqwest::Client::new(), url, Arc::new(Xor));
     assert!(r.is_seekable());
     // 1er saut : la première requête reçoit un 503, la suivante passe. Avant, ce seul échec faisait attendre le

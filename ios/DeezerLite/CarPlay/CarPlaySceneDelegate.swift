@@ -104,7 +104,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
         if !top.isEmpty { sections.append(CPListSection(items: top)) }
         // Recommandations : seulement si elles sont activées, avec les catégories et l'ordre réglés dans l'app.
-        if player.reco.anyVisible {
+        if player.homeWanted {
             for shelf in player.reco.shelves(player.home ?? []) {
                 let items = shelf.items.compactMap(cardItem)
                 if !items.isEmpty { sections.append(CPListSection(items: items, header: shelf.title, sectionIndexTitle: nil)) }

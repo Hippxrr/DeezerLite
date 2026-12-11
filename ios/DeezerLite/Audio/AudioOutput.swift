@@ -68,6 +68,20 @@ enum AudioOutput {
         queue.async { if !(suspended && wanted) { engine?.stop() } }
     }
 
+    /// Session activée, et moteur construit d'avance, pendant que le titre demandé arrive du réseau (voir `AudioSession.activate`).
+    static func activateSession() {
+        queue.async {
+            do {
+                try AVAudioSession.sharedInstance().setActive(true)
+            } catch {
+                print("AVAudioSession.setActive : \(error)")
+                DispatchQueue.main.async { AudioSession.invalidate() } // redemandée à la prochaine lecture
+                return
+            }
+            if engine == nil { engine = make() }
+        }
+    }
+
     /// Pause plus longue que ça : le moteur est arrêté pour de bon (batterie), comme la sortie du bureau.
     private static let pauseKeep: Double = 60
 
@@ -100,7 +114,7 @@ enum AudioOutput {
     }
 
     /// Reprise par l'utilisateur : moteur lancé d'ici, sans attendre l'aller-retour par les fils du cœur (qui le demandera
-    /// ensuite, sans effet). `wait` (écran verrouillé, Centre de contrôle) : attendu 0,5 s au plus, pour que le son tourne
+    /// ensuite, sans effet). `wait` (écran verrouillé, Centre de contrôle) : attendu 1 s au plus (session à réactiver comprise), pour que le son tourne
     /// déjà quand la commande rend la main. Avant, iOS voyait encore le moteur arrêté et le Centre de contrôle repassait
     /// sur « lecture » avant « pause ».
     static func resumeNow(wait: Bool) {
@@ -111,7 +125,7 @@ enum AudioOutput {
             start(id: startID)
             done.signal()
         }
-        if wait { _ = done.wait(timeout: .now() + 0.5) }
+        if wait { _ = done.wait(timeout: .now() + 1) }
     }
 
     /// Démarre le moteur. Juste après une coupure, iOS peut refuser un court instant (l'autre app rend encore le son) :

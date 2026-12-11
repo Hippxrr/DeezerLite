@@ -720,7 +720,10 @@ private struct DownloadRestButton: View {
     let detail: Detail
 
     var body: some View {
-        if player.downloadedCollection(kind: detail.kind, id: detail.id) != nil, detail.tracks.contains(where: { !$0.unavailable && !player.downloadedIds.contains($0.id) && player.downloadStates[$0.id] == nil }) {
+        // Lus une fois : avant, deux lectures suivies par titre, à chaque avancée d'un téléchargement.
+        let (ids, states) = (player.downloadedIds, player.downloadStates)
+        if player.downloadedCollection(kind: detail.kind, id: detail.id) != nil,
+           detail.tracks.contains(where: { !$0.unavailable && !ids.contains($0.id) && states[$0.id] == nil }) {
             Button { player.download(detail) } label: { Image(systemName: "arrow.down.circle") }
                 .accessibilityLabel(tr("Télécharger le reste"))
         }

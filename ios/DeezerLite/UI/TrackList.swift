@@ -85,7 +85,6 @@ private final class PageCollectionView: UICollectionView {
 private struct RowEnvironment: ViewModifier {
     let player: Player
     let openRoute: (Route) -> Void
-    let glassReacts: Bool
     let phase: ScenePhase
     let from: PlayFrom?
 
@@ -94,7 +93,6 @@ private struct RowEnvironment: ViewModifier {
             .environment(player)
             .environment(\.playFrom, from)
             .environment(\.openRoute, openRoute)
-            .environment(\.glassReactsToTouch, glassReacts)
             .environment(\.scenePhase, phase)
             // Couleur du thème (barres de téléchargement, boutons) : posée sur l'app, elle n'arrive pas jusqu'ici.
             .tint(Theme.accent)
@@ -143,7 +141,6 @@ private final class HostingCell: UICollectionViewCell {
 private struct TrackCollection: UIViewRepresentable {
     @Environment(Player.self) private var player
     @Environment(\.openRoute) private var openRoute
-    @Environment(\.glassReactsToTouch) private var glassReacts
     @Environment(\.scenePhase) private var phase
     @Environment(\.playFrom) private var playFrom
     /// Réglages de la page, lus à chaque mise à jour (un `TrackList` de n'importe quel en-tête).
@@ -186,7 +183,7 @@ private struct TrackCollection: UIViewRepresentable {
 
     /// Lu pendant la mise à jour de la vue seulement (plus tard, l'environnement n'est plus valable) : gardé par la liste.
     var environment: RowEnvironment {
-        RowEnvironment(player: player, openRoute: openRoute, glassReacts: glassReacts, phase: phase, from: playFrom)
+        RowEnvironment(player: player, openRoute: openRoute, phase: phase, from: playFrom)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -275,7 +272,9 @@ private struct TrackCollection: UIViewRepresentable {
             self.page = page
             env = page.environment
             applyInsets(page.insets)
-            let envNow = "\(env.glassReacts)|\(env.phase)|\(page.likeButton)|\(page.hideLiked)|\(env.from?.id ?? 0)"
+            // Arrière-plan ou non, rien de plus : c'est tout ce que lisent les lignes (leurs pochettes). Avant, le Centre de contrôle,
+            // le sélecteur d'apps et chaque ouverture ou fermeture du grand lecteur refaisaient les lignes pour rien.
+            let envNow = "\(env.phase == .background)|\(page.likeButton)|\(page.hideLiked)|\(env.from?.id ?? 0)"
             if key != page.key || !Self.same(page.tracks, tracks) || !Self.same(page.list, list) {
                 envKey = envNow
                 shownHeader = page.headerKey

@@ -37,7 +37,7 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16)
                 .animation(.snappy(duration: 0.3), value: items.map(\.id))
-                if !player.reco.anyVisible {
+                if !player.homeWanted {
                     // Recommandations désactivées dans Réglages : rien n'est demandé à Deezer.
                     EmptyView()
                 } else if let all = player.home {

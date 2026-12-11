@@ -140,7 +140,7 @@ pub struct StoredLyrics {
 }
 
 /// Fichier `lyrics/{id}.json` : `lyrics` vide = Deezer n'avait pas de paroles pour ce titre. `checked` : jour de la
-/// dernière demande (absent dans les fichiers d'avant : 0). Sans paroles synchronisées, on redemande chaque semaine :
+/// dernière demande (absent dans les fichiers d'avant : 0). Sans paroles synchronisées, on redemande chaque mois :
 /// Deezer en ajoute régulièrement (avant, une absence gardée l'était pour toujours).
 #[derive(Debug, Serialize, Deserialize)]
 struct LyricsFile {
@@ -150,7 +150,7 @@ struct LyricsFile {
 }
 
 /// Jours entre deux demandes pour un titre téléchargé sans paroles synchronisées.
-const LYRICS_RECHECK_DAYS: u64 = 7;
+const LYRICS_RECHECK_DAYS: u64 = 30; // ouvrir les paroles d'un titre les redemande de toute façon
 /// Titres revérifiés au plus à chaque ouverture de session (le reste à la suivante) : pas de rafale de requêtes.
 const LYRICS_RECHECK_MAX: usize = 300;
 
@@ -657,7 +657,7 @@ impl OfflineStore {
     /// Paroles gardées d'un titre téléchargé : `None` = rien de gardé (demander à Deezer), `Some(None)` = Deezer n'a
     /// pas de paroles pour ce titre, `Some(Some(_))` = les paroles, lisibles sans réseau.
     /// Paroles à (re)demander : jamais gardées (ou fichier abîmé), ou sans paroles synchronisées et vérifiées il y a
-    /// plus d'une semaine.
+    /// plus d'un mois.
     fn lyrics_due(&self, id: i64) -> bool {
         let Ok(bytes) = std::fs::read(lyrics_path(&self.root, id)) else { return true };
         let Ok(file) = serde_json::from_slice::<LyricsFile>(&bytes) else { return true };
@@ -712,8 +712,14 @@ impl OfflineStore {
             return Ok(());
         }
         let mut pending = self.pending.write().map_err(|_| io::Error::other("file des téléchargements verrouillée"))?;
+        let before = pending.len();
         for id in ids {
             pending.remove(id);
+        }
+        // Aucun en attente (titres déjà téléchargés qu'on supprime) : rien à réécrire. Avant, la suppression attendait cette
+        // écriture sur le fil principal.
+        if pending.len() == before {
+            return Ok(());
         }
         drop(pending);
         self.persist_pending()
@@ -1626,7 +1632,7 @@ pub async fn repair_lyrics(api: Arc<DeezerClient>, store: OfflineStore) {
         }
     }
     let _release = Release;
-    // Absentes, illisibles (fichier abîmé), ou sans paroles synchronisées depuis plus d'une semaine : redemandées.
+    // Absentes, illisibles (fichier abîmé), ou sans paroles synchronisées depuis plus d'un mois : redemandées.
     // Un fichier lu par titre (souvent tous) : hors des fils du cœur, qui servent aussi au lecteur et à l'accueil au
     // moment où la session s'ouvre.
     let scan = store.clone();
@@ -1951,6 +1957,7 @@ mod tests {
             artist_id: 1,
             album_id: 2,
             artists: vec![],
+            full_artists: false,
             gain: None,
             disk: 0,
         }
@@ -3071,7 +3078,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_unsynced_lyrics_are_asked_again_after_a_week() {
+    fn missing_or_unsynced_lyrics_are_asked_again_after_a_month() {
         let root = root("lyrics-due");
         let store = OfflineStore::open(root.clone()).unwrap();
         for id in [1, 2, 3, 4] {

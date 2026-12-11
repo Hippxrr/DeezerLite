@@ -1245,7 +1245,7 @@ impl Actor {
                 .iter()
                 .skip(self.index)
                 .take(100)
-                .filter(|&id| !self.ahead_asked.contains(id) && !self.infos.get(id).is_some_and(|i| i.artists.len() > 1))
+                .filter(|&id| !self.ahead_asked.contains(id) && !self.infos.get(id).is_some_and(|i| i.full_artists || i.artists.len() > 1))
                 .filter_map(|&id| store.saved_info(id))
                 .filter(|i| i.artists.len() > 1)
                 .collect(),
@@ -1264,7 +1264,9 @@ impl Actor {
             .filter(|&id| {
                 id > 0 && id != LOCAL_ID && !dz_api::is_episode(id) && !self.enriched.contains(&id) && !self.ahead_asked.contains(&id)
                 && !self.offline.as_ref().is_some_and(|s| s.contains(id))
-                    && !self.infos.get(&id).is_some_and(|i| i.artists.len() > 1)
+                    // Album, playlist, recherche… donnent déjà tous les artistes : rien à demander pour ces titres. Avant, chaque
+                    // file lancée redemandait jusqu'à 100 fiches pour ne rien y changer.
+                    && !self.infos.get(&id).is_some_and(|i| i.full_artists || i.artists.len() > 1)
             })
             .collect();
         if ids.is_empty() {
@@ -1296,7 +1298,7 @@ impl Actor {
             return;
         }
         self.enriched.insert(id);
-        if self.infos.get(&id).is_some_and(|i| i.artists.len() > 1) {
+        if self.infos.get(&id).is_some_and(|i| i.full_artists || i.artists.len() > 1) {
             return; // déjà complet
         }
         let (api, tx) = (self.api.clone(), self.cmd_tx.clone());
@@ -1325,6 +1327,7 @@ impl Actor {
                     t.artist = old.artist.clone();
                     t.artist_id = old.artist_id;
                 }
+                t.full_artists |= old.full_artists;
                 t.release_date = t.release_date.or_else(|| old.release_date.clone());
                 t.added_at = t.added_at.or_else(|| old.added_at.clone());
                 t.cover_url = t.cover_url.or_else(|| old.cover_url.clone());
@@ -1463,7 +1466,7 @@ impl Actor {
         self.prefetched = None;
         let info = TrackInfo {
             id: LOCAL_ID, title, artist: "Source locale".into(), album: String::new(),
-            duration_s: 0, cover_url: None, track_token: None, quality: None, added_at: None, release_date: None, fallback_id: None, restricted: false, artist_id: 0, album_id: 0, artists: Vec::new(), gain: None, disk: 0,
+            duration_s: 0, cover_url: None, track_token: None, quality: None, added_at: None, release_date: None, fallback_id: None, restricted: false, artist_id: 0, album_id: 0, artists: Vec::new(), full_artists: true, gain: None, disk: 0,
         };
         self.infos.insert(LOCAL_ID, info);
         self.cancel_streams();
@@ -2030,7 +2033,11 @@ mod tests {
 
     #[tokio::test]
     async fn upcoming_tracks_get_their_featured_artists_in_one_request() {
-        let mut a = actor(vec![1, 2, 3, 4], 1);
+        let mut a = actor(vec![1, 2, 3, 4, 5], 1);
+        let mut alone = track(5); // album, playlist… : un seul artiste, et Deezer l'a confirmé
+        alone.full_artists = true;
+        a.seed_infos(vec![alone]);
+        a.seed_infos(vec![track(5)]); // revu ensuite dans le Flow : toujours confirmé
         let mut feat = track(3);
         feat.artists = vec![dz_api::ArtistRef { id: 1, name: "A".into() }, dz_api::ArtistRef { id: 2, name: "B".into() }];
         a.seed_infos(vec![track(1), track(2), feat, track(4)]);
@@ -2060,7 +2067,7 @@ mod tests {
     fn track(id: i64) -> TrackInfo {
         TrackInfo {
             id, title: format!("t{id}"), artist: String::new(), album: String::new(), duration_s: 1, cover_url: None, track_token: None,
-            quality: None, added_at: None, release_date: None, fallback_id: None, restricted: false, artist_id: 0, album_id: 0, artists: Vec::new(), gain: None, disk: 0,
+            quality: None, added_at: None, release_date: None, fallback_id: None, restricted: false, artist_id: 0, album_id: 0, artists: Vec::new(), full_artists: false, gain: None, disk: 0,
         }
     }
 

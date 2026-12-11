@@ -22,9 +22,14 @@ final class CoreEvents: Listener, @unchecked Sendable {
 final class TrackDownloadStatus {
     var update: DownloadUpdate?
     var downloaded = false
+    /// Pochette enregistrée sur le téléphone, et « J'aime » : suivis ici aussi. Avant, chaque titre téléchargé ou aimé refaisait
+    /// toutes les lignes affichées.
+    var cover: String?
+    var liked = false
     /// Titre suivi. Une ligne réutilisée pour un autre titre (listes affichées par position) change de titre :
-    /// tant que l'état n'a pas suivi, la ligne lit celui du lecteur (voir `TrackRow`).
-    var id: Int64?
+    /// tant que l'état n'a pas suivi, la ligne lit celui du lecteur (voir `TrackRow`). Pas observé : la ligne qui vient d'apparaître
+    /// montre déjà ces mêmes valeurs. Avant, chaque ligne était calculée deux fois à son arrivée à l'écran.
+    @ObservationIgnored var id: Int64?
 }
 
 private final class WeakTrackDownloadStatus {
@@ -95,7 +100,9 @@ final class Player {
     private(set) var shuffle = false
     private(set) var repeatMode: Repeat = .off
     /// Identifiants des titres aimés (pas les fiches : elles restent dans Rust).
-    private(set) var lovedIds: Set<Int64> = []
+    private(set) var lovedIds: Set<Int64> = [] {
+        didSet { syncDownloadRows() }
+    }
     var showFullPlayer = false {
         didSet { syncCurrentId() }
     }
@@ -164,7 +171,11 @@ final class Player {
     /// est recopiée (voir `CoverLoader.alias`) : avant, au téléchargement fini, la ligne, le mini-lecteur et la pochette du
     /// lecteur ouvert passaient un instant par une case vide (même image, autre adresse, rechargée depuis le fichier).
     func savedCover(_ track: Track) -> String? {
-        guard let saved = savedCovers[track.id] else { return nil }
+        savedCovers[track.id].map { aliased($0, track) }
+    }
+
+    /// `saved` : la pochette enregistrée de ce titre, déjà lue (voir `TrackDownloadStatus.cover`).
+    func aliased(_ saved: String, _ track: Track) -> String {
         if aliasedCovers.insert(track.id).inserted, let deezer = coverFixes[track.id] ?? track.coverUrl, deezer.hasPrefix("http") {
             CoverLoader.shared.alias(deezer, to: saved)
         }
@@ -793,10 +804,12 @@ final class Player {
             }
             if alive.count != downloadRows[id]?.count { downloadRows[id] = alive.map(WeakTrackDownloadStatus.init) }
             let update = downloadStates[id]
-            let downloaded = downloadedIds.contains(id)
+            let downloaded = downloadedIds.contains(id), cover = savedCovers[id], liked = lovedIds.contains(id)
             for status in alive {
                 if status.update != update { status.update = update }
                 if status.downloaded != downloaded { status.downloaded = downloaded }
+                if status.cover != cover { status.cover = cover }
+                if status.liked != liked { status.liked = liked }
             }
         }
     }
@@ -1288,6 +1301,7 @@ final class Player {
             core.setDownloadQuality(quality: downloadQuality)
             core.setLanguage(lang: LanguageStore.shared.current.rawValue)
             core.setPodcasts(on: podcastsOn) // option éteinte : aucun podcast demandé à Deezer
+            core.setRecent(on: reco.showsRecent) // rangée masquée : l'historique des écoutes n'est pas demandé
             // Au lancement, seulement ce qui sert tout de suite : la liste des titres téléchargés seuls (avec un regard sur
             // chaque fichier) est lue juste après, hors du fil principal (voir plus bas).
             downloadedIds = Set(core.downloadedIds())
@@ -1339,6 +1353,7 @@ final class Player {
             MainActor.assumeIsolated {
                 // Ouverture de session ratée plus tôt (Wi-Fi lent, portail…) : retentée au retour dans l'app.
                 self?.retrySessionIfNeeded()
+                if let self, self.homeStale { Task { await self.loadHome(force: false, quiet: true) } }
                 // Téléchargements arrêtés faute de place : repris (de la place a pu être libérée dans Réglages).
                 BackgroundDownloadManager.shared.resumeAfterStorageFull()
             }
@@ -1348,8 +1363,9 @@ final class Player {
                 Task { @MainActor in self?.refreshStatus() }
             }
         }
-        // ARL lisible même iPhone verrouillé (CarPlay peut lancer l'app téléphone dans la poche).
-        KeychainAccess.allowWhileLocked()
+        // ARL lisible même iPhone verrouillé (CarPlay peut lancer l'app téléphone dans la poche). Hors du fil principal : le
+        // trousseau répond par un autre processus, et le premier affichage l'attendait.
+        Task.detached(priority: .utility) { KeychainAccess.allowWhileLocked() }
         // Lancée iPhone verrouillé avant que ce réglage ne soit posé : la session est rouverte au déverrouillage.
         if !UIApplication.shared.isProtectedDataAvailable {
             var observer: NSObjectProtocol?
@@ -1393,7 +1409,7 @@ final class Player {
     /// Lues hors du thread principal (avant, l'écran attendait ces lectures pour s'afficher), pendant l'animation de
     /// lancement. Ce qui est déjà arrivé de Deezer entre-temps n'est pas remplacé par la copie.
     private func showSavedCopy(_ core: Core) async {
-        let wantHome = reco.anyVisible
+        let wantHome = homeWanted
         let gen = profileGeneration
         let copy = await Task.detached(priority: .userInitiated) {
             SavedCopy(home: wantHome ? core.cachedHome() : [],
@@ -1638,9 +1654,6 @@ final class Player {
             profiles = fresh ?? marked
             if let info { account = info }
             showToast(tr("Profil : %@", p.name))
-            // Titres aimés téléchargés : ceux de ce profil (le cœur garde ceux de chaque profil à part). Relus hors du fil
-            // principal : avec des milliers de titres, l'écran se figeait.
-            await refreshDownloadsInBackground()
             prefetch()
             for tab in openTabs { Task { await loadLibrary(tab, force: false) } }
         } catch {
@@ -1718,9 +1731,6 @@ final class Player {
                 sessionReady = true
                 loadWaitingLibrary()
                 forgetOfflineDetails()
-                // Profil ouvert maintenant connu : la liste des téléchargements montre ses Titres aimés à lui. Relue hors du
-                // fil principal (avant : l'app se figeait juste après l'animation de lancement avec une grosse bibliothèque).
-                await refreshDownloadsInBackground()
                 BackgroundDownloadManager.shared.deezerSessionIsReady()
                 prefetch()
                 await loadProfiles()
@@ -1799,10 +1809,7 @@ final class Player {
             loggedIn = true
             sessionReady = true
             loadWaitingLibrary()
-            // Comme à l'ouverture de session : listes des téléchargements relues pour ce compte. Avant, après une session
-            // expirée puis la connexion d'un autre compte, les Titres aimés téléchargés de l'ancien restaient affichés.
             forgetOfflineDetails()
-            await refreshDownloadsInBackground()
             BackgroundDownloadManager.shared.deezerSessionIsReady()
             prefetch()
             await loadProfiles()
@@ -1957,10 +1964,18 @@ final class Player {
             async let p: Void = loadLibrary(0, force: false)
             async let l: Void = refreshLoved()
             async let c: Void = refreshLovedCard()
-            async let d: Void = syncDownloadedCollections()
+            async let d: Void = refreshThenSyncDownloads()
             _ = await (h, p, l, c, d)
             await refreshPinCovers()
         }
+    }
+
+    /// Session ou profil ouvert : les listes des téléchargements montrent ses Titres aimés à lui, puis les playlists et albums
+    /// téléchargés sont mis à jour. Pendant ce temps, l'accueil et la bibliothèque se chargent déjà (avant, ils attendaient
+    /// cette lecture du disque).
+    private func refreshThenSyncDownloads() async {
+        await refreshDownloadsInBackground()
+        await syncDownloadedCollections()
     }
 
     /// Épinglés absents de l'accueil et de la bibliothèque (playlist communautaire…) : leur fiche est redemandée
@@ -1995,51 +2010,69 @@ final class Player {
         if inFlight[key] == task { inFlight[key] = nil }
     }
 
+    /// Au moins une rangée de recommandations à afficher : sinon rien n'est demandé à Deezer.
+    var homeWanted: Bool { reco.anyVisible(podcasts: podcastsOn) }
+
     func updateReco(_ change: (inout RecoPrefs) -> Void) {
+        let hadRecent = reco.showsRecent
         change(&reco)
         // Toutes les catégories masquées = recommandations désactivées, comme sur le bureau.
-        if reco.enabled && reco.order.allSatisfy(reco.hidden.contains) { reco.enabled = false }
+        if reco.enabled && reco.shown(podcasts: podcastsOn).isEmpty { reco.enabled = false }
         reco.save()
-        if reco.anyVisible && home == nil { Task { await loadHome(force: true) } }
+        core?.setRecent(on: reco.showsRecent)
+        // « Écouté récemment » remontrée : relu aussi, il avait été demandé sans l'historique (Flow manquerait).
+        if homeWanted && (home == nil || (reco.showsRecent && !hadRecent)) { Task { await loadHome(force: true) } }
         // Désactivées : rien n'est gardé en mémoire ni redemandé à Deezer (aucun appel tant qu'elles restent coupées).
-        if !reco.anyVisible { home = nil }
+        if !homeWanted { home = nil }
     }
+
+    /// Écoute reçue pendant que personne ne voyait l'accueil : relu à la prochaine occasion (voir `listened`).
+    @ObservationIgnored private var homeStale = false
 
     /// `quiet` : relu de lui-même (écoute reçue), un échec ne s'affiche pas ; avant, un message d'erreur apparaissait alors
     /// que rien n'avait été demandé. L'accueil affiché reste.
     func loadHome(force: Bool, quiet: Bool = false) async {
-        guard sessionReady, reco.anyVisible, force || !refreshed.contains("home") else { return }
+        guard sessionReady, homeWanted, force || homeStale || !refreshed.contains("home") else { return }
         // Hors ligne : rien n'est demandé (l'erreur s'afficherait à chaque visite) ; sans copie, « Réessayer » s'affiche.
         guard force || networkSignature != "none" else { if home == nil { setLoadFailed("home", true) }; return }
         let gen = profileGeneration
+        let renew = force || homeStale
+        homeStale = false
         setLoadFailed("home", false)
-        await once("home#\(gen)", fresh: force) {
+        await once("home#\(gen)", fresh: renew) {
             // En cas d'erreur, la copie affichée reste. Profil changé entre-temps : réponse ignorée.
             let fresh: [Shelf]? = if quiet {
-                try? await self.core?.home(fresh: force)
+                try? await self.core?.home(fresh: renew)
             } else {
-                await self.load(nil as [Shelf]?, { try await $0.home(fresh: force) })
+                await self.load(nil as [Shelf]?, { try await $0.home(fresh: renew) })
             }
             guard gen == self.profileGeneration else { return }
             if let fresh {
-                self.home = fresh
+                if self.home != fresh { self.home = fresh } // identique : l'accueil n'est pas redessiné
                 self.refreshPins(fresh.flatMap(\.items))
                 self.refreshed.insert("home")
             }
             // Échec : redemandé à la prochaine visite et au retour du réseau (avant, plus jamais : squelettes sans fin).
             self.setLoadFailed("home", fresh == nil)
+            if fresh == nil, renew { self.homeStale = true }
         }
     }
 
     /// Écoutes reçues par Deezer depuis le lancement : la page des dernières écoutes se relit à chaque changement.
     private(set) var listenEpoch = 0
 
-    /// Deezer a reçu une écoute : « Écouté récemment » a changé, l'accueil est relu (aussi en arrière-plan : CarPlay
-    /// l'affiche). Avant, il n'était lu qu'une fois par lancement, et tirer pour actualiser renvoyait la copie gardée 5 min
-    /// par le cœur : l'écoute n'y apparaissait pas.
+    /// Deezer a reçu une écoute : « Écouté récemment » a changé, l'accueil est relu. iPhone verrouillé ou autre app à
+    /// l'écran, sans CarPlay : une seule fois, au retour dans l'app (avant, tout l'accueil était retéléchargé à chaque titre
+    /// écouté, même dans la poche). `force` : sans passer par la copie gardée 5 min par le cœur, où l'écoute n'est pas.
     private func listened() {
         listenEpoch &+= 1
-        guard reco.enabled, !reco.hidden.contains("recent") else { return }
+        guard reco.showsRecent else { return }
+        // Scène autre qu'une fenêtre : CarPlay, qui montre l'accueil.
+        if UIApplication.shared.applicationState == .background,
+           UIApplication.shared.connectedScenes.allSatisfy({ $0 is UIWindowScene }) {
+            homeStale = true
+            return
+        }
         Task { await loadHome(force: true, quiet: true) }
     }
 
@@ -2076,7 +2109,7 @@ final class Player {
             }
             guard gen == self.profileGeneration else { return } // profil changé entre-temps
             if let fresh {
-                self.library[tab] = fresh
+                if self.library[tab] != fresh { self.library[tab] = fresh }
                 self.refreshPins(fresh)
                 self.refreshed.insert(key)
             }
@@ -2155,10 +2188,30 @@ final class Player {
         return saved
     }
 
+    /// Copie du téléphone relue hors du fil principal (page déjà affichée, voir `detail`).
+    private func freshLocalDetail(_ route: Route) async -> Detail? {
+        guard let core else { return nil }
+        if let at = noLocalDetail[route], Date().timeIntervalSince(at) < 10 { return nil }
+        return await Task.detached(priority: .userInitiated) { () -> Detail? in
+            switch route {
+            case .detail(let kind, let id, _): core.offlineDetail(kind: kind, id: id)
+            case .loved: core.offlineDetail(kind: "loved", id: 0)
+            case .mix: nil
+            }
+        }.value
+    }
+
     func detail(_ route: Route, force: Bool) async -> Detail? {
-        if (!sessionReady || networkSignature == "none"), let saved = localDetail(route) {
-            cacheDetail(saved, for: route)
-            return saved
+        if !sessionReady || networkSignature == "none" {
+            let asked = profileGeneration
+            // Avant, sur le fil principal, juste après la même lecture faite pour afficher la page.
+            let saved = await freshLocalDetail(route)
+            if let saved, asked == profileGeneration, !sessionReady || networkSignature == "none" {
+                // Inchangée : celle déjà affichée, sa liste n'est pas refaite.
+                if let shown = details[route], shown == saved { return shown }
+                cacheDetail(saved, for: route)
+                return saved
+            }
         }
         // Copie hors ligne gardée pendant une coupure (ou avant l'ouverture de la session) : plus resservie une fois
         // Deezer joignable, sinon la page restait limitée aux titres du téléphone jusqu'à un rafraîchissement manuel.
@@ -2181,7 +2234,10 @@ final class Player {
         if let result, gen == profileGeneration, !staleLoved {
             cacheDetail(result, for: route)
             // Copie hors ligne : seulement les titres du téléphone, pas la liste complète des aimés.
-            if case .loved = route, !result.offline { lovedIds = Set(result.tracks.map(\.id)) }
+            if case .loved = route, !result.offline {
+                let ids = Set(result.tracks.map(\.id))
+                if ids != lovedIds { lovedIds = ids }
+            }
             // MP3 téléchargés : le cœur leur a donné le nom actuel, la liste des téléchargements suit.
             if route.isMp3, !result.offline {
                 if result.tracks.contains(where: { downloadedIds.contains($0.id) }) {
@@ -2212,7 +2268,8 @@ final class Player {
         let edits = lovedEdits
         guard let list = await load(nil as [Track]?, { try await $0.loved() }), gen == profileGeneration,
               lovedListCurrent(since: edits) else { return }
-        lovedIds = Set(list.map(\.id))
+        let ids = Set(list.map(\.id))
+        if ids != lovedIds { lovedIds = ids }
     }
 
     /// Change à chaque « j'aime » : une liste des titres aimés demandée avant ne remplace plus les cœurs (avant, le cœur

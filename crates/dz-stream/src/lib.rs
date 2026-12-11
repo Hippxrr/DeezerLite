@@ -202,6 +202,19 @@ impl Default for State {
 /// nouvelle requête.
 const NEAR: u64 = 512 * 1024;
 
+/// Trou laissé par un saut : comblé tout seul jusqu'à cette taille (titres de musique). Au-delà (épisode de podcast repris
+/// loin), seulement si le lecteur y revient. Avant, reprendre un épisode à 45 min téléchargeait aussi ces 45 min, ~43 Mo.
+const FILL_MAX: u64 = 16 * 1024 * 1024;
+
+/// Ce qui reste à télécharger une fois la fin du titre atteinte.
+enum Rest {
+    /// Trou à combler, à partir de cet octet.
+    Fill(u64),
+    /// Seulement de longs trous : rien tant que le lecteur ne les demande pas.
+    OnDemand,
+    Nothing,
+}
+
 impl State {
     /// Octets disponibles d'un seul tenant à partir de `pos`.
     fn available_at(&self, pos: u64) -> u64 {
@@ -226,16 +239,19 @@ impl State {
         end
     }
 
-    /// Premier octet pas encore reçu (`None` : titre complet).
-    fn first_gap(&self, total: u64) -> Option<u64> {
-        let mut expected = 0;
-        for &(start, end) in &self.ranges {
+    fn rest(&self, total: u64) -> Rest {
+        let (mut expected, mut rest) = (0, Rest::Nothing);
+        for &(start, end) in self.ranges.iter().chain(&[(total, total)]) {
             if start > expected {
-                return Some(expected);
+                // Serveur qui ne sait pas reprendre ailleurs : tout est téléchargé dans l'ordre.
+                if self.no_seek || start - expected <= FILL_MAX {
+                    return Rest::Fill(expected);
+                }
+                rest = Rest::OnDemand;
             }
             expected = expected.max(end);
         }
-        (expected < total).then_some(expected)
+        rest
     }
 }
 
@@ -401,6 +417,8 @@ async fn pump(
     // Relance en cours ailleurs dans le titre : (position, demandée par le lecteur ?, requête). Le flux en cours continue
     // pendant ce temps : rien n'est perdu si le serveur répond lentement.
     let mut switching: Option<(u64, bool, futures_util::future::BoxFuture<'static, Result<ByteStream, NoResume>>)> = None;
+    // Fin du titre reçue, longs trous laissés de côté (`Rest::OnDemand`) : plus de flux, jusqu'à un saut du lecteur.
+    let mut idle = false;
 
     loop {
         // Saut demandé par le lecteur : relance là-bas (remplace une relance interne en cours).
@@ -420,6 +438,7 @@ async fn pump(
             Event::Switched(Ok(next)) => {
                 let (target, _, _) = switching.take().expect("relance");
                 stream = Some(next);
+                idle = false;
                 cursor = target;
                 pending.clear();
                 resumes = 0;
@@ -430,10 +449,17 @@ async fn pump(
                 continue;
             }
             Event::Switched(Err(why)) => {
-                let (_, asked, _) = switching.take().expect("relance");
+                let (target, asked, _) = switching.take().expect("relance");
                 {
                     let mut st = inner.lock()?;
                     st.seeking_to = None;
+                    // Plus aucun flux en cours : les nouveaux essais (plus bas) visent l'endroit demandé.
+                    if idle {
+                        idle = false;
+                        cursor = target;
+                        st.cursor = target;
+                        pending.clear();
+                    }
                     // Le serveur ne sait pas reprendre au milieu : le lecteur attendra le téléchargement dans l'ordre.
                     // Une erreur passagère (réseau, 503) laisse le lecteur redemander le saut, 3 fois de suite au plus.
                     // Avant, un seul échec passager désactivait les sauts rapides pour tout le reste du titre.
@@ -484,10 +510,14 @@ async fn pump(
                 // Arrivé sur une partie déjà reçue (après un saut) : on passe à la suivante qui manque.
                 if reached > cursor && switching.is_none() {
                     if let Some(total) = total {
-                        let next = if reached >= total { inner.lock()?.first_gap(total) } else { Some(reached) };
+                        let next = if reached >= total { inner.lock()?.rest(total) } else { Rest::Fill(reached) };
                         match next {
-                            Some(next) => switching = Some(start_switch(inner, &http, url, next, total)?),
-                            None => return finish(inner),
+                            Rest::Fill(next) => switching = Some(start_switch(inner, &http, url, next, total)?),
+                            Rest::OnDemand => {
+                                stream = None;
+                                idle = true;
+                            }
+                            Rest::Nothing => return finish(inner),
                         }
                     }
                 }
@@ -520,19 +550,18 @@ async fn pump(
                     }
                     stream = None;
                     // Fin du titre atteinte après un saut : on revient combler ce qui manque avant.
-                    let gap = match total {
-                        Some(total) => inner.lock()?.first_gap(total).map(|gap| (gap, total)),
-                        None => None,
-                    };
-                    match gap {
-                        Some((gap, total)) => {
+                    let Some(total) = total else { return finish(inner) };
+                    let rest = inner.lock()?.rest(total);
+                    match rest {
+                        Rest::Fill(gap) => {
                             if switching.is_none() {
                                 switching = Some(start_switch(inner, &http, url, gap, total)?);
                             }
-                            continue;
                         }
-                        None => return finish(inner),
+                        Rest::OnDemand => idle = true,
+                        Rest::Nothing => return finish(inner),
                     }
+                    continue;
                 }
             }
         };
