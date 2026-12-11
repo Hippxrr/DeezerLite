@@ -1259,7 +1259,38 @@ struct NowPlayingView: View {
         }
     }
 
+    @ViewBuilder
     private var controls: some View {
+        if player.current?.isEpisode == true { episodeControls } else { trackControls }
+    }
+
+    /// Podcast : −15 s et +30 s autour de lecture / pause ; précédent et suivant sur les côtés, à la place de répéter et
+    /// aléatoire.
+    private var episodeControls: some View {
+        HStack {
+            episodeButton("backward.end.fill", size: 18, side: 44, label: tr("Titre précédent")) { player.previous() }
+                .skipEnabled(player.hasPrevious)
+            Spacer()
+            episodeButton("gobackward.15", size: 32, side: 64, label: tr("Reculer de 15 secondes")) { player.jump(by: -15) }
+            Spacer()
+            Color.clear.frame(width: 80, height: 80) // place du bouton lecture / pause, posé par-dessus (voir `body`)
+            Spacer()
+            episodeButton("goforward.30", size: 32, side: 64, label: tr("Avancer de 30 secondes")) { player.jump(by: 30) }
+            Spacer()
+            episodeButton("forward.end.fill", size: 18, side: 44, label: tr("Titre suivant")) { player.next() }
+                .skipEnabled(player.hasNext)
+        }
+        .buttonStyle(.pressable)
+    }
+
+    private func episodeButton(_ icon: String, size: CGFloat, side: CGFloat, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: size, weight: .medium)).frame(width: side, height: side).contentShape(Rectangle())
+        }
+        .accessibilityLabel(label)
+    }
+
+    private var trackControls: some View {
         HStack {
             // Flow : file sans fin, répéter ou mélanger n'a pas de sens (place gardée pour ne pas décaler les boutons).
             if player.isFlow {
@@ -3130,7 +3161,7 @@ struct CreditsView: View {
                         ProgressView().padding(.top, 30)
                     } else if let credits, !credits.roles.isEmpty || credits.label != nil || credits.releaseDate != nil {
                         ForEach(credits.roles, id: \.role) { role in
-                            CreditCard(title: role.role) {
+                            CreditCard(title: tr(role.role)) {
                                 ForEach(role.names, id: \.self) { name in
                                     Text(name).font(.body.weight(.medium))
                                 }

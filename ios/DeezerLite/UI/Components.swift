@@ -869,7 +869,7 @@ struct CardView: View {
                 VStack(alignment: card.kind == "artist" ? .center : .leading, spacing: 2) {
                     Text(card.kind == "loved" ? player.lovedTitle : card.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                     if !card.subtitle.isEmpty {
-                        Text(card.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(trCard(card.subtitle)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 // Toute la largeur de la carte, même sous un titre court.
@@ -886,7 +886,7 @@ struct CardView: View {
             PinMenu(card: card)
             CoverMenu(card: card)
             ShareCardButton(card: card)
-            DeletePlaylistMenu(card: card)
+            OwnPlaylistMenu(card: card)
         }
     }
 }
@@ -1155,7 +1155,7 @@ struct CardRow: View {
             openCard(card, route: openRoute, genre: openGenre)
         } label: {
             ItemRow(title: card.kind == "loved" ? player.lovedTitle : card.kind == "mp3" ? player.mp3Title : card.title,
-                    subtitle: card.subtitle, tile: tile) {
+                    subtitle: trCard(card.subtitle), tile: tile) {
                 CardArt(card: card, side: tile ?? 64)
             }
         }
@@ -1168,7 +1168,7 @@ struct CardRow: View {
             if let onReorder {
                 Button(action: onReorder) { Label(reorderLabel ?? tr("Réorganiser l'accueil"), systemImage: "arrow.up.arrow.down") }
             }
-            DeletePlaylistMenu(card: card)
+            OwnPlaylistMenu(card: card)
         }
     }
 }

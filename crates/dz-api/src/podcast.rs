@@ -130,6 +130,11 @@ pub(crate) fn info_frame_len(head: &[u8]) -> Option<u64> {
     head.windows(4).any(|w| w == b"Info" || w == b"Xing").then_some(len)
 }
 
+/// Fin de l'en-tête Xing/Info au début du son gardé, après les quelques octets que la coupe d'une pub peut laisser.
+pub(crate) fn info_frame_end(head: &[u8]) -> Option<u64> {
+    (0..=16).find_map(|i| Some(i as u64 + info_frame_len(head.get(i..(i + 64).min(head.len()))?)?))
+}
+
 /// Épisodes d'une réponse (`data` d'une liste, ou la liste elle-même).
 pub(crate) fn episodes(v: &Value) -> Vec<TrackInfo> {
     let list = v.get("data").unwrap_or(v);
@@ -157,7 +162,7 @@ impl DeezerClient {
     /// Page d'un podcast, avec `nb` épisodes à partir de `start`.
     pub async fn podcast(&self, id: u64, start: u32, nb: u32) -> Result<Podcast> {
         let uid = self.user_id().await.unwrap_or(0);
-        let body = json!({ "SHOW_ID": id.to_string(), "NB": nb, "START": start, "LANG": "fr", "USER_ID": uid.to_string() });
+        let body = json!({ "SHOW_ID": id.to_string(), "NB": nb, "START": start, "LANG": self.lang(), "USER_ID": uid.to_string() });
         let r: Value = self.gw("deezer.pageShow", &body).await?;
         let data = r.get("DATA").unwrap_or(&Value::Null);
         let card = podcast_card(data).ok_or(DeezerError::NoMediaSource)?;
@@ -223,15 +228,23 @@ impl DeezerClient {
             return Ok((fin.to_string(), Vec::new()));
         };
         let mut cuts = audiomeans_cuts(ap, audio);
-        if cuts.first().is_some_and(|c| c.0 != audio) {
-            // Pas de pub au début : l'en-tête Info du fichier compte celles du milieu dans la durée. Retiré aussi.
-            let (k, v) = range(audio, audio + 63);
+        // Premier son gardé : après la pub du début s'il y en a une.
+        let start = cuts.first().filter(|c| c.0 == audio).map_or(audio, |c| c.1);
+        if !cuts.is_empty() {
+            // Son en-tête Info ne donne pas la durée de l'épisode : celle du fichier avec ses pubs, ou, après une pub au début,
+            // celle du premier morceau seulement (l'épisode s'arrêtait à la pub du milieu ; après 3 s de jingle chez RTL).
+            // Retiré aussi.
+            let (k, v) = range(start, start + 95);
             let head = match self.http().get(fin.clone()).header(k, v).timeout(std::time::Duration::from_secs(8)).send().await {
                 Ok(r) => r.bytes().await.ok(),
                 Err(_) => None,
             };
-            if let Some(n) = head.as_deref().and_then(info_frame_len) {
-                cuts.insert(0, (audio, audio + n));
+            if let Some(n) = head.as_deref().and_then(info_frame_end) {
+                if start == audio {
+                    cuts.insert(0, (audio, audio + n));
+                } else {
+                    cuts[0].1 += n;
+                }
             }
         }
         Ok((fin.to_string(), cuts))
@@ -307,6 +320,9 @@ mod tests {
         info.extend([0u8; 32]);
         info.extend(b"Info");
         assert_eq!(info_frame_len(&info), Some(417));
+        // Après une pub au début (Konbini) : 4 octets restants, puis l'en-tête du premier morceau.
+        assert_eq!(info_frame_end(&[&[0xAA; 4], &info[..]].concat()), Some(421));
+        assert_eq!(info_frame_end(&[0xAA; 96]), None);
         assert_eq!(info_frame_len(&[0xFF, 0xFB, 0x90, 0x00, 0, 0, 0, 0]), None);
     }
 

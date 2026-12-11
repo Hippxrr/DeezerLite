@@ -569,6 +569,18 @@ impl OfflineStore {
         list
     }
 
+    /// Collection telle qu'enregistrée (adresse Deezer de sa pochette), si rien n'y manque sur le téléphone : tous ses
+    /// titres, et sa pochette.
+    pub fn complete_collection(&self, kind: &str, id: u64) -> Option<OfflineCollection> {
+        let collection = self.collections.read().ok()?.get(&collection_key(kind, id))?.clone();
+        let cover = match &collection.cover {
+            Some(cover) => self.root.join(cover).is_file(),
+            None => collection.cover_url.is_none(),
+        };
+        let entries = self.entries.read().ok()?;
+        (cover && collection.track_ids.iter().all(|id| entries.contains_key(id))).then_some(collection)
+    }
+
     /// Lue une seule fois dans l'index, sans regarder chaque fichier audio (leur taille est vérifiée à l'ouverture du
     /// stockage), et chaque pochette d'album partagée n'est cherchée qu'une fois sur le disque. Avant : deux accès disque
     /// par titre (6 000 pour 3 000 titres aimés), sur le fil principal à l'ouverture d'une page hors ligne.
@@ -1332,6 +1344,11 @@ pub async fn store_collection_removing(
     let same_url = previous.as_ref().is_some_and(|saved| saved.cover_url == collection.cover_url);
     // L'ancienne pochette reste en place pendant le téléchargement de la nouvelle (gardée si celui-ci échoue).
     collection.cover = previous_cover.clone();
+    // Déjà téléchargée : sa date reste. Avant, chaque lancement les redatait une à une, et la page Téléchargements
+    // s'inversait. Sauf les titres aimés : leur date dit quel profil a servi en dernier (voir `latest_collection_id`).
+    if let Some(saved) = previous.as_ref().filter(|_| kind != "loved") {
+        collection.downloaded_at = saved.downloaded_at;
+    }
     // Titres retirés de la collection chez Deezer (synchro) : plus téléchargés, sauf s'ils l'ont été pour eux-mêmes ou
     // restent dans une autre collection. Une liste bien plus courte qu'avant peut venir d'une réponse incomplète de
     // Deezer (page manquante) : rien n'est supprimé dans ce cas, mieux vaut garder des titres en trop qu'en perdre.

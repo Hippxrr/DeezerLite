@@ -518,7 +518,7 @@ struct SettingsView: View {
     /// Langue de l'app : changée tout de suite, sans relancer.
     private var languageGroup: some View {
         group(tr("Langue")) {
-            Picker(tr("Langue"), selection: Binding(get: { LanguageStore.shared.current }, set: { LanguageStore.shared.select($0) })) {
+            Picker(tr("Langue"), selection: Binding(get: { LanguageStore.shared.current }, set: { player.setLanguage($0) })) {
                 ForEach(AppLanguage.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
@@ -708,7 +708,7 @@ struct SettingsView: View {
             .task(id: player.downloadQuality) { qualityChanges = await player.downloadsInOtherQuality() }
         if !qualityChanges.isEmpty { qualityUpdateRow }
         if let playing = player.current?.quality {
-            Text(tr("Titre en cours : %@", playing)).font(.caption).foregroundStyle(.secondary).padding(.top, -14).padding(.leading, 4)
+            Text(tr("Titre en cours : %@", tr(playing))).font(.caption).foregroundStyle(.secondary).padding(.top, -14).padding(.leading, 4)
         }
         group(tr("Téléchargements")) {
             toggle("wifi", tr("Télécharger en Wi-Fi seulement"), $downloadsWifiOnly)

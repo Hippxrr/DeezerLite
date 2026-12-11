@@ -61,7 +61,7 @@ struct HistoryEntry: Codable, Hashable {
             case "artist": tr("Artiste")
             case "album": card?.subtitle.isEmpty == false ? tr("Album · %@", card?.subtitle ?? "") : tr("Album")
             case "playlist": tr("Playlist")
-            default: card?.subtitle ?? ""
+            default: trCard(card?.subtitle ?? "")
             }
         }
     }

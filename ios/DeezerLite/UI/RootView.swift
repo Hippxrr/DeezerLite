@@ -418,6 +418,7 @@ struct MainTabs: View {
     var body: some View {
         ZStack {
             tabs.modifier(UnderPlayer(pages: true))
+                .modifier(PlaylistRename())
                 // Ici plutôt qu'avec les autres réactions plus bas : ajoutée à cette longue chaîne, elle dépassait ce que le
                 // compilateur sait vérifier.
                 .onChange(of: player.openDownloadsPage) { showDownloadsPage() }

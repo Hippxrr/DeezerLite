@@ -12,3 +12,4 @@ serde_json.workspace = true
 thiserror.workspace = true
 url.workspace = true
 futures-util.workspace = true
+md-5.workspace = true

@@ -41,6 +41,12 @@ enum NowPlaying {
         }
         on(cc.nextTrackCommand) { _ in player.next(); return .success }
         on(cc.previousTrackCommand) { _ in player.previous(); return .success }
+        // Épisode de podcast seulement (voir `update`) : iOS montre alors −15 s / +30 s à la place de précédent / suivant.
+        cc.skipBackwardCommand.preferredIntervals = [15]
+        cc.skipForwardCommand.preferredIntervals = [30]
+        on(cc.skipBackwardCommand) { _ in player.jump(by: -15); return .success }
+        on(cc.skipForwardCommand) { _ in player.jump(by: 30); return .success }
+        setJumps(false)
         on(cc.changePlaybackPositionCommand) { e in
             guard let e = e as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             player.seek(seconds: e.positionTime)
@@ -55,11 +61,17 @@ enum NowPlaying {
         if cc.previousTrackCommand.isEnabled != previous { cc.previousTrackCommand.isEnabled = previous }
     }
 
+    private static func setJumps(_ on: Bool) {
+        let cc = MPRemoteCommandCenter.shared()
+        for command in [cc.skipBackwardCommand, cc.skipForwardCommand] where command.isEnabled != on { command.isEnabled = on }
+    }
+
     /// `cover` : pochette à montrer (celle choisie ici pour un MP3 importé, sinon celle du titre). `sharp` faux pendant une
     /// rafale de suivant / précédent : la grande pochette n'est demandée qu'au titre où l'on s'arrête (avant, une par titre
     /// sauté, sans pouvoir l'annuler).
     static func update(track: Track?, status: Status, cover: String?, sharp: Bool = true) {
         let center = MPNowPlayingInfoCenter.default()
+        setJumps(track?.isEpisode == true)
         guard let track else {
             center.nowPlayingInfo = nil
             shownTrack = nil

@@ -36,7 +36,7 @@ struct PlaylistChooser: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(card.title).lineLimit(1)
                                     if !card.subtitle.isEmpty {
-                                        Text(card.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        Text(trCard(card.subtitle)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                     }
                                 }
                             }
@@ -156,17 +156,36 @@ private struct NewPlaylistSheet: View {
     }
 }
 
-/// « Supprimer la playlist » dans l'appui long sur une de ses playlists (confirmation demandée ensuite, voir RootView).
-struct DeletePlaylistMenu: View {
+/// « Renommer… » et « Supprimer la playlist » dans l'appui long sur une de ses playlists (fenêtres : voir `PlaylistRename`
+/// et RootView).
+struct OwnPlaylistMenu: View {
     @Environment(Player.self) private var player
     let card: Card
 
     var body: some View {
         if card.kind == "playlist" && card.owned {
+            Button { player.renamingPlaylist = card } label: { Label(tr("Renommer…"), systemImage: "pencil") }
             Button(role: .destructive) { player.deletingPlaylist = card } label: {
                 Label(tr("Supprimer la playlist"), systemImage: "trash")
             }
         }
+    }
+}
+
+/// Fenêtre « Renommer » d'une de ses playlists.
+struct PlaylistRename: ViewModifier {
+    @Environment(Player.self) private var player
+    @State private var name = ""
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: player.renamingPlaylist?.id) { if let card = player.renamingPlaylist { name = card.title } }
+            .alert(tr("Renommer"), isPresented: Binding(get: { player.renamingPlaylist != nil }, set: { if !$0 { player.renamingPlaylist = nil } }),
+                   presenting: player.renamingPlaylist) { card in
+                TextField(card.title, text: $name)
+                Button(tr("Annuler"), role: .cancel) {}
+                Button("OK") { Task { await player.renamePlaylist(card, name) } }
+            }
     }
 }
 

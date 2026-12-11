@@ -166,11 +166,14 @@ struct SearchView: View {
                 if query.trimmingCharacters(in: .whitespaces).isEmpty {
                     HistoryList { query = $0 }
                 } else if failed {
-                    Label(tr("Recherche impossible pour l'instant. Vérifie ta connexion."), systemImage: "wifi.exclamationmark")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 40)
+                    VStack(spacing: 12) {
+                        Label(tr("Recherche impossible pour l'instant. Vérifie ta connexion."), systemImage: "wifi.exclamationmark")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Button(tr("Réessayer")) { run(after: .zero) }.buttonStyle(.bordered)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 40)
                 } else if searching {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
                 } else if let r = results {
@@ -260,7 +263,7 @@ private struct TopArtist: View {
                     CoverView(url: card.coverUrl, side: 76, round: true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(card.title).font(.title3.bold()).lineLimit(1)
-                        Text(card.subtitle.isEmpty ? tr("Artiste") : card.subtitle).font(.subheadline).foregroundStyle(.secondary)
+                        Text(card.subtitle.isEmpty ? tr("Artiste") : trCard(card.subtitle)).font(.subheadline).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
@@ -281,7 +284,7 @@ private struct TopArtist: View {
                                 .background(.primary, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                             Text(latest.title).font(.headline).lineLimit(2)
                             if !latest.subtitle.isEmpty {
-                                Text(latest.subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                                Text(trCard(latest.subtitle)).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                             }
                         }
                         Spacer(minLength: 0)

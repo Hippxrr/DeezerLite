@@ -47,6 +47,29 @@ func tr(_ french: String) -> String {
     return language == .en ? text.en : text.es
 }
 
+/// Message du cœur, en français : traduit s'il est connu, sinon morceau par morceau autour de « : » (« Deezer a refusé ce
+/// titre : … » garde la réponse de Deezer telle quelle).
+func trCore(_ message: String) -> String {
+    guard LanguageStore.shared.current != .fr, Translations.table[message] == nil,
+          let sep = message.range(of: " : ") ?? message.range(of: ": ") else { return tr(message) }
+    return tr(String(message[..<sep.lowerBound])) + ": " + trCore(String(message[sep.upperBound...]))
+}
+
+/// Sous-titre d'une carte ou d'une page, assemblé en français par le cœur (« Artiste · 1 234 fans », « 12 titres ») :
+/// traduit à l'affichage, morceau par morceau. Un nom (artiste, créateur d'une playlist) reste tel quel.
+func trCard(_ subtitle: String) -> String {
+    guard LanguageStore.shared.current != .fr else { return subtitle }
+    return subtitle.components(separatedBy: " · ").map { part in
+        if ["Artiste", "Album", "Single", "Compilation"].contains(part) { return tr(part) }
+        if let mid = part.range(of: " titres chargés sur ") {
+            return tr("%@ titres chargés sur %@", String(part[..<mid.lowerBound]), String(part[mid.upperBound...]))
+        }
+        let count = part.dropLast(" titres".count)
+        guard part.hasSuffix(" titres"), !count.isEmpty, count.allSatisfy(\.isNumber) else { return part }
+        return count == "1" ? tr("1 titre") : tr("%@ titres", String(count))
+    }.joined(separator: " · ")
+}
+
 /// Texte à variables : `%@` y marque leur place, dans chaque langue.
 func tr(_ french: String, _ values: String...) -> String {
     String(format: tr(french), arguments: values.map { $0 as NSString })

@@ -377,6 +377,9 @@ final class Player {
     private func syncDownloadedCollection(kind: String, id: UInt64) async {
         guard let core, downloadedCollection(kind: kind, id: id) != nil else { return }
         let gen = profileGeneration
+        // Playlist inchangée et complète sur le téléphone : une petite requête (0,5 Ko) suffit à le savoir. Avant, tous ses
+        // titres étaient relus à chaque lancement.
+        if kind == "playlist", await core.downloadedPlaylistUnchanged(id: id) { return }
         let fresh: Detail
         do {
             fresh = kind == "loved"
@@ -1283,6 +1286,7 @@ final class Player {
             // Compte Famille : le profil choisi la dernière fois est rouvert dès la connexion.
             core.setProfile(id: Self.savedProfile)
             core.setDownloadQuality(quality: downloadQuality)
+            core.setLanguage(lang: LanguageStore.shared.current.rawValue)
             core.setPodcasts(on: podcastsOn) // option éteinte : aucun podcast demandé à Deezer
             // Au lancement, seulement ce qui sert tout de suite : la liste des titres téléchargés seuls (avec un regard sur
             // chaque fichier) est lue juste après, hors du fil principal (voir plus bas).
@@ -1494,6 +1498,7 @@ final class Player {
         activateOutput()
         current = queue[index]
         shownIndex = index
+        isFlow = last.fromKind == "flow" // repris comme un Flow par le cœur aussi (il se renouvelle)
         startLoading()
         let request = playRequests
         let ids = last.tracks.map(\.id)
@@ -1508,6 +1513,7 @@ final class Player {
                 // figeait la barre de progression et le bouton lecture du titre lancé).
                 guard request == playRequests else { return }
                 loading = false
+                isFlow = false
                 pendingRestore = last // un nouvel appui sur lecture la retente (avant : plus rien ne se passait)
                 // Titre gardé de nouveau affiché (avant : celui demandé, avec la position de l'autre).
                 if queue.indices.contains(queueIndex) {
@@ -1908,6 +1914,7 @@ final class Player {
         creditsTrack = nil
         playlistTrack = nil
         deletingPlaylist = nil
+        renamingPlaylist = nil
         showFullPlayer = false
         clearHistory()
         pendingRestore = nil
@@ -1960,20 +1967,14 @@ final class Player {
     /// une fois par lancement, l'un après l'autre, pour que la pochette affichée sur l'accueil soit la bonne.
     private func refreshPinCovers() async {
         guard let core else { return }
-        let known = (library[0] ?? []) + (library[1] ?? []) + (home ?? []).flatMap(\.items)
+        let known = (library[0] ?? []) + (library[1] ?? []) + (library[2] ?? []) + (home ?? []).flatMap(\.items)
         let stale = pins.filter { pin in
             ["playlist", "album", "artist"].contains(pin.kind) && !known.contains { pin.matches($0) }
         }
         for pin in stale {
-            // Playlist : fiche légère (titre, pochette), sans ses titres. Album, artiste : leur page.
-            if pin.kind == "playlist" {
-                guard let card = try? await core.playlistCard(id: pin.id) else { continue }
-                refreshPins([card])
-                continue
-            }
-            guard let detail = try? await core.openDetail(kind: pin.kind, id: pin.id), !detail.offline else { continue }
-            refreshPins([Card(kind: pin.kind, id: pin.id, title: detail.title, subtitle: detail.subtitle,
-                              coverUrl: detail.coverUrl, owned: detail.owned, key: pin.key)])
+            // Fiche légère (titre, pochette) : avant, la page entière d'un album ou d'un artiste était chargée.
+            guard let card = try? await core.lightCard(kind: pin.kind, id: pin.id) else { continue }
+            refreshPins([card])
         }
     }
 
@@ -2569,6 +2570,14 @@ final class Player {
         if sleepTimer == .trackEnd { scheduleSleep() }
     }
 
+    /// Podcast : recule ou avance de quelques secondes, sans dépasser la fin de l'épisode.
+    func jump(by seconds: Double) {
+        guard !loading else { return } // position pas encore connue
+        let end = Double(status.durationMs) / 1000
+        let target = position(at: Date()) + seconds
+        seek(seconds: end > 0 ? min(target, end - 1) : target)
+    }
+
     // MARK: Minuterie de sommeil
 
     /// Arrêt de la musique après un délai, ou à la fin du titre en cours. Désactivée par défaut, jamais gardée d'un
@@ -2902,6 +2911,13 @@ final class Player {
     var deletingMp3: Track?
     /// Titre téléchargé dont la suppression attend la confirmation (menu d'un titre).
     var removingDownload: Track?
+    /// Réglages › Général › Langue. Les rangées de l'accueil sont nommées par Deezer : relues dans la nouvelle langue.
+    func setLanguage(_ language: AppLanguage) {
+        LanguageStore.shared.select(language)
+        core?.setLanguage(lang: language.rawValue)
+        Task { await loadHome(force: true, quiet: true) }
+    }
+
     /// Réglages › Général › Podcasts : podcasts dans la recherche, l'accueil et la Bibliothèque. Éteint par défaut.
     var podcastsOn = UserDefaults.standard.bool(forKey: "podcasts") {
         didSet {
@@ -3058,6 +3074,11 @@ final class Player {
     var playlistTrack: Track?
     /// Playlist dont la suppression attend la confirmation.
     var deletingPlaylist: Card?
+    /// Playlist dont la fenêtre « Renommer » est ouverte.
+    var renamingPlaylist: Card?
+    /// Dernière playlist renommée : sa page, si elle est ouverte, prend le nouveau nom sans se recharger.
+    private(set) var renamedPlaylist: RenamedPlaylist?
+    struct RenamedPlaylist: Equatable { let id: UInt64, title: String }
 
     /// Crée une playlist, publique ou privée (avec ces titres, éventuellement aucun), et envoie sa pochette chez Deezer
     /// si une image est choisie. `false` si Deezer refuse (message affiché). Avant, toujours privée.
@@ -3093,6 +3114,22 @@ final class Player {
         } catch {
             showToast(describe(error), seconds: 4)
             return false
+        }
+    }
+
+    /// Renomme une de ses playlists chez Deezer : le nom change partout (Bibliothèque, accueil, page ouverte).
+    func renamePlaylist(_ card: Card, _ name: String) async {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let core, !title.isEmpty, title != card.title else { return }
+        do {
+            try await core.playlistRename(playlistId: card.id, title: title)
+            forgetDetail(kind: "playlist", id: card.id)
+            refreshPins([Card(kind: "playlist", id: card.id, title: title, subtitle: card.subtitle, coverUrl: nil, owned: true, key: "")])
+            if let i = library[0]?.firstIndex(where: { $0.kind == "playlist" && $0.id == card.id }) { library[0]?[i].title = title }
+            renamedPlaylist = RenamedPlaylist(id: card.id, title: title)
+            showToast(tr("Playlist renommée"))
+        } catch {
+            showToast(describe(error), seconds: 4)
         }
     }
 
@@ -3172,8 +3209,7 @@ final class Player {
     /// Change à chaque lecture demandée (titre, file, suivant…) : l'échec d'une demande dépassée ne touche plus à rien.
     @ObservationIgnored private var playRequests = 0
     private func startLoading() {
-        // Épisode de podcast quitté : sa position est gardée avant que le moteur passe à la suite.
-        noteEpisodeProgress()
+        leaveEpisode() // avant que le moteur passe à la suite
         playRequests &+= 1
         loading = true
         // Une rafale de suivant / précédent ne laisse pas une tâche en attente par appui.
@@ -3315,7 +3351,7 @@ final class Player {
 
     func describe(_ error: Error) -> String {
         switch error as? CoreError {
-        case .Api(let m): return tr(m) // messages du cœur, en français : traduits s'ils sont connus
+        case .Api(let m): return trCore(m) // messages du cœur, en français
         // Détail du système (souvent en anglais) précédé d'un texte traduit : avant, le texte brut du cœur s'affichait seul.
         case .Keychain(let m): return tr("Trousseau de l'iPhone inaccessible : %@", m)
         case .Player: return tr("Lecteur indisponible.")
@@ -3351,7 +3387,7 @@ final class Player {
             if let target = skipTarget ?? awaitedIndex, queue.indices.contains(target), queue[target].id != track.id { break }
             // Épisode de podcast quitté sans lecture demandée : sa position dit s'il est fini. Avant, il était toujours
             // marqué écouté, même retiré de la file ou coupé en plein milieu.
-            if let ended = audibleEpisode, ended.id != track.id, !loading { noteEpisodeProgress() }
+            if let ended = audibleEpisode, ended.id != track.id, !loading { leaveEpisode() }
             if audibleEpisode?.id != track.id { audibleEpisode = track.isEpisode ? track : nil }
             // Même titre que celui déjà affiché (passage au suivant) : sa pochette reste la même adresse.
             // Un titre téléchargé arrive d'abord avec son image enregistrée puis avec celle de Deezer : changer
@@ -3393,7 +3429,7 @@ final class Player {
             sentTarget = nil
             syncStatus()
             // Message court du cœur (en français, traduit s'il est connu) : bulle discrète, pas une alerte à fermer.
-            showToast(tr(m), seconds: 4)
+            showToast(trCore(m), seconds: 4)
         case .sessionExpired:
             // Session refusée pendant la lecture (suivant, enchaînement, CarPlay) : écran de connexion, comme pour une page.
             awaiting = nil
@@ -3402,6 +3438,7 @@ final class Player {
         case .stopped:
             loading = false
             syncStatus()
+            noteEpisodeProgress() // épisode fini en bout de file : marqué écouté tout de suite
         case .closed:
             loading = false
             LastSession.clear()
@@ -3483,6 +3520,7 @@ final class Player {
         AudioSession.invalidate()
         core.audioInterrupted()
         refreshStatus()
+        saveLastSession() // comme une pause : app fermée par iOS ensuite, la reprise revenait au dernier verrouillage
     }
 
     /// Fin d'une coupure : reprise seulement si l'app qui a pris le son le permet et si la musique jouait.
@@ -3649,9 +3687,18 @@ extension Player {
         setEpisodeProgress(episode.id, done ? -1 : Int(ms))
     }
 
+    /// Épisode quitté : sa position est gardée, et rendue au cœur pour y revenir (« précédent », file). Avant, il l'oubliait
+    /// après le premier départ : l'épisode repartait de zéro, et sa position était remplacée 10 s plus tard.
+    private func leaveEpisode() {
+        noteEpisodeProgress()
+        if let episode = audibleEpisode { resumeEpisodes([episode]) }
+    }
+
     /// « Marquer comme écouté / non écouté » (et fin d'un épisode).
     func markEpisode(_ episode: Track, played: Bool) {
         setEpisodeProgress(episode.id, played ? -1 : nil)
+        // Déjà dans la file : il ne reprendra pas à son ancienne position.
+        if audibleEpisode?.id != episode.id { resumeEpisodes([episode]) }
     }
 
     private func setEpisodeProgress(_ id: Int64, _ value: Int?) {

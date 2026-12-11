@@ -10,6 +10,16 @@ use serde_json::{json, Value};
 
 use crate::{DeezerClient, DeezerError, RawTrack, Result, TrackInfo};
 
+/// Titres aimés gardés sur l'appareil : compte, date de lecture, puis chaque fiche avec son jeton de lecture et son titre de
+/// remplacement (que `TrackInfo` n'écrit pas toujours).
+type KeptLoved = (u64, u64, Vec<(TrackInfo, Option<String>, Option<i64>)>);
+
+/// Fiche d'un titre aimé à garder sur l'appareil. Sinon redemandée à chaque fois : titre pas encore lisible (il peut sortir
+/// d'une minute à l'autre) et MP3 importé (renommé depuis un autre appareil).
+fn keepable(t: &TrackInfo) -> bool {
+    t.id > 0 && !t.restricted
+}
+
 /// Une ligne de paroles ; `ms` est l'instant d'affichage (0 si non synchronisée).
 #[derive(Debug, Clone, Serialize)]
 pub struct LyricLine {
@@ -302,6 +312,25 @@ fn parse_sections(v: &Value, uid: u64) -> Vec<Section> {
         .unwrap_or_default()
 }
 
+/// Adresse deezer.com contenue dans ce texte (le partage de l'app Deezer met une phrase devant le lien).
+fn deezer_url(text: &str) -> Option<url::Url> {
+    text.split_whitespace().filter(|w| w.contains("deezer.com/")).find_map(|w| {
+        let path = w.split_once("://").map_or(w, |(_, rest)| rest);
+        let url = url::Url::parse(&format!("https://{path}")).ok()?;
+        let host = url.host_str()?;
+        (host == "deezer.com" || host.ends_with(".deezer.com")).then_some(url)
+    })
+}
+
+/// Page désignée par une adresse deezer.com : « /fr/album/302127 » donne (« album », 302127).
+fn link_target(url: &url::Url) -> Option<(&'static str, u64)> {
+    let parts: Vec<&str> = url.path_segments()?.collect();
+    parts.windows(2).find_map(|w| {
+        let kind = ["track", "album", "playlist", "artist", "show", "episode"].into_iter().find(|k| *k == w[0])?;
+        Some((kind, w[1].parse().ok()?))
+    })
+}
+
 pub(crate) fn vs(v: &Value, k: &str) -> String {
     match v.get(k) {
         Some(Value::String(s)) => s.clone(),
@@ -390,6 +419,27 @@ fn tracks(items: &[Value]) -> Vec<TrackInfo> {
 /// pour « publique »).
 fn playlist_status(d: &Value) -> Option<u64> {
     d.get("STATUS").and_then(|s| s.as_u64().or_else(|| s.as_str()?.trim().parse().ok()))
+}
+
+/// L'en-tête `d` décrit-il exactement cette copie d'une playlist ? L'empreinte de Deezer (`CHECKSUM`) est le MD5 du numéro
+/// de la playlist suivi de ceux de ses titres, dans l'ordre : recalculée ici, elle prouve que rien n'a bougé. Si Deezer la
+/// change un jour, elle ne correspond plus et la playlist est simplement relue en entier.
+fn same_playlist(d: &Value, id: u64, title: &str, subtitle: &str, cover: Option<&str>, ids: &[i64]) -> bool {
+    use md5::{Digest, Md5};
+    let mut md5 = Md5::new();
+    md5.update(id.to_string());
+    for id in ids {
+        md5.update(id.to_string());
+    }
+    let sum: String = md5.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let kind = match vs(d, "PICTURE_TYPE") {
+        k if k.is_empty() => "playlist".to_owned(),
+        k => k,
+    };
+    vs(d, "CHECKSUM").eq_ignore_ascii_case(&sum)
+        && vs(d, "TITLE") == title
+        && format!("Playlist · {}", vs(d, "PARENT_USERNAME")) == subtitle
+        && image(&kind, &vs(d, "PLAYLIST_PICTURE"), 1000).as_deref() == cover
 }
 
 fn playlist_cards(items: &[Value], uid: u64) -> Vec<Card> {
@@ -641,6 +691,9 @@ impl DeezerClient {
     }
 
     pub async fn search_all(&self, query: &str) -> Result<SearchResults> {
+        if let Some(url) = deezer_url(query) {
+            return self.open_link(url).await;
+        }
         let body = json!({
             "query": query, "start": 0, "nb": 24,
             "suggest": false, "artist_suggest": false, "top_tracks": false
@@ -656,6 +709,30 @@ impl DeezerClient {
             podcasts: r.get("SHOW").filter(|_| self.podcasts_on()).map(crate::podcast::podcast_cards).unwrap_or_default(),
             top_artist,
         })
+    }
+
+    /// Lien Deezer collé dans la recherche : ce qu'il désigne, seul résultat. Page supprimée ou lien d'un autre genre :
+    /// aucun résultat.
+    async fn open_link(&self, mut url: url::Url) -> Result<SearchResults> {
+        // Lien court de l'app Deezer (« link.deezer.com/s/… ») : l'adresse où il mène.
+        if url.host_str() == Some("link.deezer.com") {
+            url = self.http().get(url).timeout(std::time::Duration::from_secs(10)).send().await?.url().clone();
+        }
+        let mut out = SearchResults::default();
+        let Some((kind, id)) = link_target(&url) else { return Ok(out) };
+        let found = match kind {
+            "track" => self.track_info(id as i64).await.map(|t| out.tracks.push(t)),
+            "episode" if self.podcasts_on() => self.episode_info(crate::podcast::EPISODE_BASE + id as i64).await.map(|t| out.tracks.push(t)),
+            "show" if self.podcasts_on() => self.podcast(id, 0, 1).await.map(|p| out.podcasts.push(p.card)),
+            "album" => self.card(kind, id).await.map(|c| out.albums.push(c)),
+            "playlist" => self.card(kind, id).await.map(|c| out.playlists.push(c)),
+            "artist" => self.card(kind, id).await.map(|c| out.artists.push(c)),
+            _ => Ok(()),
+        };
+        match found {
+            Ok(()) | Err(DeezerError::Gateway(_) | DeezerError::EmptyResults | DeezerError::NoMediaSource) => Ok(out),
+            Err(e) => Err(e),
+        }
     }
 
     async fn profile_tab(&self, tab: &str) -> Result<Value> {
@@ -744,7 +821,7 @@ impl DeezerClient {
             "horizontal-list": ["track", "song"],
             "item-highlight": [], "ads": [], "message": [], "list": []
         });
-        let body = json!({ "PAGE": name, "VERSION": "2.5", "SUPPORT": support, "LANG": "fr", "OPTIONS": { "USER_ID": uid.to_string() } });
+        let body = json!({ "PAGE": name, "VERSION": "2.5", "SUPPORT": support, "LANG": self.lang(), "OPTIONS": { "USER_ID": uid.to_string() } });
         self.gw("page.get", &body).await
     }
 
@@ -927,7 +1004,10 @@ impl DeezerClient {
             return Ok(v);
         }
         let gen = self.loved_gen.load(std::sync::atomic::Ordering::Relaxed);
-        let (mut fresh, complete) = self.fetch_loved().await?;
+        let (mut fresh, complete, read_at) = self.fetch_loved(uid).await?;
+        if let Some(read_at) = read_at {
+            self.keep_loved(uid, read_at, fresh.clone(), gen);
+        }
         self.apply_cover_fixes(&mut fresh);
         // Un « j'aime » arrivé pendant le chargement : la liste est déjà dépassée, elle n'est pas gardée (avant, la synchro
         // suivante des titres aimés téléchargés la reprenait et supprimait le titre tout juste aimé).
@@ -998,18 +1078,22 @@ impl DeezerClient {
 
     /// `song.getFavoriteIds` puis détails par lots ; s'ils ne donnent rien, onglet du profil. Le booléen : liste sûrement complète
     /// (faux pour l'onglet du profil, qui peut s'arrêter à sa première page).
-    async fn fetch_loved(&self) -> Result<(Vec<TrackInfo>, bool)> {
+    /// Seules les fiches pas encore gardées ici sont demandées ; le nombre : leur date de lecture, si elles ont changé et
+    /// sont à réécrire (voir `keep_loved`).
+    async fn fetch_loved(&self, uid: u64) -> Result<(Vec<TrackInfo>, bool, Option<u64>)> {
+        let (ids, (read_at, mut by_id)) = tokio::join!(self.favorite_ids(), self.kept_loved(uid));
         // Favoris en échec (réseau coupé, délai, erreur HTTP) : l'erreur remonte, l'app montre alors la copie hors ligne.
         // Avant, seule une coupure en cours de route remontait : les autres échecs passaient à l'onglet du profil, qui peut
         // s'arrêter à ses 500 premiers titres, et la synchro des titres aimés téléchargés supprimait tous les autres.
-        let ids = self.favorite_ids().await?;
+        let ids = ids?;
         {
-            let lots: Vec<Vec<i64>> = ids.chunks(100).map(|chunk| chunk.iter().map(|p| p.0).collect()).collect();
+            let missing: Vec<i64> = ids.iter().map(|p| p.0).filter(|id| !by_id.contains_key(id)).collect();
+            let lots: Vec<Vec<i64>> = missing.chunks(100).map(<[i64]>::to_vec).collect();
             let batches = lots.into_iter().map(|list| async move {
                 let r: Value = self.gw("song.getListData", &json!({ "sng_ids": list })).await?;
                 Ok::<_, DeezerError>(tracks(r.get("data").and_then(Value::as_array).map_or(&[][..], Vec::as_slice)))
             });
-            let mut by_id = std::collections::HashMap::with_capacity(ids.len());
+            let mut changed = false;
             // Au plus 8 lots en même temps : avec des milliers de favoris, tout lancer d'un coup ferait trop de requêtes.
             let batches_done: Vec<Vec<TrackInfo>> = {
                 use futures_util::{stream, StreamExt, TryStreamExt};
@@ -1017,6 +1101,7 @@ impl DeezerClient {
             };
             for batch in batches_done {
                 for t in batch {
+                    changed |= keepable(&t);
                     by_id.insert(t.id, t);
                 }
             }
@@ -1030,14 +1115,67 @@ impl DeezerClient {
                 })
                 .collect();
             if !out.is_empty() {
-                return Ok((out, true));
+                // Reste dans `by_id` : les titres qui ne sont plus aimés.
+                return Ok((out, true, (changed || !by_id.is_empty()).then_some(read_at)));
             }
         }
         match self.profile_tab("loved").await {
-            Ok(t) => Ok((tracks(t.get("data").and_then(Value::as_array).map_or(&[][..], Vec::as_slice)), false)),
+            Ok(t) => Ok((tracks(t.get("data").and_then(Value::as_array).map_or(&[][..], Vec::as_slice)), false, None)),
             // Aucun favori : liste vide, sûre. Des favoris dont aucun détail n'est revenu : erreur, pas une liste vide.
-            Err(e) => if ids.is_empty() { Ok((Vec::new(), true)) } else { Err(e) },
+            Err(e) => if ids.is_empty() { Ok((Vec::new(), true, None)) } else { Err(e) },
         }
+    }
+
+    /// Fichier des fiches des titres aimés, à côté des pochettes réparées.
+    pub(crate) fn loved_file(&self) -> Option<std::path::PathBuf> {
+        self.cover_fixes_file.lock().ok()?.as_ref().map(|p| p.with_file_name("loved-tracks.json"))
+    }
+
+    /// Fiches des titres aimés gardées sur l'appareil, et leur date de lecture (secondes Unix). Avant, les 3 000 fiches
+    /// étaient redemandées (30 requêtes, 2 Mo) à chaque lancement et après chaque « j'aime » : seule la liste des numéros
+    /// est relue, avec les fiches nouvelles. Tout est relu au bout de 6 h : jetons de lecture (valables 20 h), titres
+    /// retirés ou renommés.
+    async fn kept_loved(&self, user: u64) -> (u64, std::collections::HashMap<i64, TrackInfo>) {
+        const MAX_AGE: u64 = 6 * 3600;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        let read = match self.loved_file() {
+            Some(path) => tokio::task::spawn_blocking(move || serde_json::from_slice::<KeptLoved>(&std::fs::read(path).ok()?).ok()).await.ok().flatten(),
+            None => None,
+        };
+        match read {
+            Some((owner, at, list)) if owner == user && now.checked_sub(at).is_some_and(|age| age < MAX_AGE) => {
+                let known = list.into_iter().map(|(mut t, token, fallback)| {
+                    t.track_token = token;
+                    t.fallback_id = fallback;
+                    (t.id, t)
+                });
+                (at, known.collect())
+            }
+            _ => (now, std::collections::HashMap::new()),
+        }
+    }
+
+    /// Écrit les fiches des titres aimés, hors des fils partagés avec le lecteur. Rien n'est écrit (ni laissé) si la liste a
+    /// changé ou si le compte a été déconnecté depuis `gen`.
+    fn keep_loved(&self, user: u64, read_at: u64, list: Vec<TrackInfo>, gen: u64) {
+        let Some(path) = self.loved_file() else { return };
+        let current = self.loved_gen.clone();
+        tokio::task::spawn_blocking(move || {
+            let valid = || current.load(std::sync::atomic::Ordering::Relaxed) == gen;
+            let list = list.into_iter().filter(keepable).map(|mut t| {
+                let (token, fallback) = (t.track_token.take(), t.fallback_id);
+                (t, token, fallback)
+            });
+            let kept: KeptLoved = (user, read_at, list.collect());
+            let Ok(bytes) = serde_json::to_vec(&kept) else { return };
+            let tmp = path.with_extension("tmp");
+            if valid() && std::fs::write(&tmp, bytes).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+                if !valid() {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        });
     }
 
     /// Le Flow (radio personnalisée de l'utilisateur).
@@ -1106,7 +1244,7 @@ impl DeezerClient {
                 const PAGE: usize = 2000;
                 const MAX_TRACKS: usize = 50_000;
                 let page = |start: usize| {
-                    let body = json!({ "playlist_id": sid.clone(), "lang": "fr", "nb": PAGE, "start": start, "tags": true, "header": true });
+                    let body = json!({ "playlist_id": sid.clone(), "lang": self.lang(), "nb": PAGE, "start": start, "tags": true, "header": true });
                     async move { self.gw::<Value>("deezer.pagePlaylist", &body).await }.boxed()
                 };
                 let mut r: Value = page(0).await?;
@@ -1126,7 +1264,9 @@ impl DeezerClient {
                 .await;
                 // Deezer plafonne parfois cette méthode (2 000 titres) : la méthode « playlist.getSongs » n'a pas ce plafond.
                 // Même si le total annoncé est « 2 000 » : une page pleine peut signifier un plafond, on tente la suite.
-                let capped = songs.len() >= PAGE;
+                // Total annoncé au-delà de ce plafond : il est fiable. Avant, une playlist de 3 000 titres déjà reçue en entier
+                // était redemandée une seconde fois (2,3 Mo et 2,5 s pour rien).
+                let capped = songs.len() >= PAGE && total <= PAGE;
                 if total > songs.len() || capped {
                     note(format!("playlist {id} : {} titres reçus sur {total} annoncés par deezer.pagePlaylist, essai de playlist.getSongs", songs.len()));
                     // 1) tout d'un coup (nb = -1 : « tous »)
@@ -1185,7 +1325,7 @@ impl DeezerClient {
             }
             "album" => {
                 let r: Value = self
-                    .gw("deezer.pageAlbum", &json!({ "alb_id": sid, "lang": "fr", "header": true, "tab": 0 }))
+                    .gw("deezer.pageAlbum", &json!({ "alb_id": sid, "lang": self.lang(), "header": true, "tab": 0 }))
                     .await?;
                 let d = r.get("DATA").cloned().unwrap_or(Value::Null);
                 Ok(Collection {
@@ -1208,7 +1348,7 @@ impl DeezerClient {
                 })
             }
             "artist" => {
-                let page_body = json!({ "art_id": sid, "lang": "fr", "tab": 0 });
+                let page_body = json!({ "art_id": sid, "lang": self.lang(), "tab": 0 });
                 let disco_body = json!({ "art_id": sid, "discography_mode": "all", "nb": 500, "nb_songs": 0, "start": 0 });
                 let page = self.gw::<Value>("deezer.pageArtist", &page_body);
                 // pageArtist ne renvoie qu'une partie des albums : la discographie complète vient d'une autre méthode.
@@ -1278,33 +1418,33 @@ impl DeezerClient {
         }
     }
 
-    /// Carte d'une playlist publique (titre, pochette, taille) via l'API publique, sans authentification.
-    pub async fn playlist_card(&self, id: u64) -> Result<Card> {
-        let v: Value = self
-            .http()
-            .get(format!("https://api.deezer.com/playlist/{id}"))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        if v.get("error").is_some() {
-            return Err(DeezerError::EmptyResults);
-        }
-        Ok(Card {
-            kind: "playlist",
-            id,
-            title: vs(&v, "title"),
-            subtitle: match vn(&v, "nb_tracks") {
-                0 => "Playlist".into(),
-                n => format!("Playlist · {n} titres"),
-            },
-            cover_url: Some(vs(&v, "picture_xl")).filter(|u| !u.is_empty()).map(|u| u.replace("1000x1000", "500x500")),
-            owned: false,
-            date: String::new(),
-            group: "",
-            key: String::new(),
-        })
+    /// En-tête d'une playlist (`DATA` : titre, pochette, empreinte), sans ses titres : environ 0,5 Ko.
+    async fn playlist_head(&self, id: u64) -> Result<Value> {
+        let body = json!({ "playlist_id": id.to_string(), "lang": self.lang(), "nb": 0, "start": 0, "tags": true, "header": true });
+        let mut r: Value = self.gw("deezer.pagePlaylist", &body).await?;
+        Ok(r.get_mut("DATA").map(Value::take).unwrap_or(Value::Null))
+    }
+
+    /// Fiche légère (titre, pochette) d'une playlist, d'un album ou d'un artiste, pour tenir à jour un épinglé : environ
+    /// 0,5 Ko. Avant, la page entière d'un album (140 Ko) ou d'un artiste (250 Ko) était chargée, et une playlist venait de
+    /// l'API publique, avec ses titres (jusqu'à 90 Ko), qui refuse les playlists privées.
+    pub async fn card(&self, kind: &str, id: u64) -> Result<Card> {
+        let sid = id.to_string();
+        let found = match kind {
+            "playlist" => playlist_cards(&[self.playlist_head(id).await?], self.user_id().await.unwrap_or(0)),
+            "album" => album_cards(&[self.gw("album.getData", &json!({ "alb_id": sid })).await?]),
+            "artist" => artist_cards(&[self.gw("artist.getData", &json!({ "art_id": sid })).await?]),
+            other => return Err(DeezerError::Gateway(format!("type de collection inconnu: {other}"))),
+        };
+        found.into_iter().next().ok_or(DeezerError::EmptyResults)
+    }
+
+    /// Playlist inchangée chez Deezer depuis sa dernière lecture : mêmes titres dans le même ordre (voir `same_playlist`),
+    /// même nom, même pochette. La relire en entier ne donnerait rien de plus.
+    pub async fn playlist_unchanged(&self, id: u64, owned: bool, title: &str, subtitle: &str, cover: Option<&str>, ids: &[i64]) -> Result<bool> {
+        let d = self.playlist_head(id).await?;
+        let uid = self.user_id().await?;
+        Ok((uid != 0 && vn(&d, "PARENT_USER_ID") == uid) == owned && same_playlist(&d, id, title, subtitle, cover, ids))
     }
 
     /// Paroles d'un titre. `None` : pas de paroles pour ce titre (cas courant, ce n'est pas une erreur).
@@ -1349,24 +1489,28 @@ impl DeezerClient {
         Ok(Some(Lyrics { synced: false, lines, copyright, source: "deezer" }))
     }
 
-    /// Rend une de ses playlists publique ou privée. Deezer efface la description si elle n'est pas renvoyée (vérifié) :
-    /// titre et description actuels sont relus puis renvoyés tels quels.
+    /// Rend une de ses playlists publique ou privée.
     pub async fn playlist_set_public(&self, playlist_id: u64, public: bool) -> Result<()> {
-        let page: Value = self
-            .gw("deezer.pagePlaylist", &json!({ "playlist_id": playlist_id.to_string(), "nb": 0, "start": 0, "lang": "fr", "tab": 0, "header": true }))
-            .await?;
-        let d = page.get("DATA").cloned().unwrap_or(Value::Null);
-        let title = vs(&d, "TITLE");
-        if title.is_empty() {
+        self.playlist_update(playlist_id, None, Some(if public { 0 } else { 1 })).await
+    }
+
+    /// Renomme une de ses playlists chez Deezer.
+    pub async fn playlist_rename(&self, playlist_id: u64, title: &str) -> Result<()> {
+        self.playlist_update(playlist_id, Some(title), None).await
+    }
+
+    /// Change le nom ou le statut d'une de ses playlists. Deezer efface la description si elle n'est pas renvoyée
+    /// (vérifié) : ce qui ne change pas est relu puis renvoyé tel quel.
+    async fn playlist_update(&self, playlist_id: u64, title: Option<&str>, status: Option<u64>) -> Result<()> {
+        let d = self.playlist_head(playlist_id).await?;
+        let title = title.map_or_else(|| vs(&d, "TITLE"), str::to_owned);
+        // Statut illisible : rien n'est envoyé, une playlist privée pourrait devenir publique.
+        let status = status.or_else(|| playlist_status(&d)).ok_or(DeezerError::EmptyResults)?;
+        if title.is_empty() || vs(&d, "TITLE").is_empty() {
             return Err(DeezerError::EmptyResults);
         }
-        let _: Value = self
-            .gw(
-                "playlist.update",
-                &json!({ "playlist_id": playlist_id.to_string(), "title": title, "description": vs(&d, "DESCRIPTION"),
-                         "status": if public { 0 } else { 1 } }),
-            )
-            .await?;
+        let body = json!({ "playlist_id": playlist_id.to_string(), "title": title, "description": vs(&d, "DESCRIPTION"), "status": status });
+        let _: Value = self.gw("playlist.update", &body).await?;
         Ok(())
     }
 
@@ -1460,6 +1604,73 @@ mod status_tests {
 mod tests {
     use super::lyrics_from_pipe;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn loved_details_are_kept_for_their_account_only() {
+        let dir = std::env::temp_dir().join(format!("dz-loved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let api = crate::DeezerClient::new().unwrap();
+        api.use_cover_fixes_file(dir.join("covers.json"));
+        let track = |id: i64, rights: bool| {
+            let rights = if rights { json!({ "STREAM_SUB_AVAILABLE": true }) } else { json!({}) };
+            super::tracks(&[json!({ "SNG_ID": id, "SNG_TITLE": "T", "TRACK_TOKEN": "jeton", "RIGHTS": rights, "FALLBACK": { "SNG_ID": 9 } })]).remove(0)
+        };
+        let (now, none) = api.kept_loved(7).await;
+        assert!(none.is_empty());
+        let file = api.loved_file().unwrap();
+        let written = || async {
+            for _ in 0..200 {
+                if file.is_file() { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        // Pas encore lisible, ou MP3 importé : pas gardés.
+        api.keep_loved(7, now, vec![track(1, true), track(2, false), track(-3, true)], 0);
+        written().await;
+        let (at, kept) = api.kept_loved(7).await;
+        assert_eq!((at, kept.len()), (now, 1));
+        assert_eq!((kept[&1].track_token.as_deref(), kept[&1].fallback_id), (Some("jeton"), Some(9)));
+        assert!(api.kept_loved(8).await.1.is_empty(), "autre profil");
+        // Déconnexion : effacées, et une écriture partie avant n'y remet rien.
+        api.clear_session().await;
+        assert!(!file.is_file());
+        api.keep_loved(7, now, vec![track(1, true)], 0);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!file.is_file());
+        // Plus de 6 h : tout est relu.
+        api.keep_loved(7, now - 7 * 3600, vec![track(1, true)], 1);
+        written().await;
+        assert!(file.is_file() && api.kept_loved(7).await.1.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pasted_deezer_link_is_recognised() {
+        let open = |t: &str| super::deezer_url(t).and_then(|u| super::link_target(&u));
+        assert_eq!(open("https://www.deezer.com/fr/album/302127?utm_source=deezer"), Some(("album", 302127)));
+        assert_eq!(open("deezer.com/track/3135556"), Some(("track", 3135556)));
+        assert_eq!(open("Regarde https://www.deezer.com/us/show/42 !"), Some(("show", 42)));
+        assert_eq!(super::deezer_url("https://link.deezer.com/s/30abc").unwrap().host_str(), Some("link.deezer.com"));
+        assert_eq!(open("https://www.deezer.com/fr/album/abc"), None);
+        for other in ["daft punk", "https://faux-deezer.com/track/1", "https://exemple.com/deezer.com/track/1"] {
+            assert!(super::deezer_url(other).is_none(), "{other}");
+        }
+    }
+
+    /// Empreinte relevée chez Deezer sur une vraie playlist publique de deux titres.
+    #[test]
+    fn an_unchanged_playlist_is_recognised() {
+        let d = json!({ "CHECKSUM": "df873b1dddd484f6cf43eaa4b9c02c52", "TITLE": "summer", "PARENT_USERNAME": "anonymous",
+                        "PLAYLIST_PICTURE": "36a9530d99f31b1b1232106f619a0133", "PICTURE_TYPE": "playlist" });
+        let cover = super::image("playlist", "36a9530d99f31b1b1232106f619a0133", 1000);
+        let same = |title: &str, cover: Option<&str>, ids: &[i64]| super::same_playlist(&d, 15989630023, title, "Playlist · anonymous", cover, ids);
+        const IDS: [i64; 2] = [2927577241, 2638201552];
+        assert!(same("summer", cover.as_deref(), &IDS));
+        assert!(!same("summer", cover.as_deref(), &[IDS[1], IDS[0]]), "ordre changé");
+        assert!(!same("summer", cover.as_deref(), &IDS[..1]), "titre ajouté");
+        assert!(!same("été", cover.as_deref(), &IDS), "renommée");
+        assert!(!same("summer", None, &IDS), "pochette changée");
+    }
 
     #[test]
     fn lyrics_from_the_recent_service() {

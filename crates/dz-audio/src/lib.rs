@@ -20,7 +20,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 #[cfg(not(target_os = "ios"))]
 use cpal::{FromSample, SampleFormat, SizedSample};
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{Decoder, DecoderOptions};
+use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_MP3};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
@@ -731,6 +731,8 @@ struct Track {
     eof: bool,
     /// Facteur de la normalisation du volume (1 = aucun).
     norm: f32,
+    /// Long MP3 à débit constant (épisode de podcast) : un saut va droit au bon octet (voir `Track::seek`).
+    direct_seek: bool,
 }
 
 /// Saute l'étiquette ID3v2 en tête de flux. Les aperçus Deezer commencent par une étiquette vide
@@ -772,6 +774,22 @@ impl SkipId3 {
             me.prefix = head[..n].to_vec();
         }
         Ok(me)
+    }
+}
+
+/// Durée à partir de laquelle un MP3 saute droit au bon octet : en dessous (chansons), lire depuis le début coûte peu.
+const DIRECT_SEEK_MS: u64 = 10 * 60_000;
+
+impl SkipId3 {
+    /// Pas d'en-tête de débit variable (« Xing », « VBRI ») dans la première trame. Le flux revient à son début.
+    fn constant_bitrate(&mut self) -> io::Result<bool> {
+        if !self.is_seekable() {
+            return Ok(false);
+        }
+        let mut head = Vec::new();
+        (&mut self.inner).take(256).read_to_end(&mut head)?;
+        self.inner.seek(SeekFrom::Start(self.offset))?;
+        Ok(!head.windows(4).any(|w| w == b"Xing" || w == b"VBRI"))
     }
 }
 
@@ -818,7 +836,8 @@ fn open_track(p: Pending, out_rate: u32, out_ch: usize) -> Result<Track, AudioEr
     if let Some(e) = &p.ext {
         hint.with_extension(e);
     }
-    let src = SkipId3::new(p.src).map_err(|e| AudioError::Decode(format!("lecture du flux: {e}")))?;
+    let mut src = SkipId3::new(p.src).map_err(|e| AudioError::Decode(format!("lecture du flux: {e}")))?;
+    let constant = src.constant_bitrate().map_err(|e| AudioError::Decode(format!("lecture du flux: {e}")))?;
     let mss = MediaSourceStream::new(Box::new(src), Default::default());
     let probed = symphonia::default::get_probe()
         .format(
@@ -853,7 +872,8 @@ fn open_track(p: Pending, out_rate: u32, out_ch: usize) -> Result<Track, AudioEr
     } else {
         None
     };
-    Ok(Track { id: p.id, format, decoder, track_id, src_ch, rs, src_rate, duration_ms, sbuf: None, pending: Vec::new(), delivered: 0, out_rate, eof: false, norm: p.norm })
+    let direct_seek = constant && params.codec == CODEC_TYPE_MP3 && duration_ms >= DIRECT_SEEK_MS;
+    Ok(Track { id: p.id, direct_seek, format, decoder, track_id, src_ch, rs, src_rate, duration_ms, sbuf: None, pending: Vec::new(), delivered: 0, out_rate, eof: false, norm: p.norm })
 }
 
 /// Remappe des échantillons entrelacés `src_ch` -> `dst_ch` (mono<->stéréo, sinon troncature/zéros).
@@ -974,9 +994,13 @@ impl Track {
             time: Time::new(ms / 1000, (ms % 1000) as f64 / 1000.0),
             track_id: Some(self.track_id),
         };
+        // Mode exact : le MP3 est relu trame par trame depuis le début, donc téléchargé en entier jusque-là. Reprendre un
+        // épisode à 45 min attendait 43 Mo. Débit constant : l'octet visé se calcule (écart mesuré sur une trentaine : moins
+        // de 0,5 s). Retour au début : exact, il ne coûte rien.
+        let mode = if self.direct_seek && ms > 0 { SeekMode::Coarse } else { SeekMode::Accurate };
         let seeked = self
             .format
-            .seek(SeekMode::Accurate, to)
+            .seek(mode, to)
             .map_err(|e| AudioError::Decode(format!("seek: {e}")))?;
         self.decoder.reset();
         if let Some(rs) = &mut self.rs {
@@ -1863,6 +1887,47 @@ mod tests {
         let t = open_track(Pending { id: 1, src: Box::new(f), ext: Some("mp3".into()), norm: 1.0 }, 48_000, 2)
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(t.src_ch >= 1);
+    }
+
+    /// Compte les octets lus : ce que le réseau devrait livrer.
+    struct Counted(Cursor<Vec<u8>>, Arc<std::sync::atomic::AtomicUsize>);
+    impl Read for Counted {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.0.read(buf)?;
+            self.1.fetch_add(n, Ordering::Relaxed);
+            Ok(n)
+        }
+    }
+    impl Seek for Counted {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> { self.0.seek(to) }
+    }
+    impl MediaSource for Counted {
+        fn is_seekable(&self) -> bool { true }
+        fn byte_len(&self) -> Option<u64> { Some(self.0.get_ref().len() as u64) }
+    }
+
+    /// Épisode de 30 min repris à 22 min 30 : à sa place, sans lire tout ce qui précède. Débit variable : mode exact gardé.
+    #[test]
+    fn a_long_constant_mp3_seeks_without_reading_what_precedes() {
+        let frames = 30 * 60 * 44_100 / 1152;
+        let mut mp3 = vec![0u8; frames * 417]; // trames muettes, 128 kbit/s, 44,1 kHz
+        mp3.chunks_exact_mut(417).for_each(|f| f[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]));
+        for variable in [false, true] {
+            let mut data = mp3.clone();
+            if variable {
+                data[36..40].copy_from_slice(b"Xing");
+                data[43] = 1; // nombre de trames présent
+                data[44..48].copy_from_slice(&(frames as u32).to_be_bytes());
+            }
+            let read = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let src = Counted(Cursor::new(data), read.clone());
+            let mut t = open_track(Pending { id: 1, src: Box::new(src), ext: Some("mp3".into()), norm: 1.0 }, 44_100, 2).unwrap_or_else(|e| panic!("{e}"));
+            read.store(0, Ordering::Relaxed);
+            let at = t.seek(1_350_000).unwrap_or_else(|e| panic!("{e}"));
+            assert!(at.abs_diff(1_350_000) < 500, "arrivé à {at}");
+            assert_eq!(read.load(Ordering::Relaxed) > 10_000_000, variable);
+            assert_eq!(t.seek(0).unwrap_or_else(|e| panic!("{e}")), 0);
+        }
     }
 
     /// Petit fichier WAV (silence) ouvert comme un vrai titre.

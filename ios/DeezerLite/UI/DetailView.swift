@@ -203,7 +203,7 @@ struct DetailView: View {
                             artistHeader(d)
                             artistBody(d)
                         } else if failed {
-                            Text(tr("Impossible de charger la page.")).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 60)
+                            RetryNote { failed = false; await load(force: true) }.padding(.top, 20)
                         } else {
                             skeletonHeader
                             SkeletonRows()
@@ -222,6 +222,9 @@ struct DetailView: View {
             }
         }
         .animation(.easeOut(duration: 0.25), value: detail == nil)
+        .onChange(of: player.renamedPlaylist) { _, renamed in
+            if let renamed, let d = detail, d.kind == "playlist", d.id == renamed.id { detail?.title = renamed.title }
+        }
     }
 
     /// Playlist, album, mix, titres aimés, MP3 : l'en-tête puis les titres, dans une liste d'iOS (voir `TrackList`).
@@ -465,6 +468,9 @@ struct DetailView: View {
             // Appui long sur la pochette : la changer sur ce téléphone (playlists et titres aimés), renommer les titres aimés.
             .contextMenu {
                 if d.kind == "loved" { RenameLovedMenu() }
+                if d.kind == "playlist", d.owned, !d.offline {
+                    Button { player.renamingPlaylist = coverCard(d) } label: { Label(tr("Renommer…"), systemImage: "pencil") }
+                }
                 if d.kind == "mp3" {
                     Button { player.renamingMp3 = true } label: { Label(tr("Renommer…"), systemImage: "pencil") }
                 }
@@ -494,7 +500,7 @@ struct DetailView: View {
                     }
                 // Titres aimés et MP3 : leur sous-titre ne donnait que le nombre de titres, écrit aussi juste en dessous.
                 } else if !d.subtitle.isEmpty, d.kind != "loved", d.kind != "mp3" {
-                    Text(d.subtitle).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    Text(trCard(d.subtitle)).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 // Date de sortie (albums), nombre de titres et durée totale (playlists, albums, titres aimés, mixes).
                 if d.kind != "artist", !d.tracks.isEmpty {
@@ -591,7 +597,7 @@ struct DetailView: View {
                 LinearGradient(colors: [.clear, Theme.background.opacity(0.85)], startPoint: .center, endPoint: .bottom)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(d.title).font(.system(size: 40, weight: .heavy)).lineLimit(2).minimumScaleFactor(0.6)
-                    let fans = d.subtitle.replacingOccurrences(of: "Artiste · ", with: "")
+                    let fans = trCard(d.subtitle.replacingOccurrences(of: "Artiste · ", with: ""))
                     if !fans.isEmpty { Text(fans).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary) }
                 }
                 .padding(.horizontal, 16)

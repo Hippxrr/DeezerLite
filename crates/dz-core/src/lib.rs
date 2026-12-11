@@ -843,14 +843,37 @@ impl Actor {
         let _ = self.events.send(CoreEvent::Error(msg.to_string()));
     }
 
+    /// Remplace la file et lance le titre `index`. `flow` est noté avant le chargement du titre : abandonné par « suivant »,
+    /// il ne l'était jamais, et le Flow s'arrêtait après ses premiers titres.
+    async fn play_queue(&mut self, tracks: Vec<TrackInfo>, index: usize, context: Option<ListenContext>, flow: bool) {
+        self.context = context;
+        if let Ok(mut s) = self.snap.lock() {
+            s.context = self.context.clone();
+        }
+        self.added.clear();
+        self.set_flow(flow);
+        self.index = index.min(tracks.len() - 1);
+        self.queue = tracks.iter().map(|t| t.id).collect();
+        self.forget_old_infos();
+        self.seed_infos(tracks);
+        self.original.clear();
+        self.retries = 0;
+        if self.shuffle {
+            self.apply_shuffle(true);
+        }
+        self.reset_prefetch();
+        self.emit_queue();
+        self.enrich_ahead(); // pendant la préparation du premier titre
+        self.play_current().await;
+    }
+
     async fn on_cmd(&mut self, cmd: PlayerCmd) {
         match cmd {
             PlayerCmd::PlayFlow { tracks, context } => {
                 if tracks.is_empty() {
                     return;
                 }
-                Box::pin(self.on_cmd(PlayerCmd::PlayQueue { tracks, index: 0, context })).await;
-                self.set_flow(true); // après PlayQueue, qui remet le drapeau à zéro
+                self.play_queue(tracks, 0, context, true).await;
             }
             PlayerCmd::Enrich { info } => self.apply_enrich(info),
             PlayerCmd::EnrichMany { infos } => {
@@ -902,25 +925,10 @@ impl Actor {
                 if tracks.is_empty() {
                     return;
                 }
-                self.context = context;
-                if let Ok(mut s) = self.snap.lock() {
-                    s.context = self.context.clone();
-                }
-                self.added.clear();
-                self.set_flow(false);
-                self.index = index.min(tracks.len() - 1);
-                self.queue = tracks.iter().map(|t| t.id).collect();
-                self.forget_old_infos();
-                self.seed_infos(tracks);
-                self.original.clear();
-                self.retries = 0;
-                if self.shuffle {
-                    self.apply_shuffle(true);
-                }
-                self.reset_prefetch();
-                self.emit_queue();
-                self.enrich_ahead(); // pendant la préparation du premier titre
-                self.play_current().await;
+                // Flow repris au lancement de l'app (file gardée, partie du Flow) : il se renouvelle comme avant. Avant, il
+                // s'arrêtait après les titres gardés.
+                let flow = context.as_ref().and_then(|c| c.page()).is_some_and(|(kind, _)| kind == "flow");
+                self.play_queue(tracks, index, context, flow).await;
             }
             PlayerCmd::QueueAdd { tracks, next } => {
                 if tracks.is_empty() {
@@ -1632,9 +1640,7 @@ impl Actor {
                 if self.loading.is_some_and(|l| l != id) && self.prefetched != Some(id) {
                     return;
                 }
-                if self.loading == Some(id) {
-                    self.loading = None;
-                }
+                self.loading = None;
                 // Épisode préparé d'avance (enchaîné après le précédent) : il reprend aussi où il en était.
                 if let Some(ms) = self.resume_at.remove(&id).filter(|&ms| ms > 0) {
                     self.engine.seek(ms);
@@ -1672,6 +1678,9 @@ impl Actor {
                 }
             }
             EngineEvent::Finished { .. } if self.recover_at.is_some() => {} // fin factice due à la coupure
+            // Fin de l'ancien titre, arrivée pendant le chargement de celui demandé : la file est déjà la nouvelle. Avant, elle
+            // avançait d'un cran, et le 2e titre de l'album touché partait à la place du 1er.
+            EngineEvent::Finished { id } if self.loading.is_some_and(|l| l != id) => {}
             EngineEvent::Finished { .. } => {
                 // Préchargement raté (ou fin de file) : on tente quand même d'enchaîner.
                 if let Some(i) = self.next_index() {
@@ -1895,6 +1904,41 @@ mod tests {
         assert_eq!((a.index, a.restart, a.loading), (1, false, Some(-2)));
         a.on_engine(EngineEvent::TrackStarted { id: -2 }).await;
         assert_eq!((a.index, a.restart, a.loading), (1, true, None));
+    }
+
+    /// Fin de l'ancien titre pendant le chargement du nouveau : la file n'avance pas.
+    #[tokio::test]
+    async fn the_old_track_ending_while_the_new_one_loads_is_ignored() {
+        let mut a = actor(vec![-10, -11], 0);
+        a.loading = Some(-10);
+        a.on_engine(EngineEvent::Finished { id: -5 }).await;
+        assert_eq!((a.index, a.loading), (0, Some(-10)));
+    }
+
+    /// Flow : marqué avant le chargement de son premier titre (abandonné par « suivant », il reste un Flow), et de nouveau
+    /// quand sa file gardée est reprise ; une autre page ne l'est pas.
+    #[tokio::test]
+    async fn flow_is_marked_before_loading_and_when_its_queue_is_restored() {
+        let mut a = actor(vec![], 0);
+        {
+            let mut play = Box::pin(a.on_cmd(PlayerCmd::PlayFlow { tracks: vec![track(-1), track(-2)], context: None }));
+            assert!(futures_now(&mut play).is_none(), "titre encore en chargement");
+        }
+        assert!(a.flow);
+        for (kind, flow) in [("album", false), ("flow", true)] {
+            let mut play = Box::pin(a.on_cmd(PlayerCmd::PlayQueue { tracks: vec![track(-1)], index: 0, context: ListenContext::from_page(kind, 7) }));
+            let _ = futures_now(&mut play);
+            drop(play);
+            assert_eq!(a.flow, flow, "{kind}");
+        }
+    }
+
+    /// Avance un travail une seule fois, sans l'attendre.
+    fn futures_now<F: std::future::Future + Unpin>(f: &mut F) -> Option<F::Output> {
+        match std::pin::Pin::new(f).poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+            std::task::Poll::Ready(v) => Some(v),
+            std::task::Poll::Pending => None,
+        }
     }
 
     fn actor(queue: Vec<i64>, index: usize) -> Actor {

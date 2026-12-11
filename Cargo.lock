@@ -583,6 +583,7 @@ name = "dz-api"
 version = "2.5.0"
 dependencies = [
  "futures-util",
+ "md-5",
  "reqwest",
  "reqwest_cookie_store",
  "serde",

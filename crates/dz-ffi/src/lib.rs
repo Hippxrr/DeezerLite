@@ -1121,6 +1121,11 @@ impl Core {
         self.api.set_podcasts(on);
     }
 
+    /// Langue de l'app, pour les textes écrits par Deezer.
+    pub fn set_language(&self, lang: String) {
+        self.api.set_language(&lang);
+    }
+
     /// Suit (ou ne suit plus) un podcast.
     pub async fn set_podcast_favorite(&self, id: u64, on: bool) -> Result<(), CoreError> {
         let api = self.api.clone();
@@ -1157,10 +1162,10 @@ impl Core {
                 if id == 0 {
                     return Ok(None);
                 }
-                // Interface du site (playlist privée comprise), puis la fiche publique en secours.
+                // Interface du site (playlist privée comprise), puis l'en-tête de la playlist en secours.
                 match api.gw::<serde_json::Value>("playlist.getData", &serde_json::json!({ "playlist_id": id.to_string() })).await {
                     Ok(v) => Ok(Some(loved_from_gw(id, &v))),
-                    Err(_) => api.playlist_card(id).await.map(|c| Some(Card::from(c))),
+                    Err(_) => api.card("playlist", id).await.map(|c| Some(Card::from(c))),
                 }
             })
             .await??;
@@ -1273,6 +1278,12 @@ impl Core {
         Ok(self.run(async move { api.playlist_create(&title, is_public, &track_ids).await }).await??)
     }
 
+    /// Renomme une de ses playlists chez Deezer (description et visibilité gardées).
+    pub async fn playlist_rename(&self, playlist_id: u64, title: String) -> Result<(), CoreError> {
+        let api = self.api.clone();
+        Ok(self.run(async move { api.playlist_rename(playlist_id, &title).await }).await??)
+    }
+
     /// Rend une de ses playlists publique ou privée (titre et description gardés).
     pub async fn playlist_set_public(&self, playlist_id: u64, is_public: bool) -> Result<(), CoreError> {
         let api = self.api.clone();
@@ -1306,11 +1317,22 @@ impl Core {
         Ok(())
     }
 
-    /// Fiche légère d'une playlist (titre, pochette), sans ses titres : pour tenir à jour un épinglé.
-    pub async fn playlist_card(&self, id: u64) -> Result<Card, CoreError> {
+    /// Fiche légère (titre, pochette) d'une playlist, d'un album ou d'un artiste : pour tenir à jour un épinglé.
+    pub async fn light_card(&self, kind: String, id: u64) -> Result<Card, CoreError> {
         let api = self.api.clone();
-        let c = self.run(async move { api.playlist_card(id).await }).await??;
-        Ok(c.into())
+        Ok(self.run(async move { api.card(&kind, id).await }).await??.into())
+    }
+
+    /// Playlist téléchargée en entier et inchangée chez Deezer : sa synchro ne ferait rien (voir `playlist_unchanged`).
+    /// Au moindre doute (titre manquant, réponse en échec…) : `false`, elle est relue en entier.
+    pub async fn downloaded_playlist_unchanged(&self, id: u64) -> bool {
+        let (api, store) = (self.api.clone(), self.offline.clone());
+        self.run(async move {
+            let Some(c) = store.complete_collection("playlist", id) else { return false };
+            api.playlist_unchanged(id, c.owned, &c.title, &c.subtitle, c.cover_url.as_deref(), &c.track_ids).await.unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// Crédits du titre selon Deezer (artistes, composition, paroles, production…).

@@ -255,6 +255,8 @@ pub struct DeezerClient {
     home_cache: std::sync::Mutex<Option<(u64, std::time::Instant, Vec<catalog::Section>)>>,
     /// Option Podcasts de l'app (voir `set_podcasts`) : éteinte, aucun podcast n'est demandé à Deezer.
     podcasts: std::sync::atomic::AtomicBool,
+    /// Langue de l'app (voir `set_language`), pour les textes écrits par Deezer (rangées de l'accueil, genres, mix).
+    lang: std::sync::RwLock<String>,
     /// Compte Famille : profil à ouvrir à chaque session (`None` : celui par défaut, le titulaire).
     profile: std::sync::Mutex<Option<u64>>,
     /// Profils du compte, lus sur la session du titulaire (une session rattachée à un profil enfant ne les voit
@@ -271,7 +273,7 @@ pub struct DeezerClient {
     /// nouveau pendant 30 min (avant : à chaque affichage, plusieurs requêtes par titre).
     cover_misses: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
     /// Change à chaque « j'aime » et à la déconnexion : une liste de titres aimés demandée avant n'est pas gardée.
-    loved_gen: std::sync::atomic::AtomicU64,
+    loved_gen: Arc<std::sync::atomic::AtomicU64>,
     /// Dernière ouverture de session réussie : quand, et pour quel profil (voir `init_session`).
     renewed: std::sync::Mutex<Option<(std::time::Instant, Option<u64>)>>,
 }
@@ -280,7 +282,19 @@ impl DeezerClient {
     pub fn new() -> Result<Self> {
         let jar = Arc::new(CookieStoreMutex::default());
         let http = std::sync::RwLock::new(Self::build_http(jar.clone())?);
-        Ok(Self { http, jar, session: RwLock::new(None), refresh_lock: Mutex::new(()), loved_cache: std::sync::Mutex::new(None), loved_fetch: Mutex::new(()), date_cache: std::sync::Mutex::new(std::collections::HashMap::new()), home_cache: std::sync::Mutex::new(None), podcasts: std::sync::atomic::AtomicBool::new(false), profile: std::sync::Mutex::new(None), family: std::sync::Mutex::new(None), jwt: std::sync::Mutex::new(None), cover_fixes: std::sync::Mutex::new(std::collections::HashMap::new()), cover_fixes_file: std::sync::Mutex::new(None), cover_misses: std::sync::Mutex::new(std::collections::HashMap::new()), loved_gen: std::sync::atomic::AtomicU64::new(0), renewed: std::sync::Mutex::new(None) })
+        Ok(Self { http, jar, session: RwLock::new(None), refresh_lock: Mutex::new(()), loved_cache: std::sync::Mutex::new(None), loved_fetch: Mutex::new(()), date_cache: std::sync::Mutex::new(std::collections::HashMap::new()), home_cache: std::sync::Mutex::new(None), podcasts: std::sync::atomic::AtomicBool::new(false), lang: std::sync::RwLock::new("fr".into()), profile: std::sync::Mutex::new(None), family: std::sync::Mutex::new(None), jwt: std::sync::Mutex::new(None), cover_fixes: std::sync::Mutex::new(std::collections::HashMap::new()), cover_fixes_file: std::sync::Mutex::new(None), cover_misses: std::sync::Mutex::new(std::collections::HashMap::new()), loved_gen: Arc::default(), renewed: std::sync::Mutex::new(None) })
+    }
+
+    /// Langue de l'app (« fr », « en », « es »). Changée : l'accueil gardé est oublié (relu dans cette langue).
+    pub fn set_language(&self, lang: &str) {
+        if self.lang() != lang {
+            *self.lang.write().unwrap_or_else(|e| e.into_inner()) = lang.to_owned();
+            self.forget_home();
+        }
+    }
+
+    pub(crate) fn lang(&self) -> String {
+        self.lang.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn build_http(jar: Arc<CookieStoreMutex>) -> Result<Client> {
@@ -389,6 +403,9 @@ impl DeezerClient {
         }
         if let Ok(mut m) = self.cover_misses.lock() {
             m.clear();
+        }
+        if let Some(file) = self.loved_file() {
+            let _ = std::fs::remove_file(file);
         }
     }
 
@@ -730,6 +747,8 @@ impl DeezerClient {
                     ("api_version", "1.0"),
                     ("api_token", token.as_str()),
                 ])
+                // Les mix n'ont pas de champ de langue : Deezer suit cet en-tête.
+                .header(reqwest::header::ACCEPT_LANGUAGE, self.lang())
                 .json(body)
                 .send()
                 .await

@@ -44,7 +44,27 @@ struct PodcastView: View {
         }
         .navigationTitle(page?.card.title ?? title)
         .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await load() }
+        .toolbar { pageToolbar }
         .task(id: player.profileEpoch) { await load() }
+    }
+
+    /// Copier le lien, épingler sur l'accueil.
+    @ToolbarContentBuilder
+    private var pageToolbar: some ToolbarContent {
+        if let card = page?.card {
+            if let url = deezerLink(kind: "podcast", id: id) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { player.copyLink(url) } label: { Image(systemName: "square.and.arrow.up") }
+                        .accessibilityLabel(tr("Copier le lien"))
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                let pinned = player.isPinned(card)
+                Button { withAnimation { player.togglePin(card) } } label: { Image(systemName: pinned ? "pin.fill" : "pin") }
+                    .accessibilityLabel(pinned ? tr("Épinglé sur l'accueil") : tr("Épingler sur l'accueil"))
+            }
+        }
     }
 
     private func header(_ page: PodcastPage) -> some View {
