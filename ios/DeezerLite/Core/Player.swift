@@ -3524,6 +3524,7 @@ final class Player {
         case .Player: return tr("Lecteur indisponible.")
         case .UnknownTrack: return tr("Titre inconnu : recharge la page.")
         case .NotBetter: return tr("Pas mieux chez Deezer pour ce titre.")
+        case .Busy: return tr("Trop de recherches à la suite. Réessaie dans quelques minutes.")
         case .SessionExpired:
             // ARL expiré ou révoqué pendant que l'app restait ouverte : retour à l'écran de connexion. Avant, tout
             // échouait avec ce message jusqu'à ce que l'app soit tuée. Fait après coup : l'appelant finit d'abord.
