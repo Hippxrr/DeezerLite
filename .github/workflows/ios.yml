@@ -1,16 +1,23 @@
-# Construit une IPA non signée, publiée comme artefact du run (7 jours), jamais comme Release, et l'envoie sur Discord
-# (webhook du secret DISCORD_WEBHOOK ; sans lui, rien n'est envoyé). Build raté : l'étape et les erreurs, sur Discord aussi.
+# Construit une IPA non signée, publiée comme artefact du run (7 jours), et l'envoie sur Discord (webhook du secret
+# DISCORD_WEBHOOK ; sans lui, rien n'est envoyé). Build raté : l'étape et les erreurs, sur Discord aussi.
+# Release : seulement pour une étiquette « vX.Y.Z » poussée exprès, avec WHATS-NEW-X.Y.Z.txt comme texte.
 name: iOS (IPA non signée)
 
 # À chaque push sur main (un push suivant arrête le build en cours), ou à la main : onglet Actions > Run workflow.
+# Une étiquette posée sur un commit « [skip ci] » ne lance rien.
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 
 env:
   # Version de l'app : changée ici seulement. Le numéro de build est celui du run, toujours croissant.
   APP_VERSION: "2.6.9"
+
+# Lecture seule pour le build ; seul le job `release` peut écrire.
+permissions:
+  contents: read
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -30,6 +37,14 @@ jobs:
         run: echo "BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
+
+      - name: Étiquette de la release
+        id: tag
+        if: github.ref_type == 'tag'
+        # Vérifié avant de compiler : étiquette et version identiques, notes de version présentes.
+        run: |
+          [ "$GITHUB_REF_NAME" = "v$APP_VERSION" ] || { echo "::error::Étiquette $GITHUB_REF_NAME, mais version $APP_VERSION"; exit 1; }
+          [ -s "WHATS-NEW-$APP_VERSION.txt" ] || { echo "::error::WHATS-NEW-$APP_VERSION.txt manque"; exit 1; }
 
       - name: Xcode le plus récent
         id: xcode
@@ -155,3 +170,24 @@ jobs:
               || { [ "$f" = build/discord-00.json ] && curl -sS -f -o /dev/null -F "payload_json=<build/secours.json" "$DISCORD_WEBHOOK"; }
             sleep 1
           done
+
+  release:
+    needs: ipa
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: DeezerLite-${{ env.APP_VERSION }}-ipa
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "DeezerLite-$APP_VERSION.ipa" --verify-tag \
+            --title "DeezerLite $APP_VERSION" --notes-file "WHATS-NEW-$APP_VERSION.txt"

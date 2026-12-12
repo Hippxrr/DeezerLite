@@ -482,6 +482,9 @@ not replace the real signature.
 The version is **2.6.9**, written in two places that must stay the same: `MARKETING_VERSION` in `ios/project.yml` (builds on
 a Mac) and `APP_VERSION` in `.github/workflows/ios.yml` (builds on GitHub).
 
+Pushing a `vX.Y.Z` tag that matches the version builds the IPA, then publishes it as a release with `WHATS-NEW-X.Y.Z.txt` as its
+notes. A regular push never publishes anything.
+
 It only changes with a new release, so an IPA built from `main` can carry the same version as the latest release with newer
 code. The line at the bottom of the app's settings tells them apart:
 
