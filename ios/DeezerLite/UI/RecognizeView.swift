@@ -38,6 +38,8 @@ private struct RecognizeView: View {
     @State private var paused = false
     /// Fenêtre des playlists posée sur celle-ci : celle de l'app resterait cachée dessous.
     @State private var adding: TracksToAdd?
+    /// Titre absent de Deezer : son image est enregistrée dans Photos, ou en train de l'être (une seule fois par écoute).
+    @State private var saved = false
 
     private static let pieceBytes = 4 * 16_000 * 2 // 4 s de son
     private static let tries = 3
@@ -89,7 +91,16 @@ private struct RecognizeView: View {
                 player.requestedRoute = track.albumRoute
             }, onRetry: { round += 1 })
         case .named(let title, let artist):
-            message("music.note", title, "\(artist)\n\n\(tr("Introuvable sur Deezer."))")
+            VStack(spacing: 20) {
+                label("music.note", title, "\(artist)\n\n\(tr("Introuvable sur Deezer."))")
+                // Gardé nulle part ailleurs : fenêtre fermée, son nom serait perdu.
+                Button { save(title, artist) } label: {
+                    Label(saved ? tr("Enregistré") : tr("Enregistrer dans Photos"), systemImage: saved ? "checkmark" : "square.and.arrow.down")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(saved)
+                Button(tr("Écouter encore")) { round += 1 }.font(.subheadline)
+            }
         case .nothing:
             message("questionmark", tr("Musique non reconnue"), tr("Rapproche l'iPhone du son, ou essaie à un autre moment du morceau."))
         case .failed(let text):
@@ -120,8 +131,21 @@ private struct RecognizeView: View {
         }
     }
 
+    private func save(_ title: String, _ artist: String) {
+        let renderer = ImageRenderer(content: UnknownSongCard(title: title, artist: artist, accent: Theme.accent))
+        renderer.scale = 3
+        guard let image = renderer.uiImage else { return player.showToast(tr("Enregistrement impossible"), seconds: 3) }
+        saved = true
+        let mine = round
+        Task {
+            let done = await player.saveToPhotos(image, done: tr("Enregistré dans Photos"))
+            if round == mine { saved = done } // refusé : le bouton revient
+        }
+    }
+
     private func listen() async {
         step = .listening
+        saved = false
         guard let core = player.core else { return }
         if player.isPlaying || player.loading {
             paused = true
@@ -170,6 +194,30 @@ private struct RecognizeView: View {
                 step = .named(title: found.title, artist: found.artist)
             }
         }
+    }
+}
+
+/// Image d'un titre reconnu mais absent de Deezer, pour le retrouver plus tard : 1080 × 1080.
+private struct UnknownSongCard: View {
+    let title: String
+    let artist: String
+    let accent: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Image(systemName: "music.note").font(.system(size: 44, weight: .semibold)).foregroundStyle(accent)
+            Spacer(minLength: 12)
+            Text(title).font(.system(size: 34, weight: .heavy)).lineLimit(4).minimumScaleFactor(0.5)
+            Text(artist).font(.system(size: 21, weight: .semibold)).opacity(0.8).lineLimit(2).minimumScaleFactor(0.6)
+            Spacer(minLength: 12)
+            Text(tr("Reconnue le %@", Date().formatted(.dateTime.day().month(.wide).year().locale(LanguageStore.shared.locale))))
+            Text(tr("Introuvable sur Deezer."))
+        }
+        .font(.system(size: 14, weight: .medium))
+        .foregroundStyle(.white)
+        .padding(30)
+        .frame(width: 360, height: 360, alignment: .topLeading)
+        .background { LinearGradient(colors: [accent.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom).background(.black) }
     }
 }
 

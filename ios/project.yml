@@ -39,7 +39,7 @@ targets:
         # Recherche › « Reconnaître une musique » (sans ce texte, iOS ferme l'app à la première écoute).
         NSMicrophoneUsageDescription: "Reconnaître la musique jouée autour de toi. Le son reste sur l'iPhone : seule son empreinte est envoyée à Shazam."
         # Partage du récap du mois : « Enregistrer l'image » ajoute la photo (sans ce texte, iOS fermait l'app).
-        NSPhotoLibraryAddUsageDescription: "Enregistrer tes images (ton mois, tes paroles, les pochettes) dans Photos."
+        NSPhotoLibraryAddUsageDescription: "Enregistrer tes images (ton mois, tes paroles, les pochettes, les musiques reconnues) dans Photos."
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false
         # CarPlay : l'écran de la voiture est une scène à part ; celle du téléphone reste gérée par SwiftUI.

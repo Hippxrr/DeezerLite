@@ -15,19 +15,27 @@ extension Player {
                 showToast(tr("Pochette indisponible pour le moment"), seconds: 3)
                 return
             }
-            let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-            guard status == .authorized || status == .limited else {
-                showToast(tr("Autorise l'ajout de photos dans Réglages › Deezer Lite › Photos"), seconds: 4)
-                return
+            await saveToPhotos(image, done: tr("Pochette enregistrée dans Photos"))
+        }
+    }
+
+    /// Image ajoutée à Photos, avec un message dans tous les cas. `true` : elle y est.
+    @discardableResult
+    func saveToPhotos(_ image: UIImage, done: String) async -> Bool {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            showToast(tr("Autorise l'ajout de photos dans Réglages › Deezer Lite › Photos"), seconds: 4)
+            return false
+        }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.creationRequestForAsset(from: image)
             }
-            do {
-                try await PHPhotoLibrary.shared().performChanges {
-                    PHAssetChangeRequest.creationRequestForAsset(from: image)
-                }
-                showToast(tr("Pochette enregistrée dans Photos"))
-            } catch {
-                showToast(tr("Enregistrement impossible"), seconds: 3)
-            }
+            showToast(done)
+            return true
+        } catch {
+            showToast(tr("Enregistrement impossible"), seconds: 3)
+            return false
         }
     }
 }

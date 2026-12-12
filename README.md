@@ -136,7 +136,8 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
   points to.
 - 🎙 **Identify a song**: a button in the search field listens to the music playing around you (12 s at most) and finds
   it on Deezer, ready to play, like, download or add to a playlist. Your own music pauses meanwhile. Also available as
-  an app icon shortcut. Uses Shazam's service, unofficially; humming is not supported.
+  an app icon shortcut. A song that is not on Deezer can be saved to Photos as an image with its title, artist and
+  the date. Uses Shazam's service, unofficially; humming is not supported.
 - 📚 **Library**: playlists, favorite albums and artists, your MP3s, podcasts (when turned on), downloads and stats.
 - 📄 **Playlist, album and mix pages**: an action bar under the header (heart for albums, search in the list, copy
   link, download with the space it will take, shuffle); pin, select and sort folded behind "…". A heart on every
