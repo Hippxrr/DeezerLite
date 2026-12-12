@@ -941,10 +941,15 @@ impl Actor {
                 self.added.extend(ids.iter().copied());
                 self.seed_infos(tracks);
                 let at = if next { (self.index + 1).min(self.queue.len()) } else { self.queue.len() };
+                let cur = self.queue.get(self.index).copied();
                 self.queue.splice(at..at, ids.iter().copied());
                 let added = self.infos_of(&ids);
                 if !self.original.is_empty() {
-                    self.original.extend(ids);
+                    // Aléatoire : « lire ensuite » reste juste après le titre en cours une fois l'aléatoire coupé. Avant, ces titres
+                    // passaient tout à la fin de la file.
+                    let after = if next { self.original.iter().position(|id| Some(*id) == cur).map(|i| i + 1) } else { None };
+                    let at = after.unwrap_or(self.original.len());
+                    self.original.splice(at..at, ids);
                 }
                 self.reset_prefetch();
                 self.emit_edit(QueueEdit::Insert { at, tracks: added, index: self.index });
@@ -1051,7 +1056,9 @@ impl Actor {
                     // Plus rien dans le moteur (file terminée, titre en échec) : une simple reprise ne jouait rien. Le titre
                     // affiché est rechargé, à sa position s'il n'était pas fini, sinon depuis le début.
                     let (pos, dur) = (sh.position_ms.load(Ordering::Relaxed), sh.duration_ms.load(Ordering::Relaxed));
-                    let resume_at = (pos > 1000 && pos + 2000 < dur).then_some(pos);
+                    // Durée inconnue (0) : rien n'a encore joué depuis l'ouverture, la position est celle de la reprise demandée.
+                    // Avant, reprise ratée (réseau) puis nouvel appui : le titre repartait de 0:00.
+                    let resume_at = (pos > 1000 && (dur == 0 || pos + 2000 < dur)).then_some(pos);
                     if resume_at.is_some() {
                         self.reload_id = self.queue.get(self.index).copied(); // même écoute, pas une nouvelle
                     }
@@ -1533,16 +1540,28 @@ impl Actor {
                 // Le titre demandé n'a pas pu être chargé (réseau coupé, changement de réseau…) : si un autre titre
                 // joue encore, la file revient dessus, pour que l'interface ne montre pas un titre qu'on n'entend pas.
                 let playing = self.engine.shared.current_id.load(Ordering::Relaxed);
-                let back = (playing != 0 && playing != id).then(|| self.queue.iter().position(|&q| q == playing)).flatten();
+                // Titre fini ou lâché par le moteur (`idle`) : il ne joue plus, la file reste sur le titre demandé. Avant, elle
+                // revenait sur lui : réseau coupé à la fin d'un titre, un appui sur lecture rejouait l'ancien depuis le début.
+                let idle = self.engine.shared.idle.load(Ordering::Relaxed);
+                let back = (playing != 0 && playing != id && !idle).then(|| self.queue.iter().position(|&q| q == playing)).flatten();
                 if let Some(pos) = back {
                     self.index = pos;
                     self.emit_index();
                     if let Some(info) = self.infos.get(&playing) {
                         let _ = self.events.send(CoreEvent::TrackUpdated(info.clone()));
                     }
-                } else if playing == id && self.engine.shared.idle.load(Ordering::Relaxed) {
+                } else if playing == id && idle {
                     // Relance d'un titre (moteur vide) impossible : rien ne joue.
                     self.engine.shared.playing.store(false, Ordering::Relaxed);
+                } else if playing != 0 && playing != id && idle {
+                    // L'ancien titre était fini : sa fin est annoncée d'abord (avancée d'un épisode gardée), puis le titre demandé,
+                    // que l'interface n'a pas encore reçu si c'est un enchaînement. Un appui sur lecture le retente.
+                    let _ = self.events.send(CoreEvent::Stopped);
+                    self.emit_index();
+                    if let Some(info) = self.infos.get(&id) {
+                        let _ = self.events.send(CoreEvent::TrackUpdated(info.clone()));
+                    }
+                    self.engine.stop();
                 } else if playing != id {
                     // Le titre qui jouait n'est plus dans la file (autre album, recherche…) : il est arrêté, l'interface
                     // montre le titre demandé en pause, et un appui sur lecture le retente (moteur vide, voir `Resume`).
@@ -2013,6 +2032,34 @@ mod tests {
         a.index = 0;
         a.repeat = RepeatMode::Off;
         assert_eq!(a.next_index(), Some(1));
+    }
+
+    /// Réseau coupé à la fin d'un titre : la file reste sur le suivant, pas sur celui qui vient de finir.
+    #[tokio::test]
+    async fn a_failed_next_track_does_not_go_back_to_a_finished_one() {
+        let mut a = actor(vec![-100, -200, -300], 0);
+        let sh = a.engine.shared.clone();
+        sh.current_id.store(-100, Ordering::Relaxed);
+        sh.idle.store(true, Ordering::Relaxed); // laissé par le moteur à la fin du titre
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        a.events = tx;
+        a.seed_infos(vec![track(-200)]);
+        a.on_engine(EngineEvent::Finished { id: -100 }).await;
+        assert_eq!(a.index, 1);
+        // La fin de l'ancien d'abord, puis le titre demandé : l'interface l'affiche, en pause.
+        let seen: Vec<CoreEvent> = std::iter::from_fn(|| rx.try_recv().ok()).filter(|e| !matches!(e, CoreEvent::Error(_))).collect();
+        assert!(matches!(&seen[..], [CoreEvent::Stopped, CoreEvent::QueueIndex(1), CoreEvent::TrackUpdated(t)] if t.id == -200), "{seen:?}");
+    }
+
+    /// « Lire ensuite » en aléatoire : toujours juste après le titre en cours une fois l'aléatoire coupé.
+    #[tokio::test]
+    async fn play_next_stays_next_when_shuffle_is_turned_off() {
+        let mut a = actor(vec![-1, -2, -3, -4], 1);
+        a.apply_shuffle(true);
+        a.on_cmd(PlayerCmd::QueueAdd { tracks: vec![track(-9)], next: true }).await;
+        assert_eq!(a.queue[1], -9);
+        a.apply_shuffle(false);
+        assert_eq!((a.queue.clone(), a.index), (vec![-1, -2, -9, -3, -4], 1));
     }
 
     #[tokio::test]

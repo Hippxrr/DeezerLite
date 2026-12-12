@@ -105,7 +105,7 @@ struct DownloadsView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 CardArt(card: card(collection), side: 132)
                                 Text(title(collection)).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                Text(tr("%@/%@ titres", "\(collection.downloaded)", "\(collection.total)"))
+                                Text(collection.total == 1 ? tr("%@/1 titre", "\(collection.downloaded)") : tr("%@/%@ titres", "\(collection.downloaded)", "\(collection.total)"))
                                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                             .frame(width: 132, alignment: .leading)

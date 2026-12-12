@@ -12,6 +12,8 @@ struct PodcastView: View {
     @State private var loadingMore = false
     @State private var following = false
     @State private var descriptionOpen = false
+    /// Profil pour lequel la page a été chargée.
+    @State private var loadedEpoch: Int?
 
     private static let pageSize: UInt32 = 50
 
@@ -46,7 +48,11 @@ struct PodcastView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
         .toolbar { pageToolbar }
-        .task(id: player.profileEpoch) { await load() }
+        // Relancée par iOS à chaque retour sur la page : « Plus d'épisodes » déjà appuyé, la liste reste telle quelle. Avant,
+        // elle revenait aux 50 premiers et la position dans la page était perdue.
+        .task(id: player.profileEpoch) {
+            if loadedEpoch != player.profileEpoch || episodes.count <= Int(Self.pageSize) { await load() }
+        }
     }
 
     /// Copier le lien, épingler sur l'accueil.
@@ -110,6 +116,7 @@ struct PodcastView: View {
             page = p
             episodes = p.episodes
             following = p.favorite
+            loadedEpoch = epoch
         } catch {
             if page == nil, epoch == player.profileEpoch { failed = true }
         }
@@ -119,8 +126,10 @@ struct PodcastView: View {
         guard let core = player.core, !loadingMore else { return }
         loadingMore = true
         defer { loadingMore = false }
+        let start = episodes.count
         do {
-            let more = try await core.podcast(id: id, start: UInt32(episodes.count), nb: Self.pageSize)
+            let more = try await core.podcast(id: id, start: UInt32(start), nb: Self.pageSize)
+            guard episodes.count == start else { return } // page rechargée entre-temps : ces épisodes laisseraient un trou
             // Épisode publié entre-temps : la liste a glissé, ceux déjà là ne sont pas répétés.
             let known = Set(episodes.map(\.id))
             episodes += more.episodes.filter { !known.contains($0.id) }
@@ -296,7 +305,6 @@ struct PodcastsLibraryView: View {
         .refreshable { await load() }
         // Relu à chaque retour sur la page : un podcast suivi ou retiré depuis sa page y apparaît tout de suite.
         .task(id: player.profileEpoch) { await load() }
-        .onAppear { if podcasts != nil { Task { await load() } } }
     }
 
     @ViewBuilder

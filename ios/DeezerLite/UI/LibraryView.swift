@@ -731,7 +731,7 @@ struct SettingsView: View {
                 Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(Theme.accent).frame(width: 26)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(tr("Mettre à jour les titres téléchargés"))
-                    Text(tr("%@ titres dans une autre qualité", "\(qualityChanges.count)")).font(.caption).foregroundStyle(.secondary)
+                    Text(qualityChanges.count == 1 ? tr("1 titre dans une autre qualité") : tr("%@ titres dans une autre qualité", "\(qualityChanges.count)")).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
@@ -761,8 +761,11 @@ struct SettingsView: View {
         let before = qualityChanges.reduce(Int64(0)) { $0 + Int64($1.bytes) }
         let after = qualityChanges.reduce(Int64(0)) { $0 + Int64($1.track.durationS) * kbps * 125 }
         let size = { (bytes: Int64) in ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
-        let text = tr("%@ titres seront retéléchargés en %@ (environ %@ → %@). Ils restent écoutables pendant la mise à jour.",
-                      "\(qualityChanges.count)", player.downloadQuality.title, size(before), size(after))
+        let text = qualityChanges.count == 1
+            ? tr("1 titre sera retéléchargé en %@ (environ %@ → %@). Il reste écoutable pendant la mise à jour.",
+                 player.downloadQuality.title, size(before), size(after))
+            : tr("%@ titres seront retéléchargés en %@ (environ %@ → %@). Ils restent écoutables pendant la mise à jour.",
+                 "\(qualityChanges.count)", player.downloadQuality.title, size(before), size(after))
         return downloadsWifiOnly ? text : text + " " + tr("Conseillé en Wi-Fi.")
     }
 

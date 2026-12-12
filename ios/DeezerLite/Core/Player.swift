@@ -321,7 +321,7 @@ final class Player {
         downloadTracks = nextTracks
         downloadStates = nextStates
         syncDownloadRows(accepted.map(\.id))
-        showToast(accepted.isEmpty ? tr("Déjà en cours") : tr("%@ titres à mettre à jour", "\(accepted.count)"))
+        showToast(accepted.isEmpty ? tr("Déjà en cours") : accepted.count == 1 ? tr("1 titre à mettre à jour") : tr("%@ titres à mettre à jour", "\(accepted.count)"))
     }
 
     /// Deezer n'a pas la qualité `wanted` (« FLAC »…) pour ce titre : il n'est plus proposé pour elle (sinon, redemandé à
@@ -387,9 +387,13 @@ final class Player {
         return detail.tracks.filter { !downloadedIds.contains($0.id) && !$0.unavailable }
     }
 
+    /// Change à chaque titre ajouté ou retiré d'une collection téléchargée (cœur, playlist).
+    @ObservationIgnored private var collectionEdits = 0
+
     private func syncDownloadedCollection(kind: String, id: UInt64) async {
         guard let core, downloadedCollection(kind: kind, id: id) != nil else { return }
         let gen = profileGeneration
+        let edits = collectionEdits
         // Playlist inchangée et complète sur le téléphone : une petite requête (0,5 Ko) suffit à le savoir. Avant, tous ses
         // titres étaient relus à chaque lancement.
         if kind == "playlist", await core.downloadedPlaylistUnchanged(id: id) { return }
@@ -407,7 +411,10 @@ final class Player {
         await editDownloads {
             // Profil changé pendant la requête (la réponse peut être celle de l'autre profil), ou collection retirée.
             // Pendant un changement de profil aussi : le cœur range déjà chez le nouveau, avant que `profileGeneration` change.
-            guard gen == self.profileGeneration, !self.switchingProfile, self.downloadedCollection(kind: kind, id: id) != nil,
+            // Titre ajouté ou retiré pendant la requête : la liste lue est déjà dépassée (prochaine synchro). Avant, un titre aimé
+            // au lancement était aussitôt effacé des téléchargements.
+            guard edits == self.collectionEdits,
+                  gen == self.profileGeneration, !self.switchingProfile, self.downloadedCollection(kind: kind, id: id) != nil,
                   let missing = try? await self.storeDownloadCollection(fresh, refresh: false) else { return }
             // Sauf ceux annulés ou supprimés à la main (voir `skippedDownloads`).
             let new = missing.filter { self.downloadStates[$0.id] == nil && !self.skippedDownloads.contains($0.id) }
@@ -429,6 +436,7 @@ final class Player {
     private func addDownloadedTrack(kind: String, id: UInt64, track: Track) {
         guard let core, downloadedCollection(kind: kind, id: id) != nil else { return }
         let (did, tid, gen) = (Self.downloadId(kind: kind, id: id), track.id, profileGeneration)
+        collectionEdits += 1
         editDownloads {
             // Titres aimés (rangés par profil dans le cœur) : profil changé ou en train de changer, le titre irait chez le
             // nouveau. Avant, aimé juste avant un changement de profil, il s'ajoutait à ses titres aimés téléchargés.
@@ -448,6 +456,7 @@ final class Player {
     private func removeDownloadedTracks(kind: String, id: UInt64, trackIds: [Int64]) {
         guard let core, downloadedCollection(kind: kind, id: id) != nil else { return }
         let (did, gen) = (Self.downloadId(kind: kind, id: id), profileGeneration)
+        collectionEdits += 1
         editDownloads {
             guard kind != "loved" || (gen == self.profileGeneration && !self.switchingProfile) else { return } // voir `addDownloadedTrack`
             do {
@@ -536,6 +545,25 @@ final class Player {
     /// Envoi en cours par album ou artiste : les suivants attendent (ajouter puis retirer vite arrivent dans cet ordre).
     @ObservationIgnored private var favoriteTasks: [String: Task<Void, Never>] = [:]
 
+    /// Ce que Deezer a vraiment pour un cœur (album, artiste ou titre) dont un envoi est en cours, et le nombre d'envois. Un
+    /// échec remet cet état. Avant, il remettait l'inverse de son appui : deux appuis rapides refusés tous les deux (réseau
+    /// coupé) laissaient un cœur plein sur un album jamais ajouté.
+    @ObservationIgnored private var heartsSent: [String: (real: Bool, pending: Int)] = [:]
+
+    private func heartSending(_ key: String, now: Bool) {
+        heartsSent[key] = (heartsSent[key]?.real ?? now, (heartsSent[key]?.pending ?? 0) + 1)
+    }
+
+    /// Envoi terminé (`accepted` : l'état accepté par Deezer, `nil` s'il a refusé). Rend l'état à remettre à l'écran, seulement
+    /// si c'est le dernier envoi et qu'il a été refusé.
+    private func heartSent(_ key: String, accepted: Bool?) -> Bool? {
+        guard var heart = heartsSent[key] else { return nil }
+        heart.pending -= 1
+        if let accepted { heart.real = accepted }
+        heartsSent[key] = heart.pending > 0 ? heart : nil
+        return heart.pending == 0 && accepted == nil ? heart.real : nil
+    }
+
     /// Ajoute ou retire des favoris, tout de suite à l'écran ; remis comme avant si Deezer refuse.
     func setFavorite(_ card: Card, _ on: Bool) {
         guard let core, let tab = favoriteTab(card.kind) else { return }
@@ -543,8 +571,10 @@ final class Player {
         // Liste pas encore lue (réseau, chargement en cours) : pas touchée ici, elle est relue après l'envoi. Avant, elle
         // devenait une liste d'un seul élément, et la page Albums ou Artistes n'affichait plus que lui.
         let known = library[tab] != nil
-        if let list = library[tab] { library[tab] = Self.favorites(list, card, on) }
         let key = "\(card.kind)|\(card.id)"
+        let heart = "\(gen)|\(key)" // par profil
+        heartSending(heart, now: library[tab]?.contains { $0.id == card.id } ?? !on)
+        if let list = library[tab] { library[tab] = Self.favorites(list, card, on) }
         let previous = favoriteTasks[key]
         favoriteTasks[key] = Task {
             // Envois dans l'ordre des appuis : avant, un ajout puis un retrait rapides pouvaient arriver à l'envers chez
@@ -552,15 +582,16 @@ final class Player {
             await previous?.value
             do {
                 try await core.setFavorite(kind: card.kind, id: card.id, on: on)
+                _ = heartSent(heart, accepted: on)
                 guard gen == profileGeneration else { return }
                 if !known { await loadLibrary(tab, force: true) }
                 showToast(on ? tr("Ajouté à ta bibliothèque") : tr("Retiré de ta bibliothèque"))
             } catch {
-                // Autre profil ouvert entre-temps : sa liste n'est pas touchée.
-                guard gen == profileGeneration else { return }
+                // Autre profil ouvert entre-temps : sa liste n'est pas touchée. Un appui plus récent décide seul.
+                guard let real = heartSent(heart, accepted: nil), gen == profileGeneration else { return }
                 // Seule cette carte est remise comme avant, dans la liste du moment. Avant, toute la liste d'avant l'appui
                 // revenait : un autre album aimé entre-temps, ou une liste relue pendant l'envoi, disparaissaient.
-                if let list = library[tab] { library[tab] = Self.favorites(list, card, !on) }
+                if let list = library[tab] { library[tab] = Self.favorites(list, card, real) }
                 showToast(describe(error), seconds: 4)
             }
         }
@@ -723,6 +754,9 @@ final class Player {
         BackgroundDownloadManager.shared.stopAll()
         editDownloads {
             do {
+                // Téléchargements ajoutés à la file par une modification encore en cours à l'appui : arrêtés aussi, comme à la
+                // déconnexion. Avant, une playlist en préparation continuait de se télécharger après « Tout effacer ».
+                BackgroundDownloadManager.shared.stopAll()
                 // Tous les fichiers supprimés : hors du thread principal (l'app restait figée avec une grosse bibliothèque).
                 try await Task.detached(priority: .userInitiated) { try core.clearDownloads() }.value
                 self.downloadStates = [:]
@@ -1136,7 +1170,7 @@ final class Player {
                 // Pas si une autre lecture a été demandée pendant le chargement de sa fiche : le mix irait dans sa file.
                 if request == playRequests { try? await core.followWithMix(id: id) }
             } catch {
-                playFailed(error, before: before, ifShowing: id)
+                playFailed(error, before: before, request: request, showing: id)
             }
         }
     }
@@ -1832,6 +1866,7 @@ final class Player {
         NowPlaying.update(track: nil, status: status, cover: nil)
         profileGeneration += 1
         profileEpoch += 1
+        playRequests &+= 1 // une lecture encore demandée ne remet rien de ce compte
         lovedIds = []
         queue = []
         queueIndex = 0
@@ -1861,7 +1896,21 @@ final class Player {
         // Retour à l'écran de connexion (avant, l'app restait sur des onglets vides et chaque chargement réaffichait l'alerte).
         sessionReady = false
         loggedIn = false
-        message = tr("Session Deezer expirée : reconnecte-toi.")
+        // Fenêtres du compte fermées, comme à la déconnexion. Avant, le grand lecteur ouvert empêchait le message, puis
+        // revenait vide après la connexion (et l'ajout à une playlist, avec les titres du compte d'avant).
+        let covered = showFullPlayer || settingsOpen || recognizing || creditsTrack != nil || playlistTracks != nil
+        showFullPlayer = false
+        settingsOpen = false
+        recognizing = false
+        creditsTrack = nil
+        playlistTracks = nil
+        deletingPlaylist = nil
+        renamingPlaylist = nil
+        Task {
+            // Le temps que la fenêtre se ferme : iOS n'ouvrirait pas le message par-dessus.
+            if covered { try? await Task.sleep(for: .milliseconds(600)) }
+            message = tr("Session Deezer expirée : reconnecte-toi.")
+        }
     }
 
     /// Déconnexion en cours : `loggedIn` reste vrai jusqu'à la fin, donc aucun téléchargement ne doit partir pendant ce temps.
@@ -1909,6 +1958,7 @@ final class Player {
         queue = []
         queueIndex = 0
         shownIndex = 0
+        playRequests &+= 1 // une lecture encore demandée ne remet rien de ce compte
         current = nil
         status = Status(playing: false, positionMs: 0, durationMs: 0)
         loading = false
@@ -2301,11 +2351,13 @@ final class Player {
 
     func setLiked(_ track: Track, _ liked: Bool) {
         guard let core, !track.isEpisode else { return } // pas de « J'aime » pour un épisode de podcast
+        let gen = profileGeneration
+        let heart = "\(gen)|track|\(track.id)" // par profil
+        heartSending(heart, now: lovedIds.contains(track.id))
         // Tout de suite à l'écran ; annulé si Deezer refuse.
         if liked { lovedIds.insert(track.id) } else { lovedIds.remove(track.id) }
         lovedEdits += 1
         details[.loved] = nil // la page Titres aimés sera rechargée
-        let gen = profileGeneration
         // Appuis rapides (j'aime puis plus) : envoyés à Deezer l'un après l'autre, dans l'ordre, pour que le dernier
         // choix soit bien celui gardé.
         let previous = likeTasks[track.id]
@@ -2315,6 +2367,7 @@ final class Player {
             await previous?.value
             do {
                 try await core.setLiked(id: track.id, liked: liked)
+                _ = heartSent(heart, accepted: liked)
                 // Titres aimés téléchargés : seul ce titre est ajouté ou retiré (avant, toute la liste était rechargée).
                 // Titres aimés téléchargés du profil ouvert (le cœur garde ceux de chaque profil à part) : seulement si
                 // le profil n'a pas changé entre-temps.
@@ -2327,9 +2380,9 @@ final class Player {
                 }
             } catch {
                 // Profil changé entre-temps : ses cœurs à lui ne sont pas touchés. Un appui plus récent sur ce cœur décide
-                // seul (avant, l'échec d'un ancien envoi éteignait le cœur d'un titre aimé juste après, chez Deezer).
-                if gen == profileGeneration, likeGeneration[track.id] == mine {
-                    if liked { lovedIds.remove(track.id) } else { lovedIds.insert(track.id) }
+                // seul, voir `heartSent` (avant, l'échec d'un ancien envoi éteignait le cœur d'un titre aimé juste après, chez Deezer).
+                if let real = heartSent(heart, accepted: nil), gen == profileGeneration {
+                    if real { lovedIds.insert(track.id) } else { lovedIds.remove(track.id) }
                     showToast(describe(error), seconds: 4)
                 }
             }
@@ -2392,6 +2445,7 @@ final class Player {
         current = tracks[index]
         isFlow = false
         startLoading()
+        let request = playRequests
         let (ids, id) = (tracks.map(\.id), tracks[index].id)
         resumeEpisodes(tracks)
         notePlaylist(from)
@@ -2406,11 +2460,12 @@ final class Player {
             Task {
                 do {
                     try await core.restoreQueue(ids: ids, index: UInt32(index), positionMs: 0, from: from)
-                    if thenMix { followWithMix(track) }
-                } catch { playFailed(error, before: before, ifShowing: id) }
+                    // Autre lecture demandée entre-temps : le mix irait dans sa file (voir `playHistoryTrack`).
+                    if thenMix, request == playRequests { followWithMix(track) }
+                } catch { playFailed(error, before: before, request: request, showing: id) }
             }
         } catch {
-            playFailed(error, before: before, ifShowing: id)
+            playFailed(error, before: before, request: request, showing: id)
         }
     }
 
@@ -2460,12 +2515,14 @@ final class Player {
 
     /// Rien n'a démarré : le titre qui joue reste affiché (écran verrouillé aussi), le Flow reste marqué, et une
     /// dernière écoute en attente reste reprenable (avant : le bouton lecture ne faisait plus rien).
-    private func playFailed(_ error: Error, before: (current: Track?, isFlow: Bool, restore: LastSession?), ifShowing id: Int64?) {
-        // Autre lecture demandée depuis (autre titre affiché) : elle garde son indicateur de chargement, et pas de message
-        // pour une demande abandonnée.
-        guard current?.id == id else { return }
+    /// `request` : `playRequests` juste après la demande ; `id` : le titre affiché en l'attendant.
+    private func playFailed(_ error: Error, before: (current: Track?, isFlow: Bool, restore: LastSession?), request: Int, showing id: Int64?) {
+        // Autre lecture demandée depuis : elle garde son indicateur de chargement, et pas de message pour une demande
+        // abandonnée. Avant, reconnue au titre affiché : si l'ancienne musique passait au titre suivant pendant que Flow
+        // chargeait, l'échec de Flow était ignoré et l'album restait marqué Flow (ni répétition, ni aléatoire).
+        guard request == playRequests else { return }
         loading = false
-        current = before.current
+        if current?.id == id { current = before.current } // sinon, l'ancienne musique a avancé : son titre est déjà affiché
         isFlow = before.isFlow
         pendingRestore = before.restore
         // État réel du moteur relu (l'état gardé pouvait dater de plusieurs minutes : la barre de l'écran
@@ -2494,11 +2551,12 @@ final class Player {
         current = Track(id: 0, title: "Flow", artist: tr("Chargement…"), album: "", durationS: 0, coverUrl: nil,
                         quality: nil, artistId: 0, albumId: 0, addedAt: nil, releaseDate: nil, artists: [])
         startLoading()
+        let request = playRequests
         Task {
             do {
                 try await core.playFlow()
             } catch {
-                playFailed(error, before: before, ifShowing: 0)
+                playFailed(error, before: before, request: request, showing: 0)
             }
         }
     }
@@ -2515,8 +2573,9 @@ final class Player {
         activateOutput()
         isFlow = false
         startLoading()
+        let request = playRequests
         Task {
-            do { try await core.playTrackMix(id: Int64(id)) } catch { playFailed(error, before: before, ifShowing: showing) }
+            do { try await core.playTrackMix(id: Int64(id)) } catch { playFailed(error, before: before, request: request, showing: showing) }
         }
     }
 
@@ -2769,6 +2828,13 @@ final class Player {
         sleepTask = Task { [weak self] in
             let fade = min(Self.sleepFade, max(delay, 0))
             try? await Task.sleep(for: .seconds(max(delay - fade, 0)))
+            guard !Task.isCancelled else { return }
+            // Réveillé après l'échéance, et non 8 s avant : l'app était suspendue (musique en pause), la minuterie est oubliée.
+            // Avant, appuyer sur lecture le lendemain relançait la musique, qui baissait puis s'arrêtait au bout de 8 s.
+            if let at = self?.sleepAt, at.timeIntervalSinceNow < -1 {
+                self?.setSleepTimer(nil)
+                return
+            }
             // Le son baisse par petits pas (5 par seconde), en courbe : la fin s'entend comme un vrai fondu.
             let steps = max(Int(fade * 5), 1)
             let from = self?.sleepVolume ?? 1
@@ -3612,6 +3678,7 @@ final class Player {
             syncStatus()
             noteEpisodeProgress() // épisode fini en bout de file : marqué écouté tout de suite
         case .closed:
+            playRequests &+= 1
             loading = false
             LastSession.clear()
             current = nil

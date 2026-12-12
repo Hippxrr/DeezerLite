@@ -64,8 +64,10 @@ struct QuickActionRunner: ViewModifier {
     func body(content: Content) -> some View {
         content.onChange(of: player.quickAction, initial: true) { _, action in
             guard let action else { return }
-            let covered = player.showFullPlayer || player.settingsOpen
+            let covered = player.showFullPlayer || player.settingsOpen || player.playlistTracks != nil || player.creditsTrack != nil
             player.showFullPlayer = false
+            player.playlistTracks = nil
+            player.creditsTrack = nil
             if action != .recognize { player.recognizing = false } // sinon la page demandée s'ouvrait dessous
             if action == .search { tab = 1 }
             Task {

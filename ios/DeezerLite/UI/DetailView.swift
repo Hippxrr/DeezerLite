@@ -46,18 +46,24 @@ enum TrackSort: String, CaseIterable {
 /// (trier 3 000 titres par nom prend plusieurs dizaines de millisecondes ; la page se redessine bien plus souvent).
 final class SortedTracks {
     private var key = ""
+    private var source: [Track] = []
     private var value: [Track] = []
+    private var revision = 0
 
-    func get(_ key: String, _ make: () -> [Track]) -> [Track] {
-        if key != self.key {
+    /// `source` : les titres d'où vient le résultat, comparés en entier (immédiat tant que c'est la même liste en mémoire).
+    /// Avant, seuls leurs numéros comptaient : un MP3 renommé gardait son ancien nom, et un titre sorti depuis restait grisé.
+    func get(_ key: String, from source: [Track], _ make: () -> [Track]) -> [Track] {
+        if key != self.key || source != self.source {
             value = make()
             self.key = key
+            revision += 1
         }
+        self.source = source
         return value
     }
 
     /// Clé du dernier résultat (sert à garder aussi le filtrage de la recherche, voir `DetailView.shown`).
-    var lastKey: String { key }
+    var lastKey: String { "\(key)|\(revision)" }
 }
 
 /// Page d'une playlist, d'un album, d'un artiste, d'un mix ou des titres aimés.
@@ -152,7 +158,7 @@ struct DetailView: View {
         guard !q.isEmpty else { return list }
         // Filtrage gardé tant que la liste et le texte ne changent pas : avant, refait à chaque redessin de la page
         // (3 comparaisons par titre, des milliers de titres), la frappe ralentissait dans une longue playlist.
-        return filtered.get("\(sorted.lastKey)|\(q)") {
+        return filtered.get(q, from: list) {
             list.filter {
                 $0.title.localizedStandardContains(q) || $0.artist.localizedStandardContains(q) || $0.album.localizedStandardContains(q)
             }
@@ -161,11 +167,7 @@ struct DetailView: View {
 
     /// Toute la liste dans l'ordre choisi (gardée en mémoire, voir `SortedTracks`).
     private func full(_ d: Detail) -> [Track] {
-        // Empreinte de tous les titres, dans l'ordre : une playlist réordonnée ou modifiée au milieu n'est plus confondue
-        // avec l'ancienne (même nombre de titres, mêmes extrémités), qui restait affichée et jouée.
-        var fingerprint = Hasher()
-        for t in d.tracks { fingerprint.combine(t.id) }
-        return sorted.get("\(d.kind)|\(d.id)|\(d.tracks.count)|\(fingerprint.finalize())|\(sortRaw)|\(sortReversed)") {
+        sorted.get("\(d.kind)|\(d.id)|\(sortRaw)|\(sortReversed)", from: d.tracks) {
             sort.apply(d.tracks, reversed: sortReversed)
         }
     }

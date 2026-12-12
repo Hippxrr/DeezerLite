@@ -299,6 +299,8 @@ private struct TopArtist: View {
     let card: Card
     let onOpen: (Card) -> Void
     @State private var latest: Card?
+    /// Artiste dont `latest` est la sortie.
+    @State private var latestOf: UInt64?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -346,13 +348,20 @@ private struct TopArtist: View {
         // à arriver. La page est quand même demandée en même temps : gardée en mémoire pour son ouverture, et sa mise en
         // avant sert de repli (hors ligne, ou requête refusée).
         .task(id: card.id) {
+            // Relancé par iOS à chaque retour sur la recherche : déjà là. Avant, elle disparaissait puis revenait (les résultats
+            // sautaient), et était redemandée à Deezer.
+            guard latestOf != card.id else { return }
             latest = nil
             async let page = player.detail(.detail(kind: "artist", id: card.id, title: card.title), force: false)
             let found = await player.artistLatest(card.id)
             guard !Task.isCancelled else { return } // un autre artiste entre-temps
-            if let found { withAnimation(.easeOut(duration: 0.2)) { latest = found } }
+            if let found {
+                latestOf = card.id
+                withAnimation(.easeOut(duration: 0.2)) { latest = found }
+            }
             let fallback = await page?.latest
-            guard !Task.isCancelled, latest == nil else { return }
+            guard !Task.isCancelled, latest == nil, let fallback else { return }
+            latestOf = card.id
             withAnimation(.easeOut(duration: 0.2)) { latest = fallback }
         }
     }
