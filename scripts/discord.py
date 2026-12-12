@@ -1,6 +1,6 @@
 # Messages Discord de la CI (voir .github/workflows/ios.yml), écrits dans build/discord-00.json, -01… pour curl, dans
 # l'ordre d'envoi. Le premier est une carte (version, build, durée ; titre cliquable vers le run) :
-# (build d'une release : carte bleue, avec le lien de la release)
+# (build d'une release : carte bleue)
 # ok : IPA prête, jointe en bas de la carte ; big : IPA trop lourde pour Discord, lien de téléchargement à la place ;
 # failed : étape qui a échoué, puis toutes les erreurs en blocs de code, à copier d'un appui long (« Copier le texte » :
 # le texte d'une carte, lui, ne se copie pas).
@@ -90,11 +90,10 @@ def legacy(title, color, description=None, extra=()):
     return {"embeds": [embed]}
 
 
-# Build réussi : la carte, bleue pour une release (étiquette « vX.Y.Z »). Envoyée juste avant la publication.
-ready = ("IPA prête", GREEN, "")
+# Build réussi : la carte, bleue pour une release (étiquette « vX.Y.Z »).
+ready = ("IPA prête", GREEN)
 if env.get("GITHUB_REF_TYPE") == "tag":
-    page = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/releases/tag/{env['GITHUB_REF_NAME']}"
-    ready = (f"🚀 Nouvelle release : Deezer Lite {version}", BLUE, f"En ligne dans une minute : [voir la release]({page}).")
+    ready = (f"Nouvelle release : Deezer Lite {version}", BLUE)
 
 if kind == "ok":
     args = ready
@@ -102,7 +101,7 @@ if kind == "ok":
 elif kind == "big":
     ipa = f"build/DeezerLite-{version}.ipa"
     size = f"{os.path.getsize(ipa) / 1_048_576:.1f} Mo" if os.path.exists(ipa) else "?"
-    args = (*ready[:2], f"{ready[2]}\nTrop lourde pour Discord ({size}) : [la télécharger sur GitHub]({run}).".strip())
+    args = (*ready, f"Trop lourde pour Discord ({size}) : [la télécharger sur GitHub]({run}).")
     first = card(*args)
 else:
     names = {

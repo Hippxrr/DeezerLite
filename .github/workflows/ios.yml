@@ -25,6 +25,8 @@ concurrency:
 
 jobs:
   ipa:
+    # Commit « [release] » : son étiquette, poussée en même temps, le compile déjà. Avant, deux builds et deux messages Discord.
+    if: github.ref_type == 'tag' || !contains(github.event.head_commit.message, '[release]')
     # Machine Xcode 27 (SDK d'iOS 27) : avant, macos-15 et Xcode 26, et sur iOS 27 l'app gardait la barre d'onglets
     # d'iOS 26 (la recherche toujours à part). Construite avec le SDK d'iOS 27, elle a celle des apps d'Apple.
     runs-on: xcode-27
