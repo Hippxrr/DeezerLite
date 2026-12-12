@@ -1,9 +1,9 @@
 //! Reconnaissance d'une musique jouée autour du téléphone (Recherche › « Reconnaître une musique »).
 //!
 //! Le son reste sur l'appareil : seule son empreinte (les pics de fréquences dans le temps) et sa durée partent chez Shazam.
-//! Ni compte, ni cookie, ni position, ni heure, ni fuseau, ni langue, ni modèle : vérifié, il répond pareil sans eux. Deezer n'ouvre pas sa propre reconnaissance (SongCatcher), et celle d'Apple (ShazamKit)
-//! demande un réglage du compte développeur que les apps installées hors App Store n'ont pas. Service non officiel :
-//! s'il change, la recherche ne trouve plus rien et le reste de l'app n'en dépend pas.
+//! Ni compte, ni cookie, ni position, ni heure, ni fuseau, ni langue, ni modèle : vérifié, il répond pareil sans eux.
+//! Deezer n'ouvre pas sa propre reconnaissance (SongCatcher), et celle d'Apple (ShazamKit) demande un réglage du compte
+//! développeur que les apps installées hors App Store n'ont pas. Service non officiel : s'il change, la recherche ne trouve plus rien et le reste de l'app n'en dépend pas.
 //!
 //! Empreinte reprise de shazamio-core (licence MIT, Copyright (c) 2024 dotX12), d'après SongRec de marin-m (GPL-3.0).
 

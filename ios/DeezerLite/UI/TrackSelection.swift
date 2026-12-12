@@ -50,8 +50,8 @@ struct SelectionCount: View {
     }
 }
 
-/// Pendant la sélection, la barre d'outils d'iOS remplace les onglets et le mini-lecteur, comme dans Photos ou Mail. Avant, un
-/// panneau de l'app s'ajoutait au-dessus d'eux : trois étages de verre, avec des titres visibles entre les deux.
+/// Pendant la sélection, une barre d'actions remplace les onglets et le mini-lecteur, à leur image : un seul bloc de verre, le
+/// nom sous chaque icône. Celle d'iOS (`bottomBar`) ne fait que des boutons séparés, sans leur nom.
 struct SelectionBar: ViewModifier {
     @Environment(Player.self) private var player
     let selection: TrackSelection
@@ -65,6 +65,8 @@ struct SelectionBar: ViewModifier {
     private enum Ask { case remove, unlike, erase }
     @State private var ask = Ask.remove
     @State private var asking = false
+    /// Réglages › Apparence : onglets sans leur nom. Suivi ici aussi.
+    @AppStorage("tabLabelsHidden") private var labelsHidden = false
 
     /// Titres cochés, chacun une fois (il peut être deux fois dans une playlist).
     private var picked: [Track] {
@@ -75,8 +77,15 @@ struct SelectionBar: ViewModifier {
     func body(content: Content) -> some View {
         content
             .toolbar(selection.on ? .hidden : .automatic, for: .tabBar)
-            .toolbar {
-                if selection.on { ToolbarItemGroup(placement: .bottomBar) { actions } }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if selection.on {
+                    HStack(spacing: 0) { actions }
+                        .padding(.horizontal, 8)
+                        .surface(Capsule(), interactive: false, material: true)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 2)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
             .confirmationDialog(askTitle, isPresented: $asking, titleVisibility: .visible) {
                 Button(askButton(selection.ids.count), role: .destructive) {
@@ -106,12 +115,10 @@ struct SelectionBar: ViewModifier {
             player.queueAdd(picked, next: true)
             stop()
         }
-        Spacer()
         // Sélection gardée si la fenêtre est fermée sans choisir de playlist.
-        item(tr("Ajouter à une playlist"), "text.badge.plus") { player.playlistTracks = TracksToAdd(tracks: picked, done: { stop() }) }
-        Spacer()
+        item(tr("Playlist"), "text.badge.plus") { player.playlistTracks = TracksToAdd(tracks: picked, done: { stop() }) }
         if allSaved {
-            item(tr("Supprimer le téléchargement"), "trash", tint: .red) { confirm(.erase) }
+            item(tr("Supprimer"), "trash", tint: .red) { confirm(.erase) }
         } else {
             item(tr("Télécharger"), "arrow.down.circle") {
                 player.download(picked, alone: true)
@@ -119,7 +126,6 @@ struct SelectionBar: ViewModifier {
             }
         }
         if !loved {
-            Spacer()
             if allLiked {
                 item(tr("Je n'aime plus"), "heart.slash") { confirm(.unlike) }
             } else {
@@ -130,7 +136,6 @@ struct SelectionBar: ViewModifier {
             }
         }
         if onRemove != nil {
-            Spacer()
             item(tr("Retirer"), "minus.circle", tint: .red) { confirm(.remove) }
         }
     }
@@ -156,8 +161,21 @@ struct SelectionBar: ViewModifier {
     private func stop() { withAnimation(.snappy) { selection.stop() } }
 
     private func item(_ title: String, _ icon: String, tint: Color? = nil, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Label(title, systemImage: icon).labelStyle(.iconOnly) }
-            .tint(tint ?? Theme.accent)
-            .disabled(selection.ids.isEmpty)
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 20, weight: .medium)).foregroundStyle(tint ?? Theme.accent).frame(height: 24)
+                if !labelsHidden {
+                    Text(title).font(.caption2.weight(.medium)).foregroundStyle(tint ?? Color.primary).lineLimit(1).minimumScaleFactor(0.7)
+                }
+            }
+            .padding(.horizontal, 2)
+            .frame(maxWidth: .infinity)
+            .frame(height: labelsHidden ? 50 : 60)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.pressable)
+        .accessibilityLabel(title)
+        .disabled(selection.ids.isEmpty)
+        .opacity(selection.ids.isEmpty ? 0.4 : 1)
     }
 }
