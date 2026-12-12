@@ -20,7 +20,7 @@ networking, the play queue and audio.
 |---|---|
 | **Runs on** | iPhone, iOS 17 or later, portrait. Liquid Glass on iOS 26, mini player inside the iOS tab bar on iOS 26.1 and later |
 | **Needs** | A Deezer account. FLAC requires a subscription that includes lossless |
-| **Get it** | [Latest release](https://github.com/Hippxrr/DeezerLite/releases/latest) (unsigned IPA), or [build it yourself](#-building-the-ipa) |
+| **Get it** | [Latest release](https://github.com/Hippxrr/DeezerLite/releases/latest) (unsigned IPA, recommended), or [build it yourself](#-building-the-ipa) (newest code, may have bugs) |
 | **Install** | Sideloading only: no App Store, no TestFlight, no source to add |
 | **Version** | 2.6.8 |
 | **Name on the phone** | Deezer (on purpose, for a familiar home screen; not the official app) |
@@ -56,9 +56,9 @@ Good to know:
 - The IPA is not signed by Apple: it cannot be opened directly on the iPhone, it has to go through one of these tools.
 - With a **free Apple ID**, iOS stops opening a sideloaded app after 7 days, until the tool signs it again.
 - **CarPlay** only works if the signing profile includes the CarPlay audio entitlement, which Apple grants on request.
-- This page describes the code on `main`, which can be **ahead of the latest release**, even with the
-  [same version number](#versioning). To get the newest features right
-  away, [build the IPA](#-building-the-ipa).
+- **Prefer the release.** This page describes the code on `main`, which can be ahead of the latest release, even with the
+  [same version number](#versioning). Its newest features come first in a [build you make yourself](#-building-the-ipa), but
+  that code is still being worked on and may have bugs.
 
 ---
 
@@ -335,13 +335,16 @@ network ─▶ dz-stream ─▶ decoding (Symphonia) ─▶ resampling ─▶ cr
 
 ## 🛠 Building the IPA
 
+> ⚠️ **For everyday use, prefer the [latest release](https://github.com/Hippxrr/DeezerLite/releases/latest).** A build from
+> `main` contains work in progress: it can have bugs, or features that are not finished.
+
 Two ways, same result: an unsigned IPA, to [install](#-install) with a sideloading tool.
 
 | | On GitHub | On a Mac |
 |---|---|---|
 | **You need** | A GitHub account | An Apple silicon Mac with Xcode 27 |
 | **Time** | About 5 minutes | Several minutes the first time, much faster afterwards |
-| **Good for** | Getting the latest version, even without a Mac | Changing the code |
+| **Good for** | Trying the newest code, even without a Mac | Changing the code |
 
 **Xcode 27 is required** (iOS 27 SDK): the code uses functions that Xcode 26 does not know. The app itself still runs on
 iOS 17 and later.
