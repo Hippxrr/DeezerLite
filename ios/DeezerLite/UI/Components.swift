@@ -605,7 +605,7 @@ struct TrackRow: View {
         // fallait plusieurs essais. Un glissement annulé ne lance pas le titre (voir `swiped`).
         .modifier(SwipeRight(enabled: swipeToQueue && !blocked && !picking, onChanged: drag, onEnded: { release(completed: $0) }))
         .sensoryFeedback(.impact(weight: .medium), trigger: queued)
-        .contextMenu {
+        .modifier(LongPressMenu(enabled: !picking, menu: {
             // Comparé avant d'être redessiné : la progression du téléchargement (toutes les 0,5 s), un play/pause ou
             // un changement d'état de la ligne ne reconstruisent plus le menu pendant qu'il est ouvert. Reconstruit
             // à ce moment-là, il pouvait ignorer l'appui sur « Télécharger » ou « Supprimer le téléchargement ».
@@ -619,12 +619,12 @@ struct TrackRow: View {
                       onOpenArtist: openArtist,
                       onPlayFrom: playFromAction)
                 .equatable()
-        } preview: {
+        }, preview: {
             // Pochette de 80 points : la même image que celle de la ligne (250 px), déjà en mémoire, affichée tout de
             // suite. Plus grande, il fallait en charger une autre, et l'aperçu restait parfois sans pochette.
             TrackMenuPreview(cover: rowCover(isCurrent: isCurrent), title: track.title,
                              subtitle: blocked ? unavailableLabel : track.artist, album: blocked ? "" : track.album)
-        }
+        }))
         .task(id: track.id) { player.observeDownloads(downloadStatus, for: track.id) }
     }
 }
@@ -1299,6 +1299,17 @@ private struct SwipeReveal: ViewModifier {
                 }
             }
             .sensoryFeedback(.selection, trigger: swipe >= threshold) { _, ready in ready }
+    }
+}
+
+/// Menu de l'appui long d'un titre, retiré pendant une sélection : là, un appui ne fait que cocher.
+private struct LongPressMenu<Items: View, Preview: View>: ViewModifier {
+    let enabled: Bool
+    @ViewBuilder let menu: () -> Items
+    @ViewBuilder let preview: () -> Preview
+
+    func body(content: Content) -> some View {
+        if enabled { content.contextMenu(menuItems: menu, preview: preview) } else { content }
     }
 }
 

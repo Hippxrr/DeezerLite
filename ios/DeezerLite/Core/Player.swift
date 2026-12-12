@@ -92,9 +92,11 @@ final class Player {
     /// garde sa valeur), redessinait la racine de l'app deux fois par appui sur suivant, précédent ou lecture.
     private(set) var miniShown = false
     private func syncMiniShown() {
-        let shown = hasTrack || loading
+        let shown = (hasTrack || loading) && !selecting
         if shown != miniShown { miniShown = shown }
     }
+    /// Plusieurs titres en cours de sélection : leurs actions prennent la place du mini-lecteur (voir `SelectionBar`).
+    @ObservationIgnored var selecting = false { didSet { syncMiniShown() } }
     private(set) var queue: [Track] = []
     private(set) var queueIndex = 0
     private(set) var shuffle = false

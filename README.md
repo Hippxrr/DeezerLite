@@ -145,6 +145,7 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
 - ✅ **Select several tracks** ("…", then the list icon): play next, add to a playlist, download, like, or remove from your
   playlist or liked tracks, all at once. "All" picks the whole page, or only the search results. In a mixed selection, download and
   like only do what is missing; when every track is already downloaded or liked, the button removes instead, after asking.
+  The actions take the place of the tabs and the mini player while you select.
 - 👆 **App icon shortcuts** (touch and hold the icon): Flow, liked tracks, the last playlist played, search, downloads,
   identify a song. Up to 4, in the order you choose (Settings → Appearance).
 - 🎶 **Your playlists**: create one from the Library, add any track from its long press ("Add to a playlist", with

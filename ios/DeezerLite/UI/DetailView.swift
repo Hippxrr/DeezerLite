@@ -230,7 +230,6 @@ struct DetailView: View {
         .onChange(of: player.renamedPlaylist) { _, renamed in
             if let renamed, let d = detail, d.kind == "playlist", d.id == renamed.id { detail?.title = renamed.title }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { selectionBar }
         .sheet(isPresented: $reordering) {
             PlaylistOrderView(tracks: detail?.tracks ?? [], onDone: { reorder($0) }).environment(player)
         }
@@ -266,12 +265,9 @@ struct DetailView: View {
     }
 
     /// Barre des actions, pendant une sélection.
-    @ViewBuilder
-    private var selectionBar: some View {
-        if selection.on, let d = detail {
-            SelectionBar(selection: selection, tracks: full(d), loved: d.kind == "loved", onRemove: removeSelected(d))
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-        }
+    private var selectionBar: SelectionBar {
+        let d = selection.on ? detail : nil
+        return SelectionBar(selection: selection, tracks: d.map(full) ?? [], loved: d?.kind == "loved", onRemove: d.flatMap(removeSelected))
     }
 
     private func removeSelected(_ d: Detail) -> ((Set<Int64>) -> Void)? {
@@ -310,13 +306,17 @@ struct DetailView: View {
         if detail?.kind != "artist" {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 1) {
-                    Text(pageTitle).font(.subheadline.bold()).lineLimit(1)
-                    if let d = detail, d.kind == "album", !d.artists.isEmpty {
-                        Text(d.artists.map(\.title).joined(separator: ", ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    if selection.on {
+                        SelectionCount(selection: selection)
+                    } else {
+                        Text(pageTitle).font(.subheadline.bold()).lineLimit(1)
+                        if let d = detail, d.kind == "album", !d.artists.isEmpty {
+                            Text(d.artists.map(\.title).joined(separator: ", ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
                     }
                 }
                 // Page en échec : pas d'en-tête, le nom reste en haut (avant, la barre restait vide).
-                .opacity(titleShown || failed ? 1 : 0)
+                .opacity(titleShown || failed || selection.on ? 1 : 0)
                 .animation(.easeOut(duration: 0.2), value: titleShown)
             }
         }
@@ -421,7 +421,8 @@ struct DetailView: View {
         // Artiste : son nom est déjà en grand sur sa photo.
         .navigationTitle(detail?.kind == "artist" ? "" : pageTitle)
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(ListSearch(active: searching, text: $query, presented: $searching))
+        // Barre de sélection après la recherche : ouvrir celle-ci recrée la page, et le mini-lecteur serait revenu.
+        .modifier(ListSearch(active: searching, text: $query, presented: $searching).concat(selectionBar))
         .toolbar { pageToolbar }
         .onChange(of: "\(sortRaw)|\(sortReversed)") { if toolsOpen { withAnimation(.snappy) { toolsOpen = false } } }
         // Pochettes supprimées chez Deezer : vérifiées en arrière-plan, sans retarder l'affichage de la page.

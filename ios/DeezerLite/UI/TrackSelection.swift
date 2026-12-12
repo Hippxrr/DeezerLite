@@ -39,11 +39,23 @@ struct SelectionMark: View {
     }
 }
 
-/// Barre du bas pendant la sélection : le nombre de titres cochés et ce qu'on peut en faire.
-struct SelectionBar: View {
+/// Nombre de titres cochés, en haut de la page à la place de son nom. Vue à part : cocher un titre ne redessine pas la page.
+struct SelectionCount: View {
+    let selection: TrackSelection
+
+    var body: some View {
+        let count = selection.ids.count
+        Text(count == 0 ? tr("Sélectionner") : count == 1 ? tr("1 sélectionné") : tr("%@ sélectionnés", "\(count)"))
+            .font(.subheadline.bold()).lineLimit(1)
+    }
+}
+
+/// Pendant la sélection, la barre d'outils d'iOS remplace les onglets et le mini-lecteur, comme dans Photos ou Mail. Avant, un
+/// panneau de l'app s'ajoutait au-dessus d'eux : trois étages de verre, avec des titres visibles entre les deux.
+struct SelectionBar: ViewModifier {
     @Environment(Player.self) private var player
     let selection: TrackSelection
-    /// Toute la liste de la page, dans l'ordre affiché : les titres cochés partent dans cet ordre.
+    /// Toute la liste de la page, dans l'ordre affiché : les titres cochés partent dans cet ordre. Vide hors sélection.
     let tracks: [Track]
     /// Page des titres aimés : retirer, c'est ne plus aimer (pas de bouton « J'aime »).
     let loved: Bool
@@ -60,62 +72,66 @@ struct SelectionBar: View {
         return tracks.filter { left.remove($0.id) != nil }
     }
 
-    var body: some View {
-        let count = selection.ids.count
+    func body(content: Content) -> some View {
+        content
+            .toolbar(selection.on ? .hidden : .automatic, for: .tabBar)
+            .toolbar {
+                if selection.on { ToolbarItemGroup(placement: .bottomBar) { actions } }
+            }
+            .confirmationDialog(askTitle, isPresented: $asking, titleVisibility: .visible) {
+                Button(askButton(selection.ids.count), role: .destructive) {
+                    let picked = self.picked
+                    switch ask {
+                    case .remove: onRemove?(selection.ids)
+                    case .unlike: player.setLiked(picked, false)
+                    case .erase: player.removeDownloads(picked.map(\.id))
+                    }
+                    stop()
+                }
+            }
+            .onChange(of: selection.on) { _, on in player.selecting = on }
+            // Page quittée pendant une sélection (retour, raccourci de l'icône) : le mini-lecteur revient sur les autres pages.
+            .onAppear { if selection.on { player.selecting = true } }
+            .onDisappear { if selection.on { player.selecting = false } }
+    }
+
+    @ViewBuilder
+    private var actions: some View {
         let picked = self.picked
         // Sélection mélangée : « Télécharger » et « J'aime » ne font que ce qui manque. Tout est déjà téléchargé (ou aimé) : le
         // bouton fait l'inverse, comme dans le menu d'un titre.
         let allSaved = !picked.isEmpty && picked.allSatisfy { player.downloadedIds.contains($0.id) }
         let allLiked = !picked.isEmpty && picked.allSatisfy { player.lovedIds.contains($0.id) }
-        VStack(spacing: 10) {
-            Text(count == 0 ? tr("Touche les titres à sélectionner")
-                 : count == 1 ? tr("1 titre sélectionné") : tr("%@ titres sélectionnés", "\(count)"))
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-            HStack(alignment: .top, spacing: 0) {
-                item(tr("Lire ensuite"), "text.line.first.and.arrowtriangle.forward") {
-                    player.queueAdd(picked, next: true)
-                    stop()
-                }
-                // Sélection gardée si la fenêtre est fermée sans choisir de playlist.
-                item(tr("Playlist"), "text.badge.plus") { player.playlistTracks = TracksToAdd(tracks: picked, done: { stop() }) }
-                if allSaved {
-                    item(tr("Supprimer"), "trash", tint: .red) { confirm(.erase) }
-                } else {
-                    item(tr("Télécharger"), "arrow.down.circle") {
-                        player.download(picked, alone: true)
-                        stop()
-                    }
-                }
-                if !loved {
-                    if allLiked {
-                        item(tr("Je n'aime plus"), "heart.slash") { confirm(.unlike) }
-                    } else {
-                        item(tr("J'aime"), "heart") {
-                            player.setLiked(picked, true)
-                            stop()
-                        }
-                    }
-                }
-                if onRemove != nil { item(tr("Retirer"), "minus.circle", tint: .red) { confirm(.remove) } }
-            }
-            .disabled(count == 0)
-            .opacity(count == 0 ? 0.4 : 1)
+        item(tr("Lire ensuite"), "text.line.first.and.arrowtriangle.forward") {
+            player.queueAdd(picked, next: true)
+            stop()
         }
-        .padding(.vertical, 12)
-        .padding(.horizontal, 6)
-        .surface(RoundedRectangle(cornerRadius: 22, style: .continuous), interactive: false, material: true)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 8)
-        .confirmationDialog(askTitle, isPresented: $asking, titleVisibility: .visible) {
-            Button(askButton(count), role: .destructive) {
-                switch ask {
-                case .remove: onRemove?(selection.ids)
-                case .unlike: player.setLiked(picked, false)
-                case .erase: player.removeDownloads(picked.map(\.id))
-                }
+        Spacer()
+        // Sélection gardée si la fenêtre est fermée sans choisir de playlist.
+        item(tr("Ajouter à une playlist"), "text.badge.plus") { player.playlistTracks = TracksToAdd(tracks: picked, done: { stop() }) }
+        Spacer()
+        if allSaved {
+            item(tr("Supprimer le téléchargement"), "trash", tint: .red) { confirm(.erase) }
+        } else {
+            item(tr("Télécharger"), "arrow.down.circle") {
+                player.download(picked, alone: true)
                 stop()
             }
+        }
+        if !loved {
+            Spacer()
+            if allLiked {
+                item(tr("Je n'aime plus"), "heart.slash") { confirm(.unlike) }
+            } else {
+                item(tr("J'aime"), "heart") {
+                    player.setLiked(picked, true)
+                    stop()
+                }
+            }
+        }
+        if onRemove != nil {
+            Spacer()
+            item(tr("Retirer"), "minus.circle", tint: .red) { confirm(.remove) }
         }
     }
 
@@ -139,16 +155,9 @@ struct SelectionBar: View {
 
     private func stop() { withAnimation(.snappy) { selection.stop() } }
 
-    private func item(_ title: String, _ icon: String, tint: Color = .primary, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 20)).frame(height: 24)
-                Text(title).font(.caption2).lineLimit(1).minimumScaleFactor(0.7)
-            }
-            .foregroundStyle(tint)
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.pressable)
+    private func item(_ title: String, _ icon: String, tint: Color? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(title, systemImage: icon).labelStyle(.iconOnly) }
+            .tint(tint ?? Theme.accent)
+            .disabled(selection.ids.isEmpty)
     }
 }
