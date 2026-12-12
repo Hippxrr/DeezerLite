@@ -425,10 +425,12 @@ struct SettingsView: View {
         }
     }
 
-    /// Version et build (numéro du run de la CI) : deux IPA de la même version se distinguent.
+    /// Version, build (numéro du run de la CI) et commit compilé : « 2.6.8 (245 · bd09de9) ». Deux IPA de la même version se
+    /// distinguent.
     private var version: String {
         let info = Bundle.main.infoDictionary
-        return "\(info?["CFBundleShortVersionString"] as? String ?? "") (\(info?["CFBundleVersion"] as? String ?? ""))"
+        let build = [info?["CFBundleVersion"], info?["GitCommit"]].compactMap { $0 as? String }.filter { !$0.isEmpty }
+        return "\(info?["CFBundleShortVersionString"] as? String ?? "") (\(build.joined(separator: " · ")))"
     }
 
     var body: some View {

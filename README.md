@@ -56,7 +56,8 @@ Good to know:
 - The IPA is not signed by Apple: it cannot be opened directly on the iPhone, it has to go through one of these tools.
 - With a **free Apple ID**, iOS stops opening a sideloaded app after 7 days, until the tool signs it again.
 - **CarPlay** only works if the signing profile includes the CarPlay audio entitlement, which Apple grants on request.
-- This page describes the code on `main`, which can be **ahead of the latest release**. To get the newest features right
+- This page describes the code on `main`, which can be **ahead of the latest release**, even with the
+  [same version number](#versioning). To get the newest features right
   away, [build the IPA](#-building-the-ipa).
 
 ---
@@ -445,7 +446,8 @@ xcodegen generate --spec ios/project.yml
 # 3. App, without signing
 xcodebuild -project ios/DeezerLite.xcodeproj -scheme DeezerLite -configuration Release \
   -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/dd \
-  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+  GIT_COMMIT="$(git describe --always --dirty --exclude '*')" build
 
 # 4. IPA: ad hoc signature with the entitlements, then zip
 rm -rf build/ipa
@@ -475,15 +477,25 @@ not replace the real signature.
 ### Versioning
 
 The version is **2.6.8**, written in two places that must stay the same: `MARKETING_VERSION` in `ios/project.yml` (builds on
-a Mac) and `APP_VERSION` in `.github/workflows/ios.yml` (builds on GitHub). The build number, shown next to the version in
-the app's settings, is the number of the GitHub run; a build made on a Mac always shows 1.
+a Mac) and `APP_VERSION` in `.github/workflows/ios.yml` (builds on GitHub).
+
+It only changes with a new release, so an IPA built from `main` can carry the same version as the latest release with newer
+code. The line at the bottom of the app's settings tells them apart:
+
+```
+Deezer Lite 2.6.8 (245 · bd09de9)
+```
+
+- `245` is the number of the GitHub run. It starts again from 1 in a fork, and is always 1 for a build made on a Mac.
+- `bd09de9` is the **commit** the app was built from: same commit, same code, wherever it was built. It ends with `-dirty` if the
+  code was modified on the Mac before building, and is missing when the code was downloaded as a ZIP.
 
 ---
 
 ## 🤝 Contributing
 
 - **Report a bug**: open an [issue](https://github.com/Hippxrr/DeezerLite/issues) with the iPhone model, the iOS version, the
-  app version and build number (at the bottom of the settings), what you did and what happened.
+  version line at the bottom of the app's settings, what you did and what happened.
 - **Never post your `arl` cookie**, nor a screenshot that shows it: anyone who has it can use your account.
 - **Reading the code**: names are in English, comments are in French and explain why things are done that way.
 

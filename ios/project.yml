@@ -25,6 +25,9 @@ targets:
         CFBundleDisplayName: Deezer
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # Commit compilé, montré en bas des Réglages : deux IPA de la même version, même faites sur des dépôts différents, se
+        # distinguent. Donné à xcodebuild par scripts/build-ipa.sh et la CI ; vide sans git (ZIP).
+        GitCommit: $(GIT_COMMIT)
         # Écran de démarrage d'iOS : le logo centré sur le fond de l'app ; l'app reprend ensuite exactement cette image
         # pour une courte animation (voir `LaunchCover` dans RootView.swift).
         UILaunchScreen:

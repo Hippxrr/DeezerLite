@@ -28,6 +28,8 @@ xcodegen generate --spec ios/project.yml --quiet
 # --- 3. App, sans signature (journal complet dans build/xcodebuild.log, seules les erreurs affichées en cas d'échec)
 echo "▶ 3/4 Compilation de l'app"
 mkdir -p build
+# Commit montré dans les Réglages, suivi de « -dirty » si le code a été modifié depuis ; vide sans git (ZIP).
+COMMIT=$(git describe --always --dirty --exclude '*' 2>/dev/null || true)
 if ! xcodebuild \
     -project ios/DeezerLite.xcodeproj \
     -scheme DeezerLite \
@@ -36,6 +38,7 @@ if ! xcodebuild \
     -destination 'generic/platform=iOS' \
     -derivedDataPath build/dd \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+    GIT_COMMIT="$COMMIT" \
     build > build/xcodebuild.log 2>&1; then
   echo "❌ Échec de la compilation. Erreurs :" >&2
   grep -E "error:" build/xcodebuild.log | sed 's|.*/ios/DeezerLite/||' | sort -u | head -40 >&2
