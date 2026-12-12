@@ -425,7 +425,7 @@ struct SettingsView: View {
         }
     }
 
-    /// Version, build (numéro du run de la CI) et commit compilé : « 2.6.8 (245 · bd09de9) ». Deux IPA de la même version se
+    /// Version, build (numéro du run de la CI) et commit compilé : « 2.6.9 (245 · bd09de9) ». Deux IPA de la même version se
     /// distinguent.
     private var version: String {
         let info = Bundle.main.infoDictionary

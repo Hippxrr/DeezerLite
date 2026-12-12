@@ -1,0 +1,79 @@
+NEW
+---
+
+Podcasts (off by default, to turn on in Settings)
+- Podcasts in search, on Home and in the Library: episodes in progress, latest episodes of the podcasts you follow,
+  followed podcasts.
+- Podcast page: cover, description, follow button, episodes from newest to oldest, pin and copy link.
+- Episodes resume where you stopped and can be marked as played; progress is kept for each profile.
+- -15 s / +30 s buttons, on the lock screen too, and playback speed from 0.75x to 2x.
+- Episodes can be downloaded.
+- With several hosts (Megaphone, Audiomeans, Simplecast), the ads they insert are skipped. If that fails, the episode
+  plays as published.
+
+Identify a song
+- A button in the search field listens to the music playing around you and finds it on Deezer, ready to play, like,
+  download or add to a playlist.
+- The recording stays on the phone: only its fingerprint is sent to Shazam, 3 times at most per listen.
+- A song that is not on Deezer, or no longer available there, can be saved to Photos as an image with its title, artist
+  and the date.
+
+Playlists
+- Select several tracks at once: play next, add to a playlist, download, like or remove.
+- Rearrange the tracks of your own playlists, and rename them.
+
+Search
+- A track played from the results is followed by its mix (similar tracks) instead of the other results.
+- A pasted Deezer link, short links included, opens what it points to.
+- Recent searches show again at once.
+- Long press menu on the tracks of the search history.
+
+Track menu
+- Row of buttons on top, like Apple Music. Buttons, order, separators and hidden actions are yours to choose
+  (Settings > Appearance > Track menu).
+- "Play from here": keeps the current track playing, then continues the album or playlist from the chosen one.
+- Removing a download asks first.
+
+Home and pages
+- Flow shows in "Recently played", at the same place as on Deezer's website.
+- Albums: the artists' names open their pages.
+- The name of an album or playlist shows in the top bar once its title has scrolled away.
+- "Try again" button when a page or a search fails.
+- The queue shows the total length of what is left.
+
+Settings
+- App icon shortcuts (touch and hold the icon), up to 4: Flow, liked tracks, last playlist, search, downloads, identify
+  a song.
+- Space kept for covers: 80, 150, 250 or 500 MB.
+- The exact code the app was built from shows next to the version and build number, to help with bug reports.
+
+IMPROVEMENTS
+------------
+
+- Albums load about 5 times faster, searches about twice as fast, and both use far less data, like artist pages.
+- What is turned off or hidden is no longer requested from Deezer.
+- Smoother lists, search and full player: rows are only redrawn when they change.
+- Faster launch with many downloads; downloaded playlists that did not change are no longer read again each time.
+- Downloaded tracks show their saved cover everywhere, even on a weak network.
+- After a network cut, playback tries several times to resume before giving up on a track.
+- Unliking a track opens a small menu on the heart instead of a panel at the bottom of the screen.
+- In English and Spanish, subtitles, credits, errors and Home rows are translated.
+
+FIXES
+-----
+
+- Network lost at the end of a track: the old one is no longer played again.
+- A track that fails to load no longer stays shown while the previous one keeps playing.
+- A resume that failed keeps its position.
+- "Play next" stays next when shuffle is turned off.
+- Flow stays endless after a quick skip or a relaunch.
+- An album picked just as a track ends starts at the right track.
+- Pausing while a track loads shows the play button at once.
+- A queue resumed at launch still counts for the page it was started from in "Recently played".
+- An expired Deezer session brings back the login screen everywhere, with no track playing behind it; signing in with
+  another account afterwards no longer fails.
+- Downloads: a track downloaded on its own is kept when an album containing it is removed; liked tracks no longer land
+  in another profile's downloads during a switch.
+- The last track of some playlists no longer shows twice.
+- Two quick taps on a heart no longer leave it in the wrong state when Deezer refuses.
+- Home no longer stays wider than the screen after a transition.

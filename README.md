@@ -1,6 +1,6 @@
 # 🎧 Deezer Lite · iOS
 
-![Version](https://img.shields.io/badge/version-2.6.8-a238ff)
+![Version](https://img.shields.io/badge/version-2.6.9-a238ff)
 ![iOS](https://img.shields.io/badge/iOS-17%2B-black?logo=apple)
 ![Swift](https://img.shields.io/badge/SwiftUI-native-F05138?logo=swift&logoColor=white)
 ![Rust](https://img.shields.io/badge/engine-Rust-B7410E?logo=rust&logoColor=white)
@@ -22,7 +22,7 @@ networking, the play queue and audio.
 | **Needs** | A Deezer account. FLAC requires a subscription that includes lossless |
 | **Get it** | [Latest release](https://github.com/Hippxrr/DeezerLite/releases/latest) (unsigned IPA, recommended), or [build it yourself](#-building-the-ipa) (newest code, may have bugs) |
 | **Install** | Sideloading only: no App Store, no TestFlight, no source to add |
-| **Version** | 2.6.8 |
+| **Version** | 2.6.9 |
 | **Name on the phone** | Deezer (on purpose, for a familiar home screen; not the official app) |
 | **Bundle ID** | `com.hippxrr.deezerlite` |
 | **Built with** | SwiftUI and Observation, a Rust engine (2021 edition), UniFFI 0.29 between the two, XcodeGen |
@@ -479,14 +479,14 @@ not replace the real signature.
 
 ### Versioning
 
-The version is **2.6.8**, written in two places that must stay the same: `MARKETING_VERSION` in `ios/project.yml` (builds on
+The version is **2.6.9**, written in two places that must stay the same: `MARKETING_VERSION` in `ios/project.yml` (builds on
 a Mac) and `APP_VERSION` in `.github/workflows/ios.yml` (builds on GitHub).
 
 It only changes with a new release, so an IPA built from `main` can carry the same version as the latest release with newer
 code. The line at the bottom of the app's settings tells them apart:
 
 ```
-Deezer Lite 2.6.8 (245 · bd09de9)
+Deezer Lite 2.6.9 (245 · bd09de9)
 ```
 
 - `245` is the number of the GitHub run. It starts again from 1 in a fork, and is always 1 for a build made on a Mac.
