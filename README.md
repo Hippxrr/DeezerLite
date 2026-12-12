@@ -15,38 +15,47 @@ networking, the play queue and audio.
 >
 > ⚠️ **Unofficial app**, not affiliated with Deezer: see the [Disclaimer](#%EF%B8%8F-disclaimer).
 
-**At a glance**
-
-- 📱 **Runs on**: iPhone with iOS 17 or later (portrait). Liquid Glass on iOS 26, and the mini player inside the iOS tab bar on iOS 26.1+.
-- 🎵 **Needs**: a Deezer account. FLAC requires a subscription that includes lossless.
-- 🛠 **Built with**: a Mac and Xcode, one command (`bash scripts/build-ipa.sh`), producing an unsigned IPA.
-- 📲 **Installed by**: sideloading only (no App Store, no TestFlight, no source to add).
-
 | | |
 |---|---|
-| Device | iPhone, iOS 17 or later |
-| Display name | Deezer (on purpose, for a familiar home screen; not the official app) |
-| Version | 2.6.8 |
-| Bundle ID | `com.hippxrr.deezerlite` |
-| UI | SwiftUI, Observation, Liquid Glass on iOS 26 |
-| Engine | Rust (2021 edition), bridged to Swift with UniFFI 0.29 |
-| Xcode project | Described as text with XcodeGen (`ios/project.yml`) |
-| Build | On a Mac, unsigned IPA |
-| License | AGPL-3.0 |
+| **Runs on** | iPhone, iOS 17 or later, portrait. Liquid Glass on iOS 26, mini player inside the iOS tab bar on iOS 26.1 and later |
+| **Needs** | A Deezer account. FLAC requires a subscription that includes lossless |
+| **Get it** | [Latest release](https://github.com/Hippxrr/DeezerLite/releases/latest) (unsigned IPA), or [build it yourself](#-building-the-ipa) |
+| **Install** | Sideloading only: no App Store, no TestFlight, no source to add |
+| **Version** | 2.6.8 |
+| **Name on the phone** | Deezer (on purpose, for a familiar home screen; not the official app) |
+| **Bundle ID** | `com.hippxrr.deezerlite` |
+| **Built with** | SwiftUI and Observation, a Rust engine (2021 edition), UniFFI 0.29 between the two, XcodeGen |
 
 ---
 
 ## Contents
 
-1. [Features](#-features)
-2. [Sign-in and account](#-sign-in-and-account)
-3. [Privacy](#-privacy)
-4. [Architecture](#-architecture)
-5. [Audio pipeline](#-audio-pipeline)
-6. [Building the IPA](#-building-the-ipa)
-7. [Credits](#-credits)
-8. [Disclaimer](#%EF%B8%8F-disclaimer)
-9. [License](#-license)
+1. [Install](#-install)
+2. [Features](#-features)
+3. [Sign-in and account](#-sign-in-and-account)
+4. [Privacy](#-privacy)
+5. [Architecture](#-architecture)
+6. [Audio pipeline](#-audio-pipeline)
+7. [Building the IPA](#-building-the-ipa)
+8. [Credits](#-credits)
+9. [Disclaimer](#%EF%B8%8F-disclaimer)
+10. [License](#-license)
+
+---
+
+## 📲 Install
+
+1. Download `DeezerLite-x.x.x.ipa` from the [latest release](https://github.com/Hippxrr/DeezerLite/releases/latest).
+2. Install it with a sideloading tool (Sideloadly, AltStore…), which signs it with your own Apple ID or certificate.
+3. Open the app and [sign in](#-sign-in-and-account).
+
+Good to know:
+
+- The IPA is not signed by Apple: it cannot be opened directly on the iPhone, it has to go through one of these tools.
+- With a **free Apple ID**, iOS stops opening a sideloaded app after 7 days, until the tool signs it again.
+- **CarPlay** only works if the signing profile includes the CarPlay audio entitlement, which Apple grants on request.
+- This page describes the code on `main`, which can be **ahead of the latest release**. To get the newest features right
+  away, [build the IPA](#-building-the-ipa).
 
 ---
 
@@ -56,20 +65,8 @@ networking, the play queue and audio.
 
 - **Selectable quality**: FLAC, MP3 320 kbps or MP3 128 kbps.
 - **Gapless playback** between tracks, plus an adjustable **crossfade** from 0 to 10 s.
-- **5-band equalizer** (60 Hz, 230 Hz, 910 Hz, 3.6 kHz, 14 kHz) with about fifteen presets and a custom mode. When
-  flat, the signal is left strictly untouched.
-- **Full player**: rises from the bottom of the screen and follows the finger when pulled down to close. Synced lyrics
-  (Genius as an optional plain-text fallback, online only), track credits, sharing, blurred background taken from the
-  cover. Lyrics and the queue open like Apple Music: the artwork glides into the header thumbnail and the title rises
-  with it.
-- **Queue like Apple Music**: tracks already played ("History") sit above "Up Next" and show when scrolling up (can be
-  hidden: "History in the queue" setting), and the number of tracks left comes with their total length. Tap a track to
-  play it, long press to move it, swipe left to remove it.
-- **Track menu like Apple Music** (long press): a row of buttons on top, then the list. Buttons, order, separators and
-  hidden actions are all yours to choose (Settings → Appearance → Track menu). "Play from here" keeps the current track
-  playing, then continues the album or playlist from the chosen one.
-- **Mini player**: swipe sideways to change track (the carousel follows the finger's speed and lands smoothly), tap
-  to open the full player; its progress bar can be hidden.
+- **5-band equalizer** (60 Hz, 230 Hz, 910 Hz, 3.6 kHz, 14 kHz) with 13 presets and a custom mode. When flat,
+  the signal is left strictly untouched.
 - **Lock screen and Control Center**: title, artwork, position and controls (-15 s / +30 s for podcast episodes).
 - **CarPlay**: home, library and recent listens on the car screen.
 - **Interruptions handled like Apple's music apps**: playback pauses when another app takes the audio (call, voice
@@ -79,6 +76,21 @@ networking, the play queue and audio.
 - **Weak networks**: after a cut (Wi-Fi to mobile data, busy server), the stream resumes where it stopped, with several
   tries before giving up on a track.
 - **Sleep timer**: 15, 30, 45 or 60 minutes, or the end of the current track, with a gentle fade out.
+
+### Player
+
+- **Full player**: rises from the bottom of the screen and follows the finger when pulled down to close. Synced lyrics
+  (Genius as an optional plain-text fallback, online only), track credits, sharing, blurred background taken from the
+  cover. Lyrics and the queue open like Apple Music: the artwork glides into the header thumbnail and the title rises
+  with it.
+- **Queue like Apple Music**: tracks already played ("History") sit above "Up Next" and show when scrolling up (can be
+  hidden: "History in the queue" setting), and the number of tracks left comes with their total length. Tap a track to
+  play it, long press to move it, swipe left to remove it.
+- **Mini player**: swipe sideways to change track (the carousel follows the finger's speed and lands smoothly), tap
+  to open the full player; its progress bar can be hidden.
+- **Track menu like Apple Music** (long press): a row of buttons on top, then the list. Buttons, order, separators and
+  hidden actions are all yours to choose (Settings → Appearance → Track menu). "Play from here" keeps the current track
+  playing, then continues the album or playlist from the chosen one.
 - **Full-width artwork** option for the full player, in two heights: **Whole** (the square artwork, extended by its
   blurred reflection) or **Tall** (down to the title, cropped at the sides). The background blur is adjustable, and an
   optional **auto crop** keeps the subject of a tall artwork in frame (found by iOS on the device, nothing is sent).
@@ -86,7 +98,7 @@ networking, the play queue and audio.
 - **Long press on the artwork**: clean view (only the artwork, title, artist and progress bar), or saving it to Photos.
 - **Lyrics as an image**: pick up to 6 lines and share them as a card (Messages, Instagram, Photos…).
 
-### 🎙 Podcasts
+### Podcasts
 
 An option, **off by default** (Settings): while it is off, nothing about podcasts is requested from Deezer.
 
@@ -104,7 +116,7 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
 - **No inserted ads** with several hosts (Megaphone, Audiomeans, Simplecast): the ads added by the host are skipped, so the
   length and position only count the episode. If that fails, the episode plays as published.
 
-### 📥 Offline
+### Offline
 
 - **Downloads**: single tracks, albums, playlists, liked tracks and podcast episodes, with their own download quality setting.
 - **Background downloads**: they keep going when the app is closed; iOS hands the finished files back on the next
@@ -125,57 +137,60 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
 
 ### Browsing
 
-- 🏠 **Home**: Flow, liked tracks, pinned playlists, albums and artists, then Deezer's recommendations grouped by
+- **Home**: Flow, liked tracks, pinned playlists, albums and artists, then Deezer's recommendations grouped by
   category (recently played, new releases, mixes, "Mixes inspired by"…), each one can be toggled and reordered; what is
   hidden is not requested. Flow appears in "Recently played" at the same place as on Deezer's website. Genre cards open
   their own page. The top of Home can be a list or a grid of 2, 3 or 4 squares per row.
-- 🔍 **Search**: results as you type, a featured artist with their latest release, tracks, albums, playlists and
+- **Search**: results as you type, a featured artist with their latest release, tracks, albums, playlists and
   artists; search history. Tolerant matching: accents, punctuation and small typos are ignored, and the most followed
   artist wins among close names ("booskap" finds Booska-P). A track played from the results is followed by its mix
   (similar tracks). Recent searches show again at once, and a pasted Deezer link, short links included, opens what it
   points to.
-- 🎙 **Identify a song**: a button in the search field listens to the music playing around you (12 s at most) and finds
+- **Identify a song**: a button in the search field listens to the music playing around you (12 s at most) and finds
   it on Deezer, ready to play, like, download or add to a playlist. Your own music pauses meanwhile. Also available as
-  an app icon shortcut. A song that is not on Deezer can be saved to Photos as an image with its title, artist and
-  the date. Uses Shazam's service, unofficially; humming is not supported.
-- 📚 **Library**: playlists, favorite albums and artists, your MP3s, podcasts (when turned on), downloads and stats.
-- 📄 **Playlist, album and mix pages**: an action bar under the header (heart for albums, search in the list, copy
+  an app icon shortcut. A song that is not on Deezer, or no longer available there, can be saved to Photos as an image
+  with its title, artist and the date. Uses Shazam's service, unofficially; humming is not supported.
+- **Library**: playlists, favorite albums and artists, your MP3s, podcasts (when turned on), downloads and stats.
+- **Playlist, album and mix pages**: an action bar under the header (heart for albums, search in the list, copy
   link, download with the space it will take, shuffle); pin, select and sort folded behind "…". A heart on every
   track (removing a liked track asks first); albums show their release date, track numbers and split their discs
   (Disc 1, Disc 2…), and their artists' names open their pages. A page that fails to load has a "Try again" button.
-- ✅ **Select several tracks** ("…", then the list icon): play next, add to a playlist, download, like, or remove from your
-  playlist or liked tracks, all at once. "All" picks the whole page, or only the search results. In a mixed selection, download and
-  like only do what is missing; when every track is already downloaded or liked, the button removes instead, after asking.
-  The actions take the place of the tabs and the mini player while you select, in
-  a similar bar (without their names if you hide the tab names in Settings).
-- 👆 **App icon shortcuts** (touch and hold the icon): Flow, liked tracks, the last playlist played, search, downloads,
-  identify a song. Up to 4, in the order you choose (Settings → Appearance).
-- 🎶 **Your playlists**: create one from the Library, add any track from its long press ("Add to a playlist", with
+- **Artist pages**: a large edge-to-edge photo with the name on it, a heart to follow, popular tracks, latest
+  release, the artist's own discography, a separate "Appears on" row for albums where they are featured (other
+  artists' compilations are left out), similar artists.
+- **Unreleased tracks**: shown greyed out with their release date, playable once they are out.
+- **Official stats**: Deezer's monthly recap (listening time, tracks, artists, genres) as a shareable image,
+  My Deezer Year (listening time, #1 artist, rankings, rhythm, genres), and the latest listens from Deezer's history.
+- **Family accounts**: profile picker at launch ("Who's listening?") and profile switching in settings, where
+  the family and the subscription are shown.
+
+### Playlists and MP3s
+
+- **Your playlists**: create one from the Library, add any track from its long press ("Add to a playlist", with
   "New playlist" right there), rename your own playlists, or delete them after confirmation.
   **Rearrange their tracks** ("…", sort menu): drag with the handles, "OK" saves the new order on Deezer, so it shows on
   every device, and puts the page back in its original order if it was sorted. If Deezer refuses, the previous order comes back.
-- 🎤 **Artist pages**: a large edge-to-edge photo with the name on it, a heart to follow, popular tracks, latest
-  release, the artist's own discography, a separate "Appears on" row for albums where they are featured (other
-  artists' compilations are left out), similar artists.
-- ⏳ **Unreleased tracks**: shown greyed out with their release date, playable once they are out.
-- 📊 **Official stats**: Deezer's monthly recap (listening time, tracks, artists, genres) as a shareable image,
-  My Deezer Year (listening time, #1 artist, rankings, rhythm, genres), and the latest listens from Deezer's history.
-- 👨‍👩‍👧 **Family accounts**: profile picker at launch ("Who's listening?") and profile switching in settings, where
-  the family and the subscription are shown.
-- 🎙 **Your own MP3s**: upload an MP3 to your Deezer account from the app, trim its start and end (drag the playhead
+- **Select several tracks** ("…", then the list icon): play next, add to a playlist, download, like, or remove from
+  your playlist or liked tracks, all at once. "All" picks the whole page, or only the search results. In a mixed
+  selection, download and like only do what is missing; when every track is already downloaded or liked, the button
+  removes instead, after asking. While you select, the actions take the place of the tabs and the mini player, in a
+  similar bar (without their names if you hide the tab names in Settings).
+- **Your own MP3s**: upload an MP3 to your Deezer account from the app, trim its start and end (drag the playhead
   to listen from any point), edit its title, artist and album, and add a cover.
 
 ### Personalization
 
-- 🌍 **Language**: French, English, Spanish, switched without restarting the app. Home rows, subtitles, credits and errors
+- **Language**: French, English, Spanish, switched without restarting the app. Home rows, subtitles, credits and errors
   follow the language too.
-- 🎨 **Appearance**: dark, light or system mode; color themes; black, OLED black, slate blue or plum background;
+- **Appearance**: dark, light or system mode; color themes; black, OLED black, slate blue or plum background;
   four app icons.
 - **Tab bar** (iOS 26.1 and later): the iOS bar, with the mini player inside it; it shrinks while scrolling when
   something is playing. Tab names can be hidden. On iOS 27, search sits with Home and Library like Apple Music, or
   apart on the right ("Search apart" setting).
 - **Settings** grouped by where they act (theme and icon, tab bar, full player, mini player, downloads), with short
   labels and no long explanations.
+- **App icon shortcuts** (touch and hold the icon): Flow, liked tracks, the last playlist played, search, downloads,
+  identify a song. Up to 4, in the order you choose (Settings → Appearance).
 - **Custom playlist covers**, cropped inside the app; on your own playlists they are sent to Deezer too (and can be
   reset, or chosen when creating the playlist).
 - **Renamable liked tracks** (on the phone only).
@@ -225,7 +240,8 @@ keychain, on this device only.
 - **No tracking, no analytics, no ads.** The app talks to Deezer's own servers, plus genius.com only when the
   optional Genius lyrics fallback is turned on, the podcast's own host when an episode is played or downloaded, and
   shazam.com when you identify a song: the recording stays on the phone, only its acoustic fingerprint is sent (no
-  account, cookie, location, time or device details), 3 times at most per listen. The microphone is only on while that window listens.
+  account, cookie, location, time or device details), 3 times at most per listen. The microphone is only on while that
+  window listens.
 - **The only usage data sent to Deezer is listen reports** (which track, how long it was played, in which format,
   and when). They are what feeds your Deezer history and your official monthly and yearly stats.
 - **Everything else is either content or your own actions**: requests needed to show the catalog, search and your
@@ -250,19 +266,21 @@ keychain, on this device only.
 The app is split into two parts that stay separate.
 
 ```
-┌──────────────────────────── iOS app (Swift) ─────────────────────────────┐
-│  SwiftUI UI      Player (@Observable)      CarPlay      Lock screen        │
-│                         │                                                  │
-│                 audio session · AVAudioEngine                              │
-└─────────────────────────┼───────────────────────────┬──────────────────────┘
-                          │ UniFFI (calls, data)       │ dz_render (C, real-time)
-┌─────────────────────────┼────────── Engine (Rust) ───┼──────────────────────┐
-│  dz-ffi ── dz-core (player, queue, listens) ── dz-audio (decoding, mixing)  │
-│    │            │                                     │                      │
-│ dz-offline   dz-api (Deezer)                    dz-stream (streams)          │
-│ (downloads)                                           │                      │
-│                                               dz-decrypt (decryption)       │
-└───────────────────────────────────────────────────────────────────────────┘
+┌─── iOS app (Swift) ────────────────────────────────────────────────────────┐
+│  SwiftUI screens       Player (@Observable)      CarPlay      Lock screen  │
+│                                                                            │
+│              calls and events            audio session, AVAudioEngine      │
+└──────────────────────┬───────────────────────────┬─────────────────────────┘
+                       │ UniFFI                    │ dz_render (C, real time)
+┌─── Engine (Rust) ────┴───────────────────────────┴─────────────────────────┐
+│  dz-ffi           bridge to Swift: calls, data, events                     │
+│  dz-core          player, play queue, listens                              │
+│  dz-api           Deezer: catalog, search, library, stats                  │
+│  dz-offline       downloads                                                │
+│  dz-stream        audio streams, resumed after a cut                       │
+│  dz-decrypt       decryption                                               │
+│  dz-audio         decoding, mixing, equalizer, output                      │
+└────────────────────────────────────────────────────────────────────────────┘
 ```
 
 **The engine, in Rust**, does all the business work: it talks to Deezer (catalog, search, library, listens, stats),
@@ -276,6 +294,17 @@ state and publishes it to the screens.
 **The bridge** is generated by UniFFI: `scripts/build-core.sh` produces the Swift bindings and a
 `DeezerLiteCore.xcframework` from the library. Calls are asynchronous on the Swift side (`async`/`await`) and never
 block the UI.
+
+**Where things are:**
+
+| Folder | Contents |
+|---|---|
+| `crates/` | The Rust engine, one crate per line of the box above, plus the UniFFI generator |
+| `ios/DeezerLite/` | The Swift app: `UI`, `Core`, `Audio`, `Images`, `CarPlay`, `App` |
+| `ios/project.yml` | The Xcode project, described as text; the `.xcodeproj` is generated and not versioned |
+| `scripts/` | Build scripts |
+| `.github/workflows/` | The automatic build on GitHub |
+| `docs/` | Audio checks to run on a real iPhone (in French) |
 
 ---
 
@@ -296,27 +325,56 @@ network ─▶ dz-stream ─▶ decoding (Symphonia) ─▶ resampling ─▶ cr
   allocates memory, never takes a lock and never waits: if audio is missing, it outputs silence.
 - **Rendering**: volume, equalizer (biquad filters) and a soft limiter that only kicks in when gain exceeds 1.
 - **No clicks**: 5 ms fades on pause and resume, and before the buffer is cleared on a seek or a track change.
-- **Power saving**: iOS's audio engine is suspended while paused, then fully stopped after a minute. During playback, the decoding thread wakes up every
-  100 ms when the buffer is full. Requested hardware buffer: 46 ms.
+- **Power saving**: iOS's audio engine is suspended while paused, then fully stopped after a minute. During playback,
+  the decoding thread only wakes up 4 times per second when the buffer is full (10 times for a podcast played faster
+  than normal). Requested hardware buffer: 46 ms.
 
 ---
 
 ## 🛠 Building the IPA
 
-Everything below happens on a Mac, in the **Terminal** app (Applications → Utilities → Terminal). Run the commands
-one at a time and wait for each one to finish.
+Two ways, same result: an unsigned IPA, to [install](#-install) with a sideloading tool.
 
-### What you need
+| | On GitHub | On a Mac |
+|---|---|---|
+| **You need** | A GitHub account | An Apple silicon Mac with Xcode 27 |
+| **Time** | About 5 minutes | Several minutes the first time, much faster afterwards |
+| **Good for** | Getting the latest version, even without a Mac | Changing the code |
 
-- A Mac with **macOS Tahoe 26.6 or later** if you want Xcode 27 (iOS 27 SDK). Xcode 26 also works on older macOS
-  versions.
+**Xcode 27 is required** (iOS 27 SDK): the code uses functions that Xcode 26 does not know. The app itself still runs on
+iOS 17 and later.
+
+### On GitHub, without a Mac
+
+Each push to `main` (except those marked `[skip ci]`) builds the IPA with [`ios.yml`](.github/workflows/ios.yml), on one of
+GitHub's Macs.
+
+**The latest build**: open [Actions](https://github.com/Hippxrr/DeezerLite/actions/workflows/ios.yml), pick the latest run
+with a green check, and download `DeezerLite-x.x.x-ipa` under **Artifacts**. GitHub asks you to be signed in, keeps the
+file for 7 days and delivers it as a ZIP: unzip it to get the IPA.
+
+**Your own build**:
+
+1. Fork the repository, then open the **Actions** tab of your fork and enable workflows.
+2. Pick **iOS (IPA non signée)**, then **Run workflow**.
+3. When the run is green, open it and download the IPA under **Artifacts**.
+
+No secret or setting is needed (`DISCORD_WEBHOOK` is optional: it only posts the result to a Discord channel).
+
+### On a Mac
+
+Everything below happens in the **Terminal** app (Applications → Utilities → Terminal). Run the commands one at a time and
+wait for each one to finish.
+
+#### 1. What you need
+
+- A Mac with **Apple silicon** (M1 or later) and **macOS Tahoe 26.6 or later**, as required by Xcode 27.
 - About **20 GB of free space** (Xcode, Rust and the build files).
-- A copy of this repository (cloned with git, or downloaded as a ZIP from GitHub).
 
-### 1. One-time setup
+#### 2. One-time setup
 
-**Xcode.** Install it from the App Store, open it once, accept the license and let it finish installing its
-components. Then point the command-line tools to it:
+**Xcode 27.** Install it from the App Store, open it once, accept the license and let it install its components, the iOS
+platform included. Then point the command-line tools to it:
 
 ```bash
 sudo xcode-select -s /Applications/Xcode.app
@@ -326,62 +384,52 @@ sudo xcodebuild -license accept
 **Homebrew** (package manager for the Mac). Follow the one-line install from [brew.sh](https://brew.sh), then close
 and reopen the Terminal.
 
-**Rust** and the iPhone target. Accept the default options, then close and reopen the Terminal:
-
-```bash
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-rustup target add aarch64-apple-ios
-```
-
 **XcodeGen** (creates the Xcode project from `ios/project.yml`):
 
 ```bash
 brew install xcodegen
 ```
 
-**Get the code**, either way:
+**Rust.** Accept the default options:
 
-- **With git**:
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
 
-  ```bash
-  cd ~
-  git clone https://github.com/Hippxrr/DeezerLite.git
-  ```
+Close and reopen the Terminal, then add the iPhone target:
 
-  The code is now in the `DeezerLite` folder of your home folder.
+```bash
+rustup target add aarch64-apple-ios
+```
 
-- **As a ZIP**: on the repository page on GitHub, click **Code** → **Download ZIP**, unzip it, rename the folder to
-  `DeezerLite` (GitHub names it `DeezerLite-main`) and move it to your home folder.
+**The code**, in your home folder:
 
-### 2. Build
+```bash
+cd ~
+git clone https://github.com/Hippxrr/DeezerLite.git
+```
 
-Go into the folder:
+Without git: on the repository page, click **Code** → **Download ZIP**, unzip it, rename the folder from `DeezerLite-main`
+to `DeezerLite` and move it to your home folder.
+
+#### 3. Build
 
 ```bash
 cd ~/DeezerLite
-```
-
-To get the latest changes: run `git pull` if you cloned with git, or download the ZIP again and replace the
-folder.
-
-Then build everything with one command:
-
-```bash
 bash scripts/build-ipa.sh
 ```
 
-The script first checks that Xcode, Rust, the iPhone target and XcodeGen are installed, then runs four steps: Rust
-engine, Xcode project, app, IPA. The first run downloads and compiles everything and can take several minutes;
-later runs are much faster. It ends with:
+The script checks that Xcode, Rust, the iPhone target and XcodeGen are installed, then runs four steps: Rust engine, Xcode
+project, app, IPA. Its messages are in French. It ends with:
 
 ```
 ✅ build/DeezerLite-x.x.x.ipa
 ```
 
-where `x.x.x` is the app version (see [Versioning](#versioning)).
+The IPA is in `~/DeezerLite/build/` (in Finder: Go → Home → `DeezerLite` → `build`).
 
-The IPA is in `~/DeezerLite/build/` (in Finder: Go → Home → `DeezerLite` → `build`). If the app fails
-to compile, the script prints only the `error:` lines; the full log is in `build/xcodebuild.log`.
+**To update later**: run `git pull` in the folder (or download the ZIP again and replace the folder), then run the script
+again.
 
 <details>
 <summary>What the script does, step by step</summary>
@@ -399,36 +447,35 @@ xcodebuild -project ios/DeezerLite.xcodeproj -scheme DeezerLite -configuration R
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
 
 # 4. IPA: ad hoc signature with the entitlements, then zip
+rm -rf build/ipa
 mkdir -p build/ipa/Payload
 cp -R build/dd/Build/Products/Release-iphoneos/DeezerLite.app build/ipa/Payload/
 codesign --force --sign - --entitlements ios/DeezerLite/App/DeezerLite.entitlements build/ipa/Payload/DeezerLite.app
 (cd build/ipa && zip -qry ../DeezerLite-x.x.x.ipa Payload)
 ```
 
+The ad hoc signature only writes the CarPlay entitlement into the app, so that the sideloading tool can keep it. It does
+not replace the real signature.
+
 </details>
-
-### 3. Install
-
-The app is installed by **sideloading only**: there is no App Store release, no TestFlight and no source or repo to
-add to an install app. Take the IPA from `build/` and install it on the iPhone with a sideloading tool (Sideloadly,
-AltStore…), which signs it with your own Apple ID or certificate.
-
-The IPA only carries an ad hoc signature, so it must be signed during sideloading. CarPlay only works if the signing
-profile also includes the CarPlay entitlement.
-
-### Versioning
-
-The app version is fixed in the code: `MARKETING_VERSION` in `ios/project.yml`, currently **2.6.8**. A build made
-on the Mac always carries that version, there is nothing to choose.
 
 ### If something goes wrong
 
 | Message | Fix |
 |---|---|
-| `xcode-select: error` or `xcodebuild: command not found` | Xcode is not installed or not selected: run the two `sudo` commands of the Xcode step again |
+| `Xcode introuvable` or `xcode-select: error` | Xcode is not installed or not selected: run the two `sudo` commands of the Xcode step again |
+| `Rust introuvable` or `rustup: command not found` | Install Rust, then close and reopen the Terminal |
+| `Cible iPhone absente` | Run `rustup target add aarch64-apple-ios` |
+| `XcodeGen introuvable` | Run `brew install xcodegen` |
 | `iOS … is not installed` | Open Xcode → Settings → Components and install the iOS platform, then build again |
-| `cargo: command not found` | Close and reopen the Terminal after installing Rust |
-| `error:` lines during `xcodebuild` | A compilation error in the Swift code: copy those lines |
+| `has no member 'didBecomeInactiveNotification'` | Xcode is older than 27: update it |
+| `Échec de la compilation` | The `error:` lines below it say why; the full log is in `build/xcodebuild.log` |
+
+### Versioning
+
+The version is **2.6.8**, written in two places that must stay the same: `MARKETING_VERSION` in `ios/project.yml` (builds on
+a Mac) and `APP_VERSION` in `.github/workflows/ios.yml` (builds on GitHub). The build number, shown next to the version in
+the app's settings, is the number of the GitHub run; a build made on a Mac always shows 1.
 
 ---
 
