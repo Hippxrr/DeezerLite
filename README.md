@@ -9,7 +9,8 @@
 A lightweight, native Deezer client for iPhone: a **SwiftUI** interface on top of a **Rust** engine that handles
 networking, the play queue and audio.
 
-> 💬 **Contact**: on Discord, `@chippooo.` (on request).
+> 💬 **Bugs and ideas**: open an [issue](https://github.com/Hippxrr/DeezerLite/issues) (see [Contributing](#-contributing)).
+> Discord: `@chippooo.`
 >
 > 🤖 **Vibe-coded project**: largely written with AI, and tested step by step on a real iPhone.
 >
@@ -37,9 +38,10 @@ networking, the play queue and audio.
 5. [Architecture](#-architecture)
 6. [Audio pipeline](#-audio-pipeline)
 7. [Building the IPA](#-building-the-ipa)
-8. [Credits](#-credits)
-9. [Disclaimer](#%EF%B8%8F-disclaimer)
-10. [License](#-license)
+8. [Contributing](#-contributing)
+9. [Credits](#-credits)
+10. [Disclaimer](#%EF%B8%8F-disclaimer)
+11. [License](#-license)
 
 ---
 
@@ -187,8 +189,7 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
 - **Tab bar** (iOS 26.1 and later): the iOS bar, with the mini player inside it; it shrinks while scrolling when
   something is playing. Tab names can be hidden. On iOS 27, search sits with Home and Library like Apple Music, or
   apart on the right ("Search apart" setting).
-- **Settings** grouped by where they act (theme and icon, tab bar, full player, mini player, downloads), with short
-  labels and no long explanations.
+- **Settings** grouped by where they act: theme and icon, tab bar, full player, mini player, downloads.
 - **App icon shortcuts** (touch and hold the icon): Flow, liked tracks, the last playlist played, search, downloads,
   identify a song. Up to 4, in the order you choose (Settings → Appearance).
 - **Custom playlist covers**, cropped inside the app; on your own playlists they are sent to Deezer too (and can be
@@ -476,6 +477,15 @@ not replace the real signature.
 The version is **2.6.8**, written in two places that must stay the same: `MARKETING_VERSION` in `ios/project.yml` (builds on
 a Mac) and `APP_VERSION` in `.github/workflows/ios.yml` (builds on GitHub). The build number, shown next to the version in
 the app's settings, is the number of the GitHub run; a build made on a Mac always shows 1.
+
+---
+
+## 🤝 Contributing
+
+- **Report a bug**: open an [issue](https://github.com/Hippxrr/DeezerLite/issues) with the iPhone model, the iOS version, the
+  app version and build number (at the bottom of the settings), what you did and what happened.
+- **Never post your `arl` cookie**, nor a screenshot that shows it: anyone who has it can use your account.
+- **Reading the code**: names are in English, comments are in French and explain why things are done that way.
 
 ---
 

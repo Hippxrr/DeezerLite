@@ -131,7 +131,7 @@ pub struct Session {
     pub picture: Option<String>,
     /// Nom de l'offre, déjà écrit par Deezer dans la langue du compte (« Deezer Famille », « Deezer Premium »).
     pub offer: Option<String>,
-    /// Compte personnel rattaché à une famille : le prénom du titulaire (« Laurent »). Son e-mail, aussi donné par Deezer,
+    /// Compte personnel rattaché à une famille : le prénom du titulaire (« Alice »). Son e-mail, aussi donné par Deezer,
     /// n'est pas gardé.
     pub family_owner: Option<String>,
 }
@@ -1437,9 +1437,9 @@ mod tests {
     #[test]
     fn family_owner_only_for_an_account_attached_to_a_family() {
         let owner = |v: serde_json::Value| super::family_owner(&v);
-        let parent = serde_json::json!({ "blog_name": " Laurent ", "id": 1 });
-        assert_eq!(owner(serde_json::json!({ "IS_SUB_ACCOUNT": true, "PARENT": parent })), Some("Laurent".into()));
-        assert_eq!(owner(serde_json::json!({ "IS_SUB_ACCOUNT": "1", "PARENT": parent })), Some("Laurent".into()));
+        let parent = serde_json::json!({ "blog_name": " Alice ", "id": 1 });
+        assert_eq!(owner(serde_json::json!({ "IS_SUB_ACCOUNT": true, "PARENT": parent })), Some("Alice".into()));
+        assert_eq!(owner(serde_json::json!({ "IS_SUB_ACCOUNT": "1", "PARENT": parent })), Some("Alice".into()));
         // Titulaire de la famille (pas rattaché), ou titulaire sans nom : rien.
         assert_eq!(owner(serde_json::json!({ "IS_SUB_ACCOUNT": false, "PARENT": null })), None);
         assert_eq!(owner(serde_json::json!({ "IS_SUB_ACCOUNT": true, "PARENT": { "blog_name": "" } })), None);
@@ -1612,8 +1612,8 @@ mod tests {
         })).unwrap();
         let t: TrackInfo = raw.into();
         assert_eq!((t.id, t.duration_s), (3135556, 224));
-        let up: RawTrack = serde_json::from_value(json!({ "SNG_ID": "-3173759643", "DURATION": "10" })).unwrap();
-        assert_eq!(up.id, -3173759643);
+        let up: RawTrack = serde_json::from_value(json!({ "SNG_ID": "-3000000001", "DURATION": "10" })).unwrap();
+        assert_eq!(up.id, -3000000001);
         assert!(t.cover_url.unwrap().contains("/abc/"));
     }
 

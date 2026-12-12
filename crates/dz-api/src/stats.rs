@@ -426,32 +426,32 @@ mod tests {
                 { "month": 9, "year": 2026, "isMonthAvailable": true }
             ],
             "lastMonth": {
-                "year": 2026, "month": 10, "nbStreams": 1357, "listenedMinutes": 3660, "globalAverageListenedMinutes": 1740,
-                "listenedMinutesPreviousMonth": null, "nbStreamedArtists": 190, "nbStreamedTracks": 648, "nbDiscoveredTracks": 110,
-                "mostStreamedArtists": [ { "listenedMinutes": 407, "artist": { "id": "13918545", "name": "Tiakola", "picture": { "urls": ["https://a/1.jpg"] } } } ],
-                "mostStreamedTracks": [ { "nbStreams": 33, "listenedMinutes": 175, "track": { "id": "4332328782", "title": "PEACE & LOVE",
-                    "album": { "id": "77", "cover": { "urls": ["https://c/1.jpg"] } }, "contributors": { "edges": [ { "node": { "name": "TIF" } } ] } } } ],
-                "mostStreamedGenres": [ { "genre": "Rap & Hip Hop", "listenedMinutes": 3467 } ],
-                "mostStreamedPeriods": [ { "period": "afternoon", "listenedMinutes": 1281 } ]
+                "year": 2026, "month": 10, "nbStreams": 500, "listenedMinutes": 1200, "globalAverageListenedMinutes": 1000,
+                "listenedMinutesPreviousMonth": null, "nbStreamedArtists": 50, "nbStreamedTracks": 200, "nbDiscoveredTracks": 20,
+                "mostStreamedArtists": [ { "listenedMinutes": 100, "artist": { "id": "27", "name": "Daft Punk", "picture": { "urls": ["https://a/1.jpg"] } } } ],
+                "mostStreamedTracks": [ { "nbStreams": 10, "listenedMinutes": 40, "track": { "id": "3135556", "title": "Harder",
+                    "album": { "id": "77", "cover": { "urls": ["https://c/1.jpg"] } }, "contributors": { "edges": [ { "node": { "name": "Daft Punk" } } ] } } } ],
+                "mostStreamedGenres": [ { "genre": "Electro", "listenedMinutes": 900 } ],
+                "mostStreamedPeriods": [ { "period": "afternoon", "listenedMinutes": 300 } ]
             }
         } } });
         let s = parse_month_stats(&v).unwrap();
-        assert_eq!((s.year, s.month, s.minutes, s.average_minutes, s.previous_minutes), (2026, 10, 3660, 1740, None));
-        assert_eq!(s.top_artists[0], StatArtist { id: 13918545, name: "Tiakola".into(), picture_url: Some("https://a/1.jpg".into()), minutes: 407 });
-        assert_eq!((s.top_tracks[0].id, s.top_tracks[0].artist.as_str(), s.top_tracks[0].album_id), (4332328782, "TIF", 77));
-        assert_eq!(s.top_genres[0].name, "Rap & Hip Hop");
+        assert_eq!((s.year, s.month, s.minutes, s.average_minutes, s.previous_minutes), (2026, 10, 1200, 1000, None));
+        assert_eq!(s.top_artists[0], StatArtist { id: 27, name: "Daft Punk".into(), picture_url: Some("https://a/1.jpg".into()), minutes: 100 });
+        assert_eq!((s.top_tracks[0].id, s.top_tracks[0].artist.as_str(), s.top_tracks[0].album_id), (3135556, "Daft Punk", 77));
+        assert_eq!(s.top_genres[0].name, "Electro");
         assert_eq!(s.period.as_deref(), Some("afternoon"));
         assert_eq!(s.months, vec![(2026, 10), (2026, 9)]);
         // Historique : titre, artiste, pochette et heure d'écoute.
         let h = json!({ "TAB": { "history": { "data": [
-            { "SNG_ID": "4359260502", "SNG_TITLE": "Wetin Day", "ART_NAME": "Zed", "ALB_PICTURE": "abc", "TS": 1793727840 },
-            { "SNG_ID": 7, "SNG_TITLE": "TS en texte", "ART_NAME": "", "ALB_PICTURE": "", "TS": "1793727000" },
+            { "SNG_ID": "3135557", "SNG_TITLE": "One More Time", "ART_NAME": "Daft Punk", "ALB_PICTURE": "abc", "TS": 1800000000 },
+            { "SNG_ID": 7, "SNG_TITLE": "TS en texte", "ART_NAME": "", "ALB_PICTURE": "", "TS": "1799999000" },
             { "SNG_TITLE": "sans identifiant" }
         ] } } });
         assert_eq!(parse_history(&h), vec![RecentListen {
-            track_id: 4359260502, title: "Wetin Day".into(), artist: "Zed".into(),
-            cover_url: Some("https://cdn-images.dzcdn.net/images/cover/abc/120x120-000000-80-0-0.jpg".into()), listened_at: 1793727840,
-        }, RecentListen { track_id: 7, title: "TS en texte".into(), artist: String::new(), cover_url: None, listened_at: 1793727000 }]);
+            track_id: 3135557, title: "One More Time".into(), artist: "Daft Punk".into(),
+            cover_url: Some("https://cdn-images.dzcdn.net/images/cover/abc/120x120-000000-80-0-0.jpg".into()), listened_at: 1800000000,
+        }, RecentListen { track_id: 7, title: "TS en texte".into(), artist: String::new(), cover_url: None, listened_at: 1799999000 }]);
         // Pas encore de récap : rien.
         assert_eq!(parse_month_stats(&json!({ "me": { "usageStats": { "monthsPreviews": [], "lastMonth": null } } })), None);
     }

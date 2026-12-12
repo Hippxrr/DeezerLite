@@ -1907,8 +1907,8 @@ mod favorites_tests {
 
     #[test]
     fn reads_date_favorite() {
-        let x = json!({ "DATE_FAVORITE": 1610550096u64, "SNG_ID": "1198248042" });
-        assert_eq!(vn(&x, "DATE_FAVORITE"), 1610550096);
+        let x = json!({ "DATE_FAVORITE": 1600000000u64, "SNG_ID": "3135556" });
+        assert_eq!(vn(&x, "DATE_FAVORITE"), 1600000000);
     }
 }
 
