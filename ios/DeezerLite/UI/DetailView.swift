@@ -378,7 +378,7 @@ struct DetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     withAnimation(.snappy) { selection.start(); toolsOpen = false }
-                } label: { Image(systemName: "checkmark.circle") }
+                } label: { Image(systemName: "checklist") } // pas une coche ronde : c'est celle des titres téléchargés
                 .accessibilityLabel(tr("Sélectionner"))
             }
         }
@@ -402,10 +402,9 @@ struct DetailView: View {
                         Text(sort.directions.0).tag(false)
                         Text(sort.directions.1).tag(true)
                     }
-                    // Seulement dans l'ordre d'origine : dans un autre tri, le nouvel ordre ne se verrait pas.
                     if canReorder(d) {
                         Button { reordering = true; toolsOpen = false } label: { Label(tr("Réorganiser les titres"), systemImage: "line.3.horizontal") }
-                            .disabled(sort != .standard || sortReversed || sendingOrder)
+                            .disabled(sendingOrder)
                     }
                 } label: {
                     Image(systemName: sort == .standard && !sortReversed ? "arrow.up.arrow.down" : "arrow.up.arrow.down.circle.fill")
@@ -651,6 +650,9 @@ struct DetailView: View {
         let (there, moved) = (Set(d.tracks.map(\.id)), Set(order.map(\.id)))
         let tracks = order.filter { there.contains($0.id) } + d.tracks.filter { !moved.contains($0.id) }
         detail?.tracks = tracks
+        // Dans un autre tri, le nouvel ordre ne se verrait pas. Avant, le bouton était grisé, sans dire pourquoi.
+        sortRaw = TrackSort.standard.rawValue
+        sortReversed = false
         sendingOrder = true
         Task {
             if await !player.reorderPlaylist(d.id, tracks), detail?.tracks.map(\.id) == tracks.map(\.id) { detail?.tracks = d.tracks }

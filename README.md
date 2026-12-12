@@ -142,14 +142,15 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
   link, download with the space it will take, shuffle); pin, select and sort folded behind "…". A heart on every
   track (removing a liked track asks first); albums show their release date, track numbers and split their discs
   (Disc 1, Disc 2…), and their artists' names open their pages. A page that fails to load has a "Try again" button.
-- ✅ **Select several tracks** ("…", then the check): play next, add to a playlist, download, like, or remove from your
-  playlist or liked tracks, all at once. "All" picks the whole page, or only the search results.
+- ✅ **Select several tracks** ("…", then the list icon): play next, add to a playlist, download, like, or remove from your
+  playlist or liked tracks, all at once. "All" picks the whole page, or only the search results. In a mixed selection, download and
+  like only do what is missing; when every track is already downloaded or liked, the button removes instead, after asking.
 - 👆 **App icon shortcuts** (touch and hold the icon): Flow, liked tracks, the last playlist played, search, downloads,
   identify a song. Up to 4, in the order you choose (Settings → Appearance).
 - 🎶 **Your playlists**: create one from the Library, add any track from its long press ("Add to a playlist", with
   "New playlist" right there), rename your own playlists, or delete them after confirmation.
   **Rearrange their tracks** ("…", sort menu): drag with the handles, "OK" saves the new order on Deezer, so it shows on
-  every device. If Deezer refuses, the previous order comes back.
+  every device, and puts the page back in its original order if it was sorted. If Deezer refuses, the previous order comes back.
 - 🎤 **Artist pages**: a large edge-to-edge photo with the name on it, a heart to follow, popular tracks, latest
   release, the artist's own discography, a separate "Appears on" row for albums where they are featured (other
   artists' compilations are left out), similar artists.

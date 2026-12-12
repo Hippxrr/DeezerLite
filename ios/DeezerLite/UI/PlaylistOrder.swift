@@ -30,7 +30,7 @@ struct PlaylistOrderView: View {
                             moved = entries.enumerated().contains { $0.offset != $0.element.id }
                         }
                 } header: {
-                    Text(tr("Fais glisser avec les poignées à droite.")).textCase(nil)
+                    Text(tr("Ordre d'origine de la playlist. Fais glisser avec les poignées à droite.")).textCase(nil)
                 }
             }
             .environment(\.editMode, .constant(.active))

@@ -49,7 +49,10 @@ struct SelectionBar: View {
     let loved: Bool
     /// Titres aimés ou playlist à soi : retire les titres cochés.
     let onRemove: ((Set<Int64>) -> Void)?
-    @State private var confirmRemove = false
+    /// Ce qui se confirme avant d'être fait.
+    private enum Ask { case remove, unlike, erase }
+    @State private var ask = Ask.remove
+    @State private var asking = false
 
     /// Titres cochés, chacun une fois (il peut être deux fois dans une playlist).
     private var picked: [Track] {
@@ -59,6 +62,11 @@ struct SelectionBar: View {
 
     var body: some View {
         let count = selection.ids.count
+        let picked = self.picked
+        // Sélection mélangée : « Télécharger » et « J'aime » ne font que ce qui manque. Tout est déjà téléchargé (ou aimé) : le
+        // bouton fait l'inverse, comme dans le menu d'un titre.
+        let allSaved = !picked.isEmpty && picked.allSatisfy { player.downloadedIds.contains($0.id) }
+        let allLiked = !picked.isEmpty && picked.allSatisfy { player.lovedIds.contains($0.id) }
         VStack(spacing: 10) {
             Text(count == 0 ? tr("Touche les titres à sélectionner")
                  : count == 1 ? tr("1 titre sélectionné") : tr("%@ titres sélectionnés", "\(count)"))
@@ -71,17 +79,25 @@ struct SelectionBar: View {
                 }
                 // Sélection gardée si la fenêtre est fermée sans choisir de playlist.
                 item(tr("Playlist"), "text.badge.plus") { player.playlistTracks = TracksToAdd(tracks: picked, done: { stop() }) }
-                item(tr("Télécharger"), "arrow.down.circle") {
-                    player.download(picked, alone: true)
-                    stop()
-                }
-                if !loved {
-                    item(tr("J'aime"), "heart") {
-                        player.setLiked(picked, true)
+                if allSaved {
+                    item(tr("Supprimer"), "trash", tint: .red) { confirm(.erase) }
+                } else {
+                    item(tr("Télécharger"), "arrow.down.circle") {
+                        player.download(picked, alone: true)
                         stop()
                     }
                 }
-                if onRemove != nil { item(tr("Retirer"), "minus.circle", tint: .red) { confirmRemove = true } }
+                if !loved {
+                    if allLiked {
+                        item(tr("Je n'aime plus"), "heart.slash") { confirm(.unlike) }
+                    } else {
+                        item(tr("J'aime"), "heart") {
+                            player.setLiked(picked, true)
+                            stop()
+                        }
+                    }
+                }
+                if onRemove != nil { item(tr("Retirer"), "minus.circle", tint: .red) { confirm(.remove) } }
             }
             .disabled(count == 0)
             .opacity(count == 0 ? 0.4 : 1)
@@ -91,13 +107,34 @@ struct SelectionBar: View {
         .surface(RoundedRectangle(cornerRadius: 22, style: .continuous), interactive: false, material: true)
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
-        .confirmationDialog(loved ? tr("Retirer des titres aimés") : tr("Retirer de la playlist"), isPresented: $confirmRemove,
-                            titleVisibility: .visible) {
-            Button(count == 1 ? tr("Retirer 1 titre") : tr("Retirer %@ titres", "\(count)"), role: .destructive) {
-                onRemove?(selection.ids)
+        .confirmationDialog(askTitle, isPresented: $asking, titleVisibility: .visible) {
+            Button(askButton(count), role: .destructive) {
+                switch ask {
+                case .remove: onRemove?(selection.ids)
+                case .unlike: player.setLiked(picked, false)
+                case .erase: player.removeDownloads(picked.map(\.id))
+                }
                 stop()
             }
         }
+    }
+
+    private var askTitle: String {
+        switch ask {
+        case .remove: loved ? tr("Retirer des titres aimés") : tr("Retirer de la playlist")
+        case .unlike: tr("Retirer des titres aimés")
+        case .erase: tr("Supprimer le téléchargement ?")
+        }
+    }
+
+    private func askButton(_ count: Int) -> String {
+        if ask == .erase { return count == 1 ? tr("Supprimer 1 téléchargement") : tr("Supprimer %@ téléchargements", "\(count)") }
+        return count == 1 ? tr("Retirer 1 titre") : tr("Retirer %@ titres", "\(count)")
+    }
+
+    private func confirm(_ what: Ask) {
+        ask = what
+        asking = true
     }
 
     private func stop() { withAnimation(.snappy) { selection.stop() } }

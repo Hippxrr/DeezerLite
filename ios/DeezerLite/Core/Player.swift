@@ -681,14 +681,16 @@ final class Player {
         BackgroundDownloadManager.shared.clearFailed()
     }
 
-    func removeDownload(_ id: Int64) {
+    func removeDownload(_ id: Int64) { removeDownloads([id]) }
+
+    func removeDownloads(_ ids: [Int64]) {
         guard let core else { return }
-        skipDownloads([id]) // supprimé à la main : pas retéléchargé par la synchro de sa playlist ou de son album
-        BackgroundDownloadManager.shared.cancel(id)
+        skipDownloads(ids) // supprimés à la main : pas retéléchargés par la synchro de leur playlist ou de leur album
+        BackgroundDownloadManager.shared.cancel(ids)
         // Hors du fil principal (fichiers supprimés, liste réécrite sur le disque) : plus de gel.
         editDownloads {
             do {
-                try await Task.detached(priority: .userInitiated) { try core.removeDownload(id: id) }.value
+                try await Task.detached(priority: .userInitiated) { try core.removeDownloads(ids: ids) }.value
                 self.forgetOfflineDetails()
                 await self.refreshDownloadsInBackground()
             } catch { self.message = self.describe(error) }

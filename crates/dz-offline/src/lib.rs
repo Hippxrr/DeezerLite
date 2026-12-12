@@ -746,7 +746,7 @@ impl OfflineStore {
     /// Les fichiers sont supprimés AVANT la réécriture des manifests : disque plein, la réécriture échouait et rien
     /// n'était jamais libéré. Un manifest resté ancien ne pose pas de problème : au lancement, un titre dont l'audio
     /// manque est ignoré (voir `open`).
-    fn remove_many(&self, ids: &[i64]) -> io::Result<()> {
+    pub fn remove_many(&self, ids: &[i64]) -> io::Result<()> {
         if ids.is_empty() {
             return Ok(());
         }

@@ -1572,6 +1572,11 @@ impl Core {
         self.offline.remove(id).map_err(|e| CoreError::Api(e.to_string()))
     }
 
+    /// Plusieurs d'un coup : la liste n'est réécrite qu'une fois sur le disque.
+    pub fn remove_downloads(&self, ids: Vec<i64>) -> Result<(), CoreError> {
+        self.offline.remove_many(&ids).map_err(|e| CoreError::Api(e.to_string()))
+    }
+
     pub fn clear_downloads(&self) -> Result<(), CoreError> {
         self.offline.clear_downloads().map_err(|e| CoreError::Api(e.to_string()))
     }
