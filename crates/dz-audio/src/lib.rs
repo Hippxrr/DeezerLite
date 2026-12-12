@@ -541,6 +541,14 @@ const FULL_BUFFER_WAIT_MS: u64 = 100;
 #[cfg(target_os = "ios")]
 const FULL_BUFFER_WAIT_MS: u64 = 250;
 
+/// iPhone, épisode de podcast accéléré (AVAudioEngine change la vitesse après nous) : le tampon se vide jusqu'à 2 fois plus
+/// vite. Avec l'attente normale, il serait vide à chaque réveil.
+static FAST: AtomicBool = AtomicBool::new(false);
+
+pub fn set_fast(on: bool) {
+    FAST.store(on, Ordering::Relaxed);
+}
+
 /// Délai avant d'arrêter la sortie quand plus rien ne joue (voir `Worker::idle_stop_at`).
 const IDLE_STOP: Duration = Duration::from_secs(30);
 
@@ -1153,7 +1161,7 @@ impl Worker {
                 // poussé pour une autre raison (son pas encore arrivé, réseau lent) : nouvel essai plus tôt, le tampon
                 // peut déjà être bas.
                 let full = self.out.as_ref().is_some_and(|o| o.producer.slots() == 0);
-                let wait = if full { FULL_BUFFER_WAIT_MS } else { FULL_BUFFER_WAIT_MS.min(100) };
+                let wait = if full && !FAST.load(Ordering::Relaxed) { FULL_BUFFER_WAIT_MS } else { FULL_BUFFER_WAIT_MS.min(100) };
                 match self.rx.recv_timeout(Duration::from_millis(wait)) {
                     Ok(c) => self.handle(c),
                     Err(mpsc::RecvTimeoutError::Timeout) => {}

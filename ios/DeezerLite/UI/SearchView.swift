@@ -114,6 +114,14 @@ struct SearchView: View {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).frame(width: 30, height: 40)
                     }
                     .accessibilityLabel(tr("Tout effacer"))
+                } else {
+                    Button {
+                        typing = false
+                        player.recognizing = true
+                    } label: {
+                        Image(systemName: "waveform.badge.magnifyingglass").foregroundStyle(Theme.accent).frame(width: 40, height: 44)
+                    }
+                    .accessibilityLabel(tr("Reconnaître une musique"))
                 }
             }
             .padding(.trailing, 6)

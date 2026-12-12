@@ -13,9 +13,11 @@ use url::Url;
 
 mod catalog;
 mod podcast;
-pub use podcast::{is_episode, Podcast, EPISODE_BASE};
+pub use podcast::{episode_ext, is_episode, Podcast, EPISODE_BASE};
 mod genius;
 mod personal;
+mod recognize;
+pub use recognize::Recognized;
 pub use personal::{cut_mp3, is_mp3, read_mp3_tags, tag_mp3};
 mod cover;
 mod listen;
@@ -102,6 +104,9 @@ pub enum DeezerError {
     /// Licence de lecture refusée (HTTP 401/403) : le jeton de licence de la session est périmé.
     #[error("licence de lecture refusée par Deezer (session à renouveler)")]
     LicenseRejected,
+    /// Reconnaissance de musique : trop de demandes à la suite, refusées pendant un moment.
+    #[error("trop de demandes à la suite")]
+    Busy,
 }
 pub type Result<T> = std::result::Result<T, DeezerError>;
 
@@ -1466,7 +1471,7 @@ mod tests {
     }
     #[test]
     fn writes_are_never_sent_twice_after_a_timeout() {
-        for m in ["log.listen", "playlist.create", "playlist.addSongs", "playlist.deleteSongs", "favorite_song.add", "favorite_song.remove", "playlist.delete"] {
+        for m in ["log.listen", "playlist.create", "playlist.addSongs", "playlist.deleteSongs", "playlist.updateOrder", "favorite_song.add", "favorite_song.remove", "playlist.delete"] {
             assert!(DeezerClient::is_write(m), "{m}");
         }
         for m in ["song.getFavoriteIds", "deezer.pageProfile", "user.loginMulti", "deezer.getUserData", "song.getListData"] {

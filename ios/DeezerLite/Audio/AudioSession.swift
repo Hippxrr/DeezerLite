@@ -20,6 +20,7 @@ enum AudioSession {
     /// Activée seulement au moment de jouer : ouvrir l'app ne coupe pas la musique d'une autre app. L'appel système se fait sur
     /// la file du moteur audio, donc toujours avant son démarrage (avant, sur le fil principal, au moment de l'appui).
     static func activate() {
+        Microphone.stop() // lecture lancée pendant une reconnaissance : elle passe avant
         guard !active else { return }
         active = true
         AudioOutput.activateSession()

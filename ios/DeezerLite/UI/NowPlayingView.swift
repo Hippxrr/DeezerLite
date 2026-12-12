@@ -1338,10 +1338,12 @@ struct NowPlayingView: View {
 
     private var bottomRow: some View {
         HStack {
-            // Épisode de podcast : pas de paroles.
-            panelButton(.lyrics, icon: "quote.bubble")
-                .disabled(player.current?.isEpisode == true)
-                .opacity(player.current?.isEpisode == true ? 0.35 : 1)
+            // Épisode de podcast : pas de paroles, la vitesse de lecture à leur place.
+            if player.current?.isEpisode == true {
+                SpeedButton()
+            } else {
+                panelButton(.lyrics, icon: "quote.bubble")
+            }
             Spacer()
             SoundMenuButton()
             Spacer()
@@ -2306,6 +2308,30 @@ private struct SoundMenuButton: View {
     }
 }
 
+/// Vitesse de lecture d'un épisode de podcast : « 1,5× », à la couleur du thème quand elle n'est pas normale.
+private struct SpeedButton: View {
+    @Environment(Player.self) private var player
+
+    private func label(_ speed: Double) -> String {
+        speed.formatted(.number.locale(LanguageStore.shared.locale)) + "×"
+    }
+
+    var body: some View {
+        Menu {
+            Picker(tr("Vitesse de lecture"), selection: Binding(get: { player.episodeSpeed }, set: { player.episodeSpeed = $0 })) {
+                ForEach(Player.episodeSpeeds, id: \.self) { Text(label($0)).tag($0) }
+            }
+        } label: {
+            Text(label(player.episodeSpeed))
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(player.episodeSpeed == 1 ? Color.white.opacity(0.75) : Theme.accent)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(tr("Vitesse de lecture"))
+    }
+}
+
 private struct SoundMenu: View {
     @Environment(Player.self) private var player
 
@@ -2420,7 +2446,7 @@ private struct PlaylistPicker: View {
                     }
                     ForEach(player.ownedPlaylists, id: \.id) { card in
                         Button {
-                            player.addToPlaylist(card, track)
+                            player.addToPlaylist(card, [track])
                             done()
                         } label: {
                             HStack(spacing: 10) {

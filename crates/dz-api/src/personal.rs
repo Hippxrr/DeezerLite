@@ -122,7 +122,7 @@ impl DeezerClient {
         let cleaned: Vec<u64> = stream::iter(mine)
             .map(|pid| async move {
                 let has = self.collection("playlist", pid).await.is_ok_and(|c| c.tracks.iter().any(|t| t.id == id));
-                (has && self.playlist_remove(pid, id).await.is_ok()).then_some(pid)
+                (has && self.playlist_remove(pid, &[id]).await.is_ok()).then_some(pid)
             })
             .buffer_unordered(4)
             .filter_map(|pid| async move { pid })

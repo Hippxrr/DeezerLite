@@ -43,6 +43,8 @@ struct TrackList<Header: View>: View {
     var likeButton = false
     var hideLiked = false
     var onRemove: ((Track) -> Void)?
+    /// Sélection de plusieurs titres (voir `TrackSelection`).
+    var selection: TrackSelection?
     /// Position gardée quand la page est recréée.
     var position: TrackListPosition?
     var onRefresh: (() async -> Void)?
@@ -153,6 +155,7 @@ private struct TrackCollection: UIViewRepresentable {
     let likeButton: Bool
     let hideLiked: Bool
     let onRemove: ((Track) -> Void)?
+    let selection: TrackSelection?
     /// Position gardée (nommée autrement que le modificateur `position` de SwiftUI, que Swift prenait à sa place).
     let memory: TrackListPosition?
     let titleMark: HeaderTitleMark?
@@ -172,6 +175,7 @@ private struct TrackCollection: UIViewRepresentable {
         likeButton = page.likeButton
         hideLiked = page.hideLiked
         onRemove = page.onRemove
+        selection = page.selection
         memory = page.position
         onRefresh = page.onRefresh
         onDrag = page.onDrag
@@ -437,7 +441,7 @@ private struct TrackCollection: UIViewRepresentable {
                 let remove = page.onRemove.map { remove in { remove(row.track) } }
                 cell.show(AnyView(
                     TrackRow(track: row.track, list: list, index: row.index, number: row.number, likeButton: page.likeButton,
-                             hideLiked: page.hideLiked, onRemove: remove)
+                             hideLiked: page.hideLiked, onRemove: remove, selection: page.selection)
                         // État de la ligne (glissement, suivi du téléchargement) propre à ce titre : une case réutilisée
                         // pour un autre titre repart de zéro.
                         .id(id)

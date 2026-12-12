@@ -46,12 +46,18 @@ pub enum CoreError {
     /// fichier gardé. Contient la qualité demandée (« FLAC »…) que Deezer n'a pas, vide si le titre y est déjà.
     #[error("pas mieux chez Deezer")]
     NotBetter(String),
+    /// Reconnaissance de musique : trop de demandes à la suite, à refaire un peu plus tard.
+    #[error("trop de demandes à la suite")]
+    Busy,
 }
 
 impl From<dz_api::DeezerError> for CoreError {
     fn from(e: dz_api::DeezerError) -> Self {
         if matches!(e, dz_api::DeezerError::InvalidArl) {
             return Self::SessionExpired;
+        }
+        if matches!(e, dz_api::DeezerError::Busy) {
+            return Self::Busy;
         }
         // Même message lisible que pour le lecteur (réseau trop faible, etc.).
         let raw = e.to_string();
@@ -298,6 +304,14 @@ impl From<dz_api::MonthStats> for MonthStats {
 pub struct ArtistRef {
     pub id: u64,
     pub name: String,
+}
+
+/// Musique reconnue au micro ; `track` : le titre chez Deezer, s'il y est.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Recognized {
+    pub title: String,
+    pub artist: String,
+    pub track: Option<Track>,
 }
 
 /// Ce que l'interface affiche d'un titre. Le reste (jeton, remplacements) reste dans Rust.
@@ -1277,10 +1291,10 @@ impl Core {
         Ok(self.detail(c))
     }
 
-    /// Ajoute un titre à une playlist de l'utilisateur.
-    pub async fn playlist_add(&self, playlist_id: u64, track_id: i64) -> Result<(), CoreError> {
+    /// Ajoute des titres à une playlist de l'utilisateur.
+    pub async fn playlist_add(&self, playlist_id: u64, track_ids: Vec<i64>) -> Result<(), CoreError> {
         let api = self.api.clone();
-        self.run(async move { api.playlist_add(playlist_id, track_id).await }).await??;
+        self.run(async move { api.playlist_add(playlist_id, &track_ids).await }).await??;
         Ok(())
     }
 
@@ -1322,10 +1336,17 @@ impl Core {
         Ok(())
     }
 
-    /// Retire un titre d'une playlist de l'utilisateur.
-    pub async fn playlist_remove(&self, playlist_id: u64, track_id: i64) -> Result<(), CoreError> {
+    /// Retire des titres d'une playlist de l'utilisateur.
+    pub async fn playlist_remove(&self, playlist_id: u64, track_ids: Vec<i64>) -> Result<(), CoreError> {
         let api = self.api.clone();
-        self.run(async move { api.playlist_remove(playlist_id, track_id).await }).await??;
+        self.run(async move { api.playlist_remove(playlist_id, &track_ids).await }).await??;
+        Ok(())
+    }
+
+    /// Nouvel ordre des titres d'une playlist de l'utilisateur.
+    pub async fn playlist_reorder(&self, playlist_id: u64, track_ids: Vec<i64>) -> Result<(), CoreError> {
+        let api = self.api.clone();
+        self.run(async move { api.playlist_reorder(playlist_id, &track_ids).await }).await??;
         Ok(())
     }
 
@@ -1379,6 +1400,17 @@ impl Core {
             }
             Err(error) => return Err(error),
         };
+        // Épisode de podcast : le fichier de l'hébergeur, non chiffré, ses pubs retirées à l'enregistrement (voir `cuts`).
+        if dz_api::is_episode(id) {
+            let api = self.api.clone();
+            let (url, cuts) = self.run(async move { api.episode_stream(id).await }).await??;
+            // iOS refuse les adresses « http » dans ses téléchargements ; les hébergeurs répondent aussi en « https ».
+            let url = url.strip_prefix("http://").map_or_else(|| url.clone(), |rest| format!("https://{rest}"));
+            let ext = dz_api::episode_ext(&url).unwrap_or_else(|| "mp3".into());
+            let pending = PendingDownload { info, url: url.clone(), stream_id: id, ext, encrypted: false, pinned: true, cuts };
+            self.offline.save_pending(pending).map_err(|e| CoreError::Api(e.to_string()))?;
+            return Ok(PreparedDownload { id, url, quality: String::new() });
+        }
         if info.track_token.is_none() {
             let api = self.api.clone();
             info = self.run(async move { api.track_info(id).await }).await??;
@@ -1411,7 +1443,7 @@ impl Core {
         // comptait : un titre demandé seul puis compris dans un album téléchargé avant sa préparation (file occupée, Wi-Fi
         // seulement) était supprimé avec l'album.
         let pinned = alone || !self.offline.in_collection(id);
-        let pending = PendingDownload { info, url: url.clone(), stream_id, ext, encrypted, pinned };
+        let pending = PendingDownload { info, url: url.clone(), stream_id, ext, encrypted, pinned, cuts: Vec::new() };
         self.offline.save_pending(pending).map_err(|e| CoreError::Api(e.to_string()))?;
         Ok(PreparedDownload { id, url, quality: wanted.into() })
     }
@@ -1518,7 +1550,8 @@ impl Core {
         self.offline
             .list()
             .into_iter()
-            .filter(|entry| entry.info.id > 0 && !dz_offline::in_quality(entry, wanted))
+            // MP3 importés et épisodes de podcast : un seul fichier, pas de qualité à choisir.
+            .filter(|entry| entry.info.id > 0 && !dz_api::is_episode(entry.info.id) && !dz_offline::in_quality(entry, wanted))
             .map(|entry| QualityChange { track: Track::from(&entry.info), bytes: entry.bytes })
             .collect()
     }
@@ -1634,6 +1667,23 @@ impl Core {
     pub async fn personal_delete(&self, id: i64) -> Result<Vec<u64>, CoreError> {
         let api = self.api.clone();
         Ok(self.run(async move { api.delete_personal_song_everywhere(id).await }).await??)
+    }
+
+    /// Reconnaît la musique enregistrée au micro : `pcm`, mono 16 bits à 16 kHz. `None` : pas reconnue. `last` : dernier essai
+    /// de l'écoute (voir `DeezerClient::recognize`).
+    pub async fn recognize(&self, pcm: Vec<u8>, last: bool) -> Result<Option<Recognized>, CoreError> {
+        let api = self.api.clone();
+        let found = self
+            .run(async move {
+                let samples: Vec<i16> = pcm.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+                api.recognize(&samples, last).await
+            })
+            .await??;
+        Ok(found.map(|f| {
+            let track = f.track.as_ref().map(Track::from);
+            remember(&self.known, f.track.into_iter().collect());
+            Recognized { title: f.title, artist: f.artist, track }
+        }))
     }
 
     pub async fn genius_lyrics(&self, title: String, artist: String) -> Result<Option<Lyrics>, CoreError> {
@@ -1946,6 +1996,11 @@ impl Core {
     /// Normalisation du volume (Réglages, désactivée par défaut) : chaque titre ramené au même niveau d'écoute.
     pub fn set_normalize(&self, on: bool) {
         self.player.set_normalize(on);
+    }
+
+    /// Épisode de podcast écouté plus vite que la normale : le moteur prépare le son plus souvent (voir `dz_audio::set_fast`).
+    pub fn set_fast(&self, on: bool) {
+        dz_audio::set_fast(on);
     }
 
     /// Fondu enchaîné entre deux titres, en secondes (0 = désactivé, 12 au plus) ; effet dès la prochaine transition.

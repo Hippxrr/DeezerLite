@@ -443,14 +443,14 @@ final class Player {
         }
     }
 
-    private func removeDownloadedTrack(kind: String, id: UInt64, trackId: Int64) {
+    private func removeDownloadedTracks(kind: String, id: UInt64, trackIds: [Int64]) {
         guard let core, downloadedCollection(kind: kind, id: id) != nil else { return }
         let (did, gen) = (Self.downloadId(kind: kind, id: id), profileGeneration)
         editDownloads {
             guard kind != "loved" || (gen == self.profileGeneration && !self.switchingProfile) else { return } // voir `addDownloadedTrack`
             do {
                 let removed = try await Task.detached(priority: .userInitiated) {
-                    try core.removeDownloadTrackFromCollection(kind: kind, id: did, trackId: trackId)
+                    try trackIds.flatMap { try core.removeDownloadTrackFromCollection(kind: kind, id: did, trackId: $0) }
                 }.value
                 if !removed.isEmpty { BackgroundDownloadManager.shared.cancelLeftCollection(removed) }
                 await self.refreshDownloadsInBackground()
@@ -632,7 +632,6 @@ final class Player {
 
     /// `alone` : « Télécharger » sur un titre (gardé même si une collection qui le contient est supprimée).
     func download(_ tracks: [Track], alone: Bool = false) {
-        let tracks = tracks.filter { !$0.isEpisode } // épisodes de podcast : pas encore téléchargeables
         // Compte fermé (synchro encore en route pendant la déconnexion) : rien n'est ajouté pour le compte suivant.
         guard core != nil, loggedIn == true, !loggingOut, !tracks.isEmpty else { return }
         // Redemandés par l'utilisateur : de nouveau suivis par la synchro.
@@ -1885,6 +1884,7 @@ final class Player {
         Self.savedProfile = nil
         profileGeneration += 1
         settingsOpen = false
+        recognizing = false
         profiles = []
         account = nil
         choosingProfile = false
@@ -1919,7 +1919,7 @@ final class Player {
         likeTasks = [:]
         likeGeneration = [:]
         creditsTrack = nil
-        playlistTrack = nil
+        playlistTracks = nil
         deletingPlaylist = nil
         renamingPlaylist = nil
         showFullPlayer = false
@@ -2318,7 +2318,7 @@ final class Player {
                     if liked {
                         addDownloadedTrack(kind: "loved", id: 0, track: track)
                     } else {
-                        removeDownloadedTrack(kind: "loved", id: 0, trackId: track.id)
+                        removeDownloadedTracks(kind: "loved", id: 0, trackIds: [track.id])
                     }
                 }
             } catch {
@@ -2333,6 +2333,22 @@ final class Player {
             if likeGeneration[track.id] == mine {
                 likeTasks[track.id] = nil
                 likeGeneration[track.id] = nil
+            }
+        }
+    }
+
+    /// Plusieurs titres aimés, ou plus aimés, d'un coup : 4 envois à la fois. Arrêté au premier refus (message déjà affiché).
+    @discardableResult
+    func setLiked(_ tracks: [Track], _ liked: Bool) -> Task<Void, Never> {
+        let gen = profileGeneration
+        let todo = tracks.filter { !$0.isEpisode && lovedIds.contains($0.id) != liked }
+        return Task {
+            for start in stride(from: 0, to: todo.count, by: 4) {
+                guard gen == profileGeneration else { return }
+                let group = todo[start..<min(start + 4, todo.count)]
+                for track in group { setLiked(track, liked) }
+                for track in group { await likeTasks[track.id]?.value }
+                guard group.allSatisfy({ lovedIds.contains($0.id) == liked }) else { return }
             }
         }
     }
@@ -2374,6 +2390,7 @@ final class Player {
         startLoading()
         let (ids, id) = (tracks.map(\.id), tracks[index].id)
         resumeEpisodes(tracks)
+        notePlaylist(from)
         do {
             try core.play(ids: ids, index: UInt32(index), from: from)
             if thenMix { followWithMix(tracks[index]) }
@@ -2390,6 +2407,40 @@ final class Player {
             }
         } catch {
             playFailed(error, before: before, ifShowing: id)
+        }
+    }
+
+    /// Dernière playlist écoutée (raccourci de l'icône, voir `QuickAction`). Les titres aimés, une playlist aussi chez Deezer,
+    /// ont leur propre raccourci.
+    private func notePlaylist(_ from: PlayFrom?) {
+        guard let from, from.kind == "playlist", from.id != account?.lovedPlaylistId,
+              let title = details.values.first(where: { $0.kind == "playlist" && $0.id == from.id })?.title else { return }
+        UserDefaults.standard.set(["\(from.id)", title], forKey: ProfileData.key("lastPlaylist"))
+    }
+
+    var lastPlaylist: (id: UInt64, title: String)? {
+        guard let saved = UserDefaults.standard.stringArray(forKey: ProfileData.key("lastPlaylist")), saved.count == 2,
+              let id = UInt64(saved[0]) else { return nil }
+        // Renommée depuis : son nom actuel.
+        return (id, library[0]?.first { $0.kind == "playlist" && $0.id == id }?.title ?? saved[1])
+    }
+
+    /// Raccourci choisi en maintenant l'icône de l'app, pas encore lancé (voir `QuickActionRunner`).
+    var quickAction: QuickAction?
+    /// Fenêtre « Reconnaître une musique » ouverte (voir `RecognizeSheet`).
+    var recognizing = false
+
+    /// Flow lancé depuis l'icône : repris s'il est déjà en cours. App tout juste ouverte : la session Deezer d'abord (10 s au
+    /// plus), sinon Deezer refuserait.
+    func startFlow() async {
+        for _ in 0..<40 where !sessionReady && loggedIn == true && networkSignature != "none" {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        guard loggedIn == true else { return }
+        if isFlow, current != nil {
+            if !isPlaying, !loading { toggle() }
+        } else {
+            playFlow()
         }
     }
 
@@ -2687,7 +2738,7 @@ final class Player {
                 return
             }
             // Avec le fondu enchaîné, le titre suivant commence avant la fin : arrêt juste avant lui.
-            delay = Double(status.durationMs) / 1000 - position(at: Date()) - Double(crossfade) - 0.3
+            delay = (Double(status.durationMs) / 1000 - position(at: Date()) - Double(crossfade)) / playRate - 0.3
             let end = Date().addingTimeInterval(delay)
             // Même titre, même échéance (à 1 s près) : la tâche en cours continue. Avant, chaque état envoyé pendant la
             // lecture la relançait : le fondu recommençait sans fin, la pause n'arrivait jamais, et les titres suivants
@@ -2989,7 +3040,42 @@ final class Player {
     /// Épisodes avec une avancée, du moins au plus récemment écouté (Bibliothèque › Podcasts › En cours).
     @ObservationIgnored var episodeRecent: [Int64] = Player.loadEpisodeProgress().map { $0.0 }
     /// Épisode qu'on entend : sa position est gardée quand on passe à autre chose (voir `noteEpisodeProgress`).
-    @ObservationIgnored var audibleEpisode: Track?
+    @ObservationIgnored var audibleEpisode: Track? { didSet { applySpeed() } }
+
+    /// Vitesse des épisodes de podcast (bouton du grand lecteur), gardée d'un épisode à l'autre. La musique joue toujours à
+    /// la vitesse normale.
+    static let episodeSpeeds: [Double] = [0.75, 1, 1.25, 1.5, 1.75, 2]
+    var episodeSpeed: Double = Player.savedEpisodeSpeed() {
+        didSet {
+            UserDefaults.standard.set(episodeSpeed, forKey: "episodeSpeed")
+            applySpeed()
+        }
+    }
+    private static func savedEpisodeSpeed() -> Double {
+        let saved = UserDefaults.standard.double(forKey: "episodeSpeed")
+        return episodeSpeeds.contains(saved) ? saved : 1
+    }
+    /// Vitesse de ce qu'on entend en ce moment.
+    @ObservationIgnored private var playRate: Double = 1
+
+    private func applySpeed() {
+        let rate = audibleEpisode == nil ? 1 : episodeSpeed
+        guard rate != playRate else { return }
+        // Position recalée avec l'ancienne vitesse : la suite est extrapolée avec la nouvelle.
+        status = Status(playing: status.playing, positionMs: UInt64(max(0, enginePosition(at: Date()) * 1000)), durationMs: status.durationMs)
+        statusAt = Date()
+        playRate = rate
+        core?.setFast(on: rate > 1)
+        AudioOutput.setSpeed(Float(rate))
+        showOnLockScreen(lockScreenStatus)
+        if sleepTimer == .trackEnd { scheduleSleep() }
+    }
+
+    /// Position du moteur (en secondes de l'épisode ou du titre), sans appel à Rust.
+    private func enginePosition(at date: Date) -> Double {
+        let base = Double(status.positionMs) / 1000
+        return status.playing ? base + date.timeIntervalSince(statusAt) * playRate : base
+    }
     /// Augmente après un import, une modification ou une suppression : la page MP3 se recharge.
     private(set) var mp3Revision = 0
 
@@ -3002,7 +3088,7 @@ final class Player {
     /// Écran verrouillé : titre affiché, avec la même pochette que dans l'app (avant, celle de Deezer même pour un MP3
     /// importé avec une pochette choisie). `sharp` : voir `NowPlaying.update`.
     private func showOnLockScreen(_ status: Status, sharp: Bool = true) {
-        NowPlaying.update(track: current, status: status, cover: cover(current), sharp: sharp && skipTarget == nil)
+        NowPlaying.update(track: current, status: status, cover: cover(current), sharp: sharp && skipTarget == nil, rate: playRate)
     }
 
     /// Pochette d'un titre à afficher : celle choisie ici pour un MP3 importé, sinon celle enregistrée sur le téléphone,
@@ -3127,8 +3213,8 @@ final class Player {
         }
     }
 
-    /// Appui long sur un titre > « Ajouter à une playlist » : titre pour lequel la fenêtre des playlists est ouverte.
-    var playlistTrack: Track?
+    /// « Ajouter à une playlist » (menu d'un titre, sélection) : titres pour lesquels la fenêtre des playlists est ouverte.
+    var playlistTracks: TracksToAdd?
     /// Playlist dont la suppression attend la confirmation.
     var deletingPlaylist: Card?
     /// Playlist dont la fenêtre « Renommer » est ouverte.
@@ -3203,6 +3289,7 @@ final class Player {
             }
             library[0]?.removeAll { $0.kind == "playlist" && $0.id == card.id }
             forgetDetail(kind: "playlist", id: card.id)
+            if lastPlaylist?.id == card.id { UserDefaults.standard.removeObject(forKey: ProfileData.key("lastPlaylist")) }
             // Sa pochette perso aussi (avant, son fichier restait sur le téléphone).
             if let key = CustomCovers.key(card) { dropCustomCover(key) }
             showToast(tr("Playlist supprimée"))
@@ -3212,30 +3299,54 @@ final class Player {
         }
     }
 
-    func addToPlaylist(_ playlist: Card, _ track: Track) {
+    func addToPlaylist(_ playlist: Card, _ tracks: [Track]) {
         guard let core else { return }
         Task {
             do {
-                try await core.playlistAdd(playlistId: playlist.id, trackId: track.id)
+                try await core.playlistAdd(playlistId: playlist.id, trackIds: tracks.map(\.id))
                 forgetDetail(kind: "playlist", id: playlist.id) // rechargée à la prochaine visite
-                // Playlist téléchargée : seul le titre ajouté est téléchargé, sans recharger toute la playlist.
-                addDownloadedTrack(kind: "playlist", id: playlist.id, track: track)
                 showToast(tr("Ajouté à « %@ »", playlist.title))
+                // Playlist téléchargée : seul le titre ajouté est téléchargé, sans recharger toute la playlist. Plusieurs :
+                // relue une fois, au lieu d'une modification par titre.
+                if tracks.count == 1 {
+                    addDownloadedTrack(kind: "playlist", id: playlist.id, track: tracks[0])
+                } else {
+                    await syncDownloadedCollection(kind: "playlist", id: playlist.id)
+                }
             } catch { showToast(describe(error), seconds: 4) }
         }
     }
 
-    /// Retire un titre d'une de ses playlists. La page l'a déjà enlevé de l'écran ; `false` si Deezer refuse
-    /// (la page le remet). Les pages gardées en mémoire suivent, sans rechargement.
-    func removeFromPlaylist(_ playlistId: UInt64, _ track: Track) async -> Bool {
+    /// Retire des titres d'une de ses playlists. La page les a déjà enlevés de l'écran ; `false` si Deezer refuse
+    /// (la page les remet). Les pages gardées en mémoire suivent, sans rechargement.
+    func removeFromPlaylist(_ playlistId: UInt64, _ ids: Set<Int64>) async -> Bool {
         guard let core else { return false }
         do {
-            try await core.playlistRemove(playlistId: playlistId, trackId: track.id)
-            removeDownloadedTrack(kind: "playlist", id: playlistId, trackId: track.id)
+            try await core.playlistRemove(playlistId: playlistId, trackIds: Array(ids))
+            // Un par un, même s'il y en a beaucoup : la synchro prend une forte baisse pour une réponse incomplète de Deezer, et
+            // les garderait sur le téléphone jusqu'au lancement suivant.
+            removeDownloadedTracks(kind: "playlist", id: playlistId, trackIds: Array(ids))
             for route in details.keys {
-                if case .detail("playlist", playlistId, _) = route { details[route]?.tracks.removeAll { $0.id == track.id } }
+                if case .detail("playlist", playlistId, _) = route { details[route]?.tracks.removeAll { ids.contains($0.id) } }
             }
-            showToast(tr("Retiré de la playlist"))
+            showToast(ids.count == 1 ? tr("Retiré de la playlist") : tr("%@ titres retirés de la playlist", "\(ids.count)"))
+            return true
+        } catch {
+            showToast(describe(error), seconds: 4)
+            return false
+        }
+    }
+
+    /// Range une de ses playlists dans cet ordre. La page l'affiche déjà ; `false` si Deezer refuse (elle remet l'ancien).
+    func reorderPlaylist(_ playlistId: UInt64, _ tracks: [Track]) async -> Bool {
+        guard let core else { return false }
+        do {
+            try await core.playlistReorder(playlistId: playlistId, trackIds: tracks.map(\.id))
+            for route in details.keys {
+                if case .detail("playlist", playlistId, _) = route { details[route]?.tracks = tracks }
+            }
+            Task { await syncDownloadedCollection(kind: "playlist", id: playlistId) }
+            showToast(tr("Nouvel ordre enregistré"))
             return true
         } catch {
             showToast(describe(error), seconds: 4)
@@ -3332,8 +3443,7 @@ final class Player {
     /// Position courante, calculée sans appel à Rust.
     func position(at date: Date) -> Double {
         if loading { return 0 }
-        let base = Double(status.positionMs) / 1000
-        let pos = status.playing ? base + date.timeIntervalSince(statusAt) : base
+        let pos = enginePosition(at: date)
         let duration = Double(status.durationMs) / 1000
         return duration > 0 ? min(pos, duration) : pos
     }
@@ -3687,6 +3797,13 @@ struct DownloadAsk: Identifiable {
     let run: () -> Void
 }
 
+/// Titres à ajouter à une playlist (voir `PlaylistChooser`) ; `done` : appelé une fois ajoutés.
+struct TracksToAdd: Identifiable {
+    let id = UUID()
+    let tracks: [Track]
+    var done: () -> Void = {}
+}
+
 /// Élément du haut de l'accueil, déplaçable par appui long.
 enum HomeItem: Hashable {
     case flow, loved
@@ -3734,8 +3851,7 @@ extension Player {
     /// moteur, qui est encore celui de l'épisode : `position(at:)` vaut 0 pendant un chargement.
     func noteEpisodeProgress() {
         guard let episode = audibleEpisode, pendingRestore == nil else { return }
-        let base = Double(status.positionMs)
-        let ms = status.playing ? base + Date().timeIntervalSince(statusAt) * 1000 : base
+        let ms = enginePosition(at: Date()) * 1000
         let total = Int(episode.durationS) * 1000
         let done = total > 0 && Int(ms) >= total - 30_000
         // Quitté dans ses 10 premières secondes : l'avancée gardée ne bouge pas (épisode fini relancé puis quitté aussitôt

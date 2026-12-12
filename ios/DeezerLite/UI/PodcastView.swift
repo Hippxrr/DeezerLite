@@ -159,9 +159,13 @@ struct EpisodeRow: View {
     /// Listes de plusieurs podcasts (Bibliothèque) : le nom du podcast avant la date.
     var showPodcast = false
     let onPlay: () -> Void
+    @State private var status = TrackDownloadStatus()
 
     var body: some View {
         let isCurrent = player.currentId == episode.id
+        let downloaded = status.id == episode.id ? status.downloaded : player.downloadedIds.contains(episode.id)
+        let update = status.id == episode.id ? status.update : player.downloadStates[episode.id]
+        let blocked = episode.unavailable && !downloaded
         let progress = player.episodeProgress[episode.id]
         Button(action: onPlay) {
             HStack(spacing: 12) {
@@ -178,16 +182,18 @@ struct EpisodeRow: View {
                     detail(progress).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                if !blocked { downloadButton(downloaded: downloaded, update: update) }
             }
             .padding(.vertical, 6)
             .contentShape(Rectangle())
         }
         .buttonStyle(.pressable)
-        .disabled(episode.unavailable)
-        .opacity(episode.unavailable ? 0.45 : 1)
+        .disabled(blocked)
+        .opacity(blocked ? 0.45 : 1)
+        .task(id: episode.id) { player.observeDownloads(status, for: episode.id) }
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 10, style: .continuous))
         .contextMenu {
-            TrackMenu(track: episode, downloaded: false, downloadState: nil, liked: false, canRemove: false,
+            TrackMenu(track: episode, downloaded: downloaded, downloadState: update?.state, liked: false, canRemove: false,
                       onRemove: {}, onOpenAlbum: { openRoute(episode.albumRoute) }, onOpenArtist: { _ in })
                 .equatable()
             Divider()
@@ -201,13 +207,48 @@ struct EpisodeRow: View {
         }
     }
 
+    /// Télécharger l'épisode, suivre son téléchargement (un appui l'arrête), ou coche une fois sur le téléphone (un appui
+    /// propose de le supprimer).
+    private func downloadButton(downloaded: Bool, update: DownloadUpdate?) -> some View {
+        let busy = update?.state == .queued || update?.state == .downloading
+        let failed = update?.state == .failed
+        let look: (icon: String, label: String, color: Color)
+        if busy {
+            look = ("stop.circle", tr("Annuler le téléchargement"), Theme.accent)
+        } else if failed {
+            look = ("exclamationmark.circle", tr("Réessayer"), .red)
+        } else if downloaded {
+            look = ("checkmark.circle.fill", tr("Téléchargé"), Theme.accent)
+        } else {
+            look = ("arrow.down.circle", tr("Télécharger"), .secondary)
+        }
+        return Button {
+            if busy {
+                player.cancelDownload(episode.id)
+            } else if downloaded, !failed {
+                player.removingDownload = episode
+            } else {
+                player.download([episode], alone: true)
+            }
+        } label: {
+            VStack(spacing: 2) {
+                Image(systemName: look.icon).font(.system(size: 20)).foregroundStyle(look.color)
+                if busy, let update { Text("\(Int(update.progress * 100)) %").font(.caption2.monospacedDigit()).foregroundStyle(.secondary) }
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(look.label)
+    }
+
     /// « 9 déc. 2026 · 17 min », « 9 déc. 2026 · Reste 12 min » ou « 9 déc. 2026 · Écouté ».
     private func detail(_ progress: Int?) -> Text {
         let date = episode.releaseDate.map(formatDay) ?? ""
         let minutes = { (s: Int) in max(1, Int((Double(s) / 60).rounded())) }
         let total = Int(episode.durationS)
         let state: String
-        if episode.unavailable {
+        if episode.unavailable, !player.downloadedIds.contains(episode.id) {
             state = tr("Indisponible")
         } else if progress == -1 {
             state = tr("Écouté")

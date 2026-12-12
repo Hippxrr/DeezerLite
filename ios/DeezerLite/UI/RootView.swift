@@ -156,7 +156,7 @@ struct RootView: View {
         .background(Theme.background.ignoresSafeArea())
         .background(WindowStyle())
         .onChange(of: phase) { _, now in
-            if now == .active { ThemeStore.applyStyle(ThemeStore.shared.appearance.style) }
+            if now == .active { ThemeStore.applyStyle(ThemeStore.shared.appearance.style) } else { QuickAction.publish(player) }
         }
         .tint(Theme.accent)
         .toastOverlay()
@@ -422,6 +422,8 @@ struct MainTabs: View {
                 // Ici plutôt qu'avec les autres réactions plus bas : ajoutée à cette longue chaîne, elle dépassait ce que le
                 // compilateur sait vérifier.
                 .onChange(of: player.openDownloadsPage) { showDownloadsPage() }
+                .modifier(QuickActionRunner(tab: $tab, searchFocus: $searchFocus))
+                .modifier(RecognizeSheet())
             // Mini-lecteur posé au-dessus de la barre d'onglets, sous le grand lecteur. Il ignore le clavier :
             // celui-ci le recouvre simplement, sans rien déplacer ni retirer (le baisser en faisant défiler reste fluide).
             if !MiniPlayerMetrics.inTabBar {
@@ -484,8 +486,8 @@ struct MainTabs: View {
         .sheet(item: Binding(get: { player.creditsTrack.flatMap { player.coverShown ? nil : $0 } }, set: { player.creditsTrack = $0 })) { track in
             CreditsView(track: track).environment(player).presentationDetents([.large])
         }
-        .sheet(item: Binding(get: { player.playlistTrack }, set: { player.playlistTrack = $0 })) { track in
-            PlaylistChooser(track: track).environment(player).presentationDetents([.medium, .large])
+        .sheet(item: Binding(get: { player.playlistTracks }, set: { player.playlistTracks = $0 })) { adding in
+            PlaylistChooser(adding: adding).environment(player).presentationDetents([.medium, .large])
         }
         .confirmationDialog(tr("Supprimer la playlist ?"),
                             isPresented: Binding(get: { player.deletingPlaylist != nil }, set: { if !$0 { player.deletingPlaylist = nil } }),
@@ -608,10 +610,11 @@ struct TabStack<Content: View>: View {
         }
         .environment(\.openRoute) { path.append($0) }
         .environment(\.openGenre) { path.append($0) }
-        // Page demandée depuis le lecteur plein écran : ouverte dans l'onglet affiché.
+        // Page demandée depuis le lecteur plein écran ou un raccourci de l'icône : ouverte dans l'onglet affiché. Déjà devant :
+        // rien à ouvrir. Avant, la même page s'ajoutait par-dessus, et il fallait deux retours pour revenir.
         .onChange(of: player.requestedRoute) { _, route in
             guard active, let route else { return }
-            path.append(route)
+            if !isOnTop(route) { path.append(route) }
             player.requestedRoute = nil
         }
         .onChange(of: player.requestedSection) { _, section in
@@ -625,6 +628,15 @@ struct TabStack<Content: View>: View {
         // Autre profil : les pages ouvertes étaient celles du profil d'avant.
         .onChange(of: player.profileEpoch) { path = NavigationPath() }
         .onChange(of: popRequest) { path = NavigationPath() }
+    }
+
+    /// `NavigationPath` ne montre pas son contenu : sa dernière page remplacée par `route`, il est resté le même.
+    private func isOnTop(_ route: Route) -> Bool {
+        guard !path.isEmpty else { return false }
+        var same = path
+        same.removeLast()
+        same.append(route)
+        return same == path
     }
 }
 

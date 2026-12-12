@@ -8,9 +8,14 @@ import dz_ffiFFI
 enum AudioOutput {
     /// Format envoyé par le cœur (la même valeur que `ios_out::RATE` dans dz-audio).
     private static let rate: Double = 44_100
-    /// Le moteur n'est manipulé que sur cette file : les ordres du cœur arrivent de son propre thread.
-    private static let queue = DispatchQueue(label: "dz.audio-output", qos: .userInitiated)
+    /// Le moteur n'est manipulé que sur cette file : les ordres du cœur arrivent de son propre thread. Le micro aussi (voir
+    /// `Microphone`).
+    static let queue = DispatchQueue(label: "dz.audio-output", qos: .userInitiated)
     private static var engine: AVAudioEngine?
+    /// Vitesse voulue (podcasts), et l'étage d'iOS qui la change sans changer la voix : ajouté au moteur la première fois
+    /// qu'elle n'est pas normale, jamais pour qui n'écoute que de la musique.
+    private static var speed: Float = 1
+    private static var pitch: AVAudioUnitTimePitch?
     /// Dernier ordre du cœur : après un changement de sortie, le moteur ne repart que s'il devait jouer.
     private static var wanted = false
     /// Numéro de la dernière demande de démarrage : une série d'essais plus ancienne s'arrête d'elle-même (elle ne
@@ -179,6 +184,25 @@ enum AudioOutput {
         }
     }
 
+    static func setSpeed(_ value: Float) {
+        queue.async {
+            guard value != speed else { return }
+            speed = value
+            if let pitch {
+                pitch.rate = value
+                pitch.bypass = value == 1
+                return
+            }
+            // Moteur refait avec l'étage de vitesse ; pas encore de moteur : il sera créé avec.
+            guard let old = engine else { return }
+            old.stop()
+            engine = nil
+            guard wanted else { return }
+            startID += 1
+            start(id: startID)
+        }
+    }
+
     private static func make() -> AVAudioEngine {
         let e = AVAudioEngine()
         // Float 32 bits, un tampon par canal : `dz_render` remplit la gauche et la droite.
@@ -196,7 +220,17 @@ enum AudioOutput {
             return noErr
         }
         e.attach(source)
-        e.connect(source, to: e.mainMixerNode, format: format)
+        pitch = nil
+        if speed != 1 {
+            let unit = AVAudioUnitTimePitch()
+            unit.rate = speed
+            e.attach(unit)
+            e.connect(source, to: unit, format: format)
+            e.connect(unit, to: e.mainMixerNode, format: format)
+            pitch = unit
+        } else {
+            e.connect(source, to: e.mainMixerNode, format: format)
+        }
         e.prepare()
         return e
     }

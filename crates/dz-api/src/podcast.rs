@@ -136,6 +136,13 @@ pub(crate) fn info_frame_end(head: &[u8]) -> Option<u64> {
     (0..=16).find_map(|i| Some(i as u64 + info_frame_len(head.get(i..(i + 64).min(head.len()))?)?))
 }
 
+/// Format du fichier d'un épisode d'après son adresse (« mp3 », « m4a »…).
+pub fn episode_ext(url: &str) -> Option<String> {
+    let path = url.split(['?', '#']).next()?.split_once("://")?.1.split_once('/')?.1;
+    let ext = path.rsplit('/').next()?.rsplit_once('.')?.1.to_lowercase();
+    ((2..=4).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric())).then_some(ext)
+}
+
 /// Épisodes d'une réponse (`data` d'une liste, ou la liste elle-même).
 pub(crate) fn episodes(v: &Value) -> Vec<TrackInfo> {
     let list = v.get("data").unwrap_or(v);
@@ -325,6 +332,16 @@ mod tests {
         assert_eq!(info_frame_end(&[&[0xAA; 4], &info[..]].concat()), Some(421));
         assert_eq!(info_frame_end(&[0xAA; 96]), None);
         assert_eq!(info_frame_len(&[0xFF, 0xFB, 0x90, 0x00, 0, 0, 0, 0]), None);
+    }
+
+    #[test]
+    fn episode_file_format() {
+        assert_eq!(episode_ext("https://a.fm/x/Épisode.MP3?key=1.2"), Some("mp3".into()));
+        assert_eq!(episode_ext("https://a.fm/x.m4a#t"), Some("m4a".into()));
+        // Pas d'extension : ni le nom de l'hébergeur, ni un bout de chemin (l'extension nomme le fichier enregistré).
+        assert_eq!(episode_ext("https://a.fm/play/123"), None);
+        assert_eq!(episode_ext("https://a.fm"), None);
+        assert_eq!(episode_ext("https://a.fm/v1.2/ep"), None);
     }
 
     #[test]

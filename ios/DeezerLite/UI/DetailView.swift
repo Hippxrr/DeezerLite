@@ -97,6 +97,11 @@ struct DetailView: View {
     /// ouverture de la page, ils ne servent pas à chaque visite. Repliés aussi en faisant défiler la liste au doigt, en
     /// ouvrant la recherche ou en changeant le tri. Télécharger et partager sont sous l'en-tête (voir `actions`).
     @State private var toolsOpen = false
+    /// Plusieurs titres à la fois : mode ouvert par « … » › Sélectionner.
+    @State private var selection = TrackSelection()
+    /// Fenêtre « Réorganiser les titres » (ses playlists), et nouvel ordre envoyé à Deezer, réponse attendue.
+    @State private var reordering = false
+    @State private var sendingOrder = false
     @AppStorage private var sortRaw: String
     @AppStorage private var sortReversed: Bool
 
@@ -225,6 +230,10 @@ struct DetailView: View {
         .onChange(of: player.renamedPlaylist) { _, renamed in
             if let renamed, let d = detail, d.kind == "playlist", d.id == renamed.id { detail?.title = renamed.title }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) { selectionBar }
+        .sheet(isPresented: $reordering) {
+            PlaylistOrderView(tracks: detail?.tracks ?? [], onDone: { reorder($0) }).environment(player)
+        }
     }
 
     /// Playlist, album, mix, titres aimés, MP3 : l'en-tête puis les titres, dans une liste d'iOS (voir `TrackList`).
@@ -242,7 +251,8 @@ struct DetailView: View {
         return TrackList(key: "\(sorted.lastKey)|\(q)|\(numbered)|\(message ?? "")", tracks: tracks, list: ordered,
                          numbered: numbered, filtered: !q.isEmpty, message: message,
                          likeButton: ["album", "playlist", "mix"].contains(d.kind), hideLiked: d.kind == "loved",
-                         onRemove: d.kind == "playlist" && d.owned ? { (t: Track) in remove(t) } : nil,
+                         onRemove: d.kind == "playlist" && d.owned ? { (t: Track) in remove([t.id]) } : nil,
+                         selection: selection,
                          position: scrollMemory, onRefresh: { await load(force: true) },
                          onDrag: { if toolsOpen { withAnimation(.snappy) { toolsOpen = false } } },
                          titleMark: titleMark,
@@ -252,6 +262,44 @@ struct DetailView: View {
                          headerKey: "\(sorted.lastKey)|\(d.title)|\(d.subtitle)|\(d.artists.map(\.id))|\(d.owned)|\(coverURL(d) ?? "")|\(player.lovedTitle)|"
                              + "\(player.mp3Title)|\(shuffleTaps)|\(LanguageStore.shared.current.rawValue)|\(d.isPublic)|\(d.offline)|\(d.releaseDate ?? "")") {
             header(d, tracks: ordered).padding(.bottom, 17)
+        }
+    }
+
+    /// Barre des actions, pendant une sélection.
+    @ViewBuilder
+    private var selectionBar: some View {
+        if selection.on, let d = detail {
+            SelectionBar(selection: selection, tracks: full(d), loved: d.kind == "loved", onRemove: removeSelected(d))
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    private func removeSelected(_ d: Detail) -> ((Set<Int64>) -> Void)? {
+        if d.kind == "loved" {
+            return { ids in
+                let sent = player.setLiked(d.tracks.filter { ids.contains($0.id) }, false)
+                detail?.tracks.removeAll { ids.contains($0.id) }
+                Task {
+                    await sent.value
+                    // Deezer a refusé (réseau coupé…) : ceux encore aimés reviennent dans la page.
+                    if !player.lovedIds.isDisjoint(with: ids) { await load(force: true) }
+                }
+            }
+        }
+        return d.kind == "playlist" && d.owned ? { (ids: Set<Int64>) in remove(ids) } : nil
+    }
+
+    /// Pendant une sélection : tout cocher (ou décocher), et terminer.
+    @ToolbarContentBuilder
+    private var selectionTools: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button(tr("Tout")) {
+                guard let d = detail else { return }
+                selection.toggleAll(Set(shown(d).filter { !player.blocked($0) }.map(\.id)))
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("OK") { withAnimation(.snappy) { selection.stop() } }.fontWeight(.semibold)
         }
     }
 
@@ -272,6 +320,11 @@ struct DetailView: View {
                 .animation(.easeOut(duration: 0.2), value: titleShown)
             }
         }
+        if selection.on { selectionTools } else { pageButtons }
+    }
+
+    @ToolbarContentBuilder
+    private var pageButtons: some ToolbarContent {
         if detail?.kind == "mp3" {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { player.importingMp3 = true } label: { Image(systemName: "plus") }
@@ -321,12 +374,23 @@ struct DetailView: View {
                 .accessibilityAddTraits(pinned ? .isSelected : [])
             }
         }
-        if let d = detail, d.kind != "artist", d.tracks.count > 1 {
+        if let d = detail, d.kind != "artist", !d.tracks.isEmpty {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    withAnimation { searching = true; toolsOpen = false }
-                } label: { Image(systemName: "magnifyingglass") }
-                .accessibilityLabel(tr("Rechercher dans la liste"))
+                    withAnimation(.snappy) { selection.start(); toolsOpen = false }
+                } label: { Image(systemName: "checkmark.circle") }
+                .accessibilityLabel(tr("Sélectionner"))
+            }
+        }
+        if let d = detail, d.kind != "artist", d.tracks.count > 1 {
+            // Ses playlists et la page MP3 ont déjà 4 boutons, autant que la barre peut en montrer : leur loupe reste sous l'en-tête.
+            if !(d.kind == "playlist" && d.owned && !d.offline), d.kind != "mp3" {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        withAnimation { searching = true; toolsOpen = false }
+                    } label: { Image(systemName: "magnifyingglass") }
+                    .accessibilityLabel(tr("Rechercher dans la liste"))
+                }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -337,6 +401,11 @@ struct DetailView: View {
                     Picker(tr("Ordre"), selection: $sortReversed) {
                         Text(sort.directions.0).tag(false)
                         Text(sort.directions.1).tag(true)
+                    }
+                    // Seulement dans l'ordre d'origine : dans un autre tri, le nouvel ordre ne se verrait pas.
+                    if canReorder(d) {
+                        Button { reordering = true; toolsOpen = false } label: { Label(tr("Réorganiser les titres"), systemImage: "line.3.horizontal") }
+                            .disabled(sort != .standard || sortReversed || sendingOrder)
                     }
                 } label: {
                     Image(systemName: sort == .standard && !sortReversed ? "arrow.up.arrow.down" : "arrow.up.arrow.down.circle.fill")
@@ -570,6 +639,25 @@ struct DetailView: View {
         }
     }
 
+    /// Ses playlists seulement : ni les titres aimés (une playlist aussi chez Deezer, rangée par date), ni une copie hors ligne.
+    private func canReorder(_ d: Detail) -> Bool {
+        d.kind == "playlist" && d.owned && !d.offline && d.id != player.account?.lovedPlaylistId
+    }
+
+    /// Nouvel ordre affiché tout de suite, remis comme avant si Deezer refuse.
+    private func reorder(_ order: [Track]) {
+        guard let d = detail, !sendingOrder else { return }
+        // Page rechargée pendant que la fenêtre était ouverte : titres ajoutés ou retirés depuis un autre appareil respectés.
+        let (there, moved) = (Set(d.tracks.map(\.id)), Set(order.map(\.id)))
+        let tracks = order.filter { there.contains($0.id) } + d.tracks.filter { !moved.contains($0.id) }
+        detail?.tracks = tracks
+        sendingOrder = true
+        Task {
+            if await !player.reorderPlaylist(d.id, tracks), detail?.tracks.map(\.id) == tracks.map(\.id) { detail?.tracks = d.tracks }
+            sendingOrder = false
+        }
+    }
+
     private func actionIcon(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
@@ -641,18 +729,18 @@ struct DetailView: View {
         count == 1 ? tr("1 titre") : tr("%@ titres", "\(count)")
     }
 
-    /// Retiré de l'écran tout de suite (la ligne s'efface, voir `TrackList`) ; remis à sa place si Deezer refuse. Toutes ses
+    /// Retirés de l'écran tout de suite (la ligne s'efface, voir `TrackList`) ; remis à leur place si Deezer refuse. Toutes ses
     /// places : Deezer ne reçoit que le titre, et la copie gardée par l'app le retire aussi partout (voir
     /// `Player.removeFromPlaylist`). Avant, seule sa première place : retirer le second exemplaire effaçait la ligne du dessus.
-    private func remove(_ track: Track) {
+    private func remove(_ ids: Set<Int64>) {
         guard let d = detail else { return }
-        let places = d.tracks.indices.filter { d.tracks[$0].id == track.id }
-        guard !places.isEmpty else { return }
-        detail?.tracks.removeAll { $0.id == track.id }
+        let removed = d.tracks.enumerated().filter { ids.contains($0.element.id) }
+        guard !removed.isEmpty else { return }
+        detail?.tracks.removeAll { ids.contains($0.id) }
         Task {
-            guard !(await player.removeFromPlaylist(d.id, track)) else { return }
-            if detail?.tracks.contains(where: { $0.id == track.id }) == false {
-                for at in places { detail?.tracks.insert(track, at: min(at, detail?.tracks.count ?? 0)) }
+            guard !(await player.removeFromPlaylist(d.id, ids)) else { return }
+            if detail?.tracks.contains(where: { ids.contains($0.id) }) == false {
+                for (at, track) in removed { detail?.tracks.insert(track, at: min(at, detail?.tracks.count ?? 0)) }
             }
         }
     }

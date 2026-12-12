@@ -480,6 +480,7 @@ struct SettingsView: View {
         // Phase de l'app redonnée : iOS ne la transmet pas à ce qu'il présente (voir `PlayerCover`).
         .fullScreenCover(isPresented: $showBleedPreview) { BleedPreview().environment(player).environment(\.scenePhase, phase) }
         .onAppear { player.settingsOpen = true }
+        .onChange(of: player.quickAction) { if player.quickAction != nil { dismiss() } } // raccourci de l'icône : sa page devant
         .onDisappear { player.settingsOpen = false }
         .tint(Theme.accent)
         .toastOverlay() // messages visibles aussi Réglages ouverts
@@ -615,6 +616,13 @@ struct SettingsView: View {
         group(tr("Menu des titres")) {
             NavigationLink { TrackMenuSettingsView() } label: {
                 row("contextualmenu.and.cursorarrow", tr("Personnaliser le menu")) { chevron }
+            }
+            .buttonStyle(.plain)
+        }
+        // Raccourcis montrés en maintenant l'icône de l'app.
+        group(tr("Icône de l'app")) {
+            NavigationLink { QuickActionSettingsView() } label: {
+                row("hand.tap", tr("Raccourcis de l'icône")) { chevron }
             }
             .buttonStyle(.plain)
         }

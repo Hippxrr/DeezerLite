@@ -51,12 +51,16 @@ impl DeezerClient {
         }))
     }
 
-    fn genius(&self, url: &str) -> reqwest::RequestBuilder {
-        // Client à part, sans cookies : Genius ne garde ni ne retrouve rien d'une recherche à l'autre (avant, il
-        // partageait la réserve de cookies de la session Deezer).
+    /// Client à part, sans cookies, pour les services autres que Deezer (Genius, Shazam) : ils ne gardent ni ne retrouvent
+    /// rien d'une recherche à l'autre (avant, Genius partageait la réserve de cookies de la session Deezer).
+    /// Connexion inactive fermée après 10 s, comme celle de Deezer (batterie, voir `build_http`).
+    pub(crate) fn bare_http(&self) -> reqwest::Client {
         static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
-        let client = CLIENT.get_or_init(|| reqwest::Client::builder().build().ok()).clone().unwrap_or_else(|| self.http());
-        client.get(url).header(reqwest::header::USER_AGENT, UA).timeout(std::time::Duration::from_secs(10))
+        CLIENT.get_or_init(|| reqwest::Client::builder().pool_idle_timeout(std::time::Duration::from_secs(10)).build().ok()).clone().unwrap_or_else(|| self.http())
+    }
+
+    fn genius(&self, url: &str) -> reqwest::RequestBuilder {
+        self.bare_http().get(url).header(reqwest::header::USER_AGENT, UA).timeout(std::time::Duration::from_secs(10))
     }
 }
 
@@ -281,8 +285,15 @@ fn js_unescape(s: &str) -> String {
     out
 }
 
+/// Même morceau dans deux catalogues : même titre, et l'artiste principal de l'un crédité dans l'autre.
+pub(crate) fn same_song(title: &str, artists: &str, other_title: &str, other_artists: &str) -> bool {
+    let name = |a: &str| norm(&main_artist(a));
+    let (a, b) = (norm(&clean_title(title)), norm(&clean_title(other_title)));
+    !a.is_empty() && a == b && (credited(artists, &name(other_artists)) || credited(other_artists, &name(artists)))
+}
+
 /// Premier artiste crédité (« Heuss L'enfoiré, Timar » → « Heuss L'enfoiré »).
-fn main_artist(artist: &str) -> String {
+pub(crate) fn main_artist(artist: &str) -> String {
     artist.split(", ").next().unwrap_or(artist).trim().to_owned()
 }
 

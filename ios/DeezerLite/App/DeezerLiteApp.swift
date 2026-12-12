@@ -1,3 +1,4 @@
+import CarPlay
 import SwiftUI
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
@@ -8,6 +9,34 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             return
         }
         BackgroundDownloadManager.shared.handleBackgroundSession(completionHandler: completionHandler)
+    }
+
+    /// Écran de l'iPhone : un délégué de scène en plus, seul moyen de recevoir les raccourcis de l'icône (voir
+    /// `QuickAction`). CarPlay garde celui déclaré dans `project.yml`.
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        if session.role == .carTemplateApplication {
+            let config = UISceneConfiguration(name: "CarPlay", sessionRole: session.role)
+            config.sceneClass = CPTemplateApplicationScene.self
+            config.delegateClass = CarPlaySceneDelegate.self
+            return config
+        }
+        let config = UISceneConfiguration(name: nil, sessionRole: session.role)
+        if session.role == .windowApplication { config.delegateClass = PhoneSceneDelegate.self }
+        return config
+    }
+}
+
+/// Raccourci choisi en maintenant l'icône de l'app : au lancement, ou app déjà ouverte.
+final class PhoneSceneDelegate: NSObject, UIWindowSceneDelegate {
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        if let item = options.shortcutItem { Player.shared.quickAction = QuickAction(rawValue: item.type) }
+    }
+
+    func windowScene(_ windowScene: UIWindowScene, performActionFor item: UIApplicationShortcutItem,
+                     completionHandler: @escaping (Bool) -> Void) {
+        Player.shared.quickAction = QuickAction(rawValue: item.type)
+        completionHandler(true)
     }
 }
 

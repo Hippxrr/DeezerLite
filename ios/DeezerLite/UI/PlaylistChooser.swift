@@ -2,11 +2,11 @@ import PhotosUI
 import SwiftUI
 
 /// Appui long sur un titre > « Ajouter à une playlist » : ses playlists, et « Nouvelle playlist » pour en créer une
-/// qui contient déjà ce titre.
+/// qui contient déjà ce titre. Aussi pour plusieurs titres sélectionnés.
 struct PlaylistChooser: View {
     @Environment(Player.self) private var player
     @Environment(\.dismiss) private var dismiss
-    let track: Track
+    let adding: TracksToAdd
     @State private var naming = false
     @State private var name = ""
 
@@ -28,7 +28,8 @@ struct PlaylistChooser: View {
                     }
                     ForEach(player.ownedPlaylists, id: \.id) { card in
                         Button {
-                            player.addToPlaylist(card, track)
+                            player.addToPlaylist(card, adding.tracks)
+                            adding.done()
                             dismiss()
                         } label: {
                             HStack(spacing: 12) {
@@ -51,7 +52,11 @@ struct PlaylistChooser: View {
                 ToolbarItem(placement: .cancellationAction) { Button(tr("Annuler")) { dismiss() } }
             }
             .newPlaylistPrompt(isPresented: $naming, name: $name) { title, isPublic, cover in
-                Task { if await player.createPlaylist(title, public: isPublic, with: [track], cover: cover) { dismiss() } }
+                Task {
+                    guard await player.createPlaylist(title, public: isPublic, with: adding.tracks, cover: cover) else { return }
+                    adding.done()
+                    dismiss()
+                }
             }
         }
         .task { await player.loadLibrary(0, force: false) }

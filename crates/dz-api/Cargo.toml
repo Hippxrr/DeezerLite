@@ -13,3 +13,6 @@ thiserror.workspace = true
 url.workspace = true
 futures-util.workspace = true
 md-5.workspace = true
+# Empreinte du son pour la reconnaissance de musique : deux bibliothèques déjà dans l'app (par rubato et reqwest).
+realfft = "3.5"
+base64 = "0.22"

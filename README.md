@@ -63,15 +63,21 @@ networking, the play queue and audio.
   cover. Lyrics and the queue open like Apple Music: the artwork glides into the header thumbnail and the title rises
   with it.
 - **Queue like Apple Music**: tracks already played ("History") sit above "Up Next" and show when scrolling up (can be
-  hidden: "History in the queue" setting). Tap a track to play it, long press to move it, swipe left to remove it.
+  hidden: "History in the queue" setting), and the number of tracks left comes with their total length. Tap a track to
+  play it, long press to move it, swipe left to remove it.
+- **Track menu like Apple Music** (long press): a row of buttons on top, then the list. Buttons, order, separators and
+  hidden actions are all yours to choose (Settings → Appearance → Track menu). "Play from here" keeps the current track
+  playing, then continues the album or playlist from the chosen one.
 - **Mini player**: swipe sideways to change track (the carousel follows the finger's speed and lands smoothly), tap
   to open the full player; its progress bar can be hidden.
-- **Lock screen and Control Center**: title, artwork, position and controls.
+- **Lock screen and Control Center**: title, artwork, position and controls (-15 s / +30 s for podcast episodes).
 - **CarPlay**: home, library and recent listens on the car screen.
 - **Interruptions handled like Apple's music apps**: playback pauses when another app takes the audio (call, voice
   message, video) and resumes only if that app allows it and music was playing. Removing earbuds pauses; putting
   them back within 30 minutes resumes.
 - **Resume on launch**: the last session comes back at the same position (can be turned off).
+- **Weak networks**: after a cut (Wi-Fi to mobile data, busy server), the stream resumes where it stopped, with several
+  tries before giving up on a track.
 - **Sleep timer**: 15, 30, 45 or 60 minutes, or the end of the current track, with a gentle fade out.
 - **Full-width artwork** option for the full player, in two heights: **Whole** (the square artwork, extended by its
   blurred reflection) or **Tall** (down to the title, cropped at the sides). The background blur is adjustable, and an
@@ -80,9 +86,27 @@ networking, the play queue and audio.
 - **Long press on the artwork**: clean view (only the artwork, title, artist and progress bar), or saving it to Photos.
 - **Lyrics as an image**: pick up to 6 lines and share them as a card (Messages, Instagram, Photos…).
 
+### 🎙 Podcasts
+
+An option, **off by default** (Settings): while it is off, nothing about podcasts is requested from Deezer.
+
+- **Where they show**: search, home rows, and a Podcasts row in the Library (episodes in progress, latest episodes of the
+  podcasts you follow, followed podcasts).
+- **Podcast page**: cover, description, follow button, episodes from newest to oldest; it can be pinned to Home and its
+  link copied.
+- **Episodes resume where you stopped**, even far into a long one without downloading what comes before. They can be
+  marked as played, and progress is kept for each profile.
+- **-15 s / +30 s buttons**, in the player and on the lock screen.
+- **Playback speed**: from 0.75× to 2×, the voice keeps its natural pitch. Remembered from one episode to the next; music
+  always plays at normal speed.
+- **Episode downloads**: a button on every episode, then it plays without a network. The ads the app knows how to skip are
+  not saved in the file.
+- **No inserted ads** with several hosts (Megaphone, Audiomeans, Simplecast): the ads added by the host are skipped, so the
+  length and position only count the episode. If that fails, the episode plays as published.
+
 ### 📥 Offline
 
-- **Downloads**: single tracks, albums, playlists and liked tracks, with their own download quality setting.
+- **Downloads**: single tracks, albums, playlists, liked tracks and podcast episodes, with their own download quality setting.
 - **Background downloads**: they keep going when the app is closed; iOS hands the finished files back on the next
   launch.
 - **Network-aware queue**: without a connection, downloads wait instead of failing, and restart when the network
@@ -90,30 +114,42 @@ networking, the play queue and audio.
 - **Collections kept in sync**: at launch, downloaded playlists and albums pick up the tracks added on Deezer and
   drop the removed ones. A track downloaded on its own stays even if it leaves those collections.
 - **Full offline playback**: artwork and lyrics are stored with the tracks, so the player looks the same without a
-  network.
+  network. The saved artwork is used on online pages too.
 - **Offline listens**: listens made without a network are kept and reported to Deezer later, with their real time.
 - **Downloads page**: downloads in progress first, then failures, in the order they were requested.
 - **Downloaded tracks** are marked with a check before their title, in the theme color or in Deezer's green ("Green
   check" setting).
 - **Download quality updates**: tracks downloaded in another quality can be updated (a different quality only, never
   above FLAC), and a failed update can be retried.
+- **Removing a download** always asks first.
 
 ### Browsing
 
 - 🏠 **Home**: Flow, liked tracks, pinned playlists, albums and artists, then Deezer's recommendations grouped by
-  category (recently played, new releases, mixes, "Mixes inspired by"…), each one can be toggled and reordered.
-  Genre cards open their own page. The top of Home can be a list or a grid of 2, 3 or 4 squares per row.
+  category (recently played, new releases, mixes, "Mixes inspired by"…), each one can be toggled and reordered; what is
+  hidden is not requested. Flow appears in "Recently played" at the same place as on Deezer's website. Genre cards open
+  their own page. The top of Home can be a list or a grid of 2, 3 or 4 squares per row.
 - 🔍 **Search**: results as you type, a featured artist with their latest release, tracks, albums, playlists and
   artists; search history. Tolerant matching: accents, punctuation and small typos are ignored, and the most followed
-  artist wins among close names ("booskap" finds Booska-P).
-- 📚 **Library**: playlists, favorite albums and artists, your MP3s, downloads and stats.
+  artist wins among close names ("booskap" finds Booska-P). A track played from the results is followed by its mix
+  (similar tracks). Recent searches show again at once, and a pasted Deezer link, short links included, opens what it
+  points to.
+- 🎙 **Identify a song**: a button in the search field listens to the music playing around you (12 s at most) and finds
+  it on Deezer, ready to play, like, download or add to a playlist. Your own music pauses meanwhile. Also available as
+  an app icon shortcut. Uses Shazam's service, unofficially; humming is not supported.
+- 📚 **Library**: playlists, favorite albums and artists, your MP3s, podcasts (when turned on), downloads and stats.
 - 📄 **Playlist, album and mix pages**: an action bar under the header (heart for albums, search in the list, copy
-  link, download with the space it will take, shuffle); pin, search and sort folded behind "…". A heart on every
+  link, download with the space it will take, shuffle); pin, select and sort folded behind "…". A heart on every
   track (removing a liked track asks first); albums show their release date, track numbers and split their discs
-  (Disc 1, Disc 2…). A long
-  press on a track opens its menu with a preview card.
+  (Disc 1, Disc 2…), and their artists' names open their pages. A page that fails to load has a "Try again" button.
+- ✅ **Select several tracks** ("…", then the check): play next, add to a playlist, download, like, or remove from your
+  playlist or liked tracks, all at once. "All" picks the whole page, or only the search results.
+- 👆 **App icon shortcuts** (touch and hold the icon): Flow, liked tracks, the last playlist played, search, downloads,
+  identify a song. Up to 4, in the order you choose (Settings → Appearance).
 - 🎶 **Your playlists**: create one from the Library, add any track from its long press ("Add to a playlist", with
-  "New playlist" right there), delete your own playlists after confirmation.
+  "New playlist" right there), rename your own playlists, or delete them after confirmation.
+  **Rearrange their tracks** ("…", sort menu): drag with the handles, "OK" saves the new order on Deezer, so it shows on
+  every device. If Deezer refuses, the previous order comes back.
 - 🎤 **Artist pages**: a large edge-to-edge photo with the name on it, a heart to follow, popular tracks, latest
   release, the artist's own discography, a separate "Appears on" row for albums where they are featured (other
   artists' compilations are left out), similar artists.
@@ -127,7 +163,8 @@ networking, the play queue and audio.
 
 ### Personalization
 
-- 🌍 **Language**: French, English, Spanish, switched without restarting the app.
+- 🌍 **Language**: French, English, Spanish, switched without restarting the app. Home rows, subtitles, credits and errors
+  follow the language too.
 - 🎨 **Appearance**: dark, light or system mode; color themes; black, OLED black, slate blue or plum background;
   four app icons.
 - **Tab bar** (iOS 26.1 and later): the iOS bar, with the mini player inside it; it shrinks while scrolling when
@@ -139,7 +176,8 @@ networking, the play queue and audio.
   reset, or chosen when creating the playlist).
 - **Renamable liked tracks** (on the phone only).
 - **Page headers**: each main page shows its name with your profile picture, which opens the settings.
-- **Storage in settings**: space used by saved covers (with confirmation before erasing) and by downloads.
+- **Storage in settings**: space used by downloads and by saved covers, with a limit to choose for the covers (80, 150, 250
+  or 500 MB) and a confirmation before erasing them.
 
 ### Under the hood
 
@@ -149,6 +187,8 @@ networking, the play queue and audio.
 - **Cover repair**: when Deezer keeps the address of a deleted image, the album's current cover is found and
   remembered.
 - **Local copy** of home and library: shown instantly at launch, then refreshed.
+- **Light on data**: the app asks Deezer only for what it shows. An album page is about 8 times lighter than Deezer's full
+  page, an artist page 3 times, a search half.
 - **Native iOS lists** for track pages, downloads, lyrics and the queue: smooth scrolling even in playlists of
   thousands of tracks.
 
@@ -179,7 +219,9 @@ keychain, on this device only.
 ## 🔐 Privacy
 
 - **No tracking, no analytics, no ads.** The app talks to Deezer's own servers, plus genius.com only when the
-  optional Genius lyrics fallback is turned on.
+  optional Genius lyrics fallback is turned on, the podcast's own host when an episode is played or downloaded, and
+  shazam.com when you identify a song: the recording stays on the phone, only its acoustic fingerprint is sent (no
+  account, cookie, location, time or device details), 3 times at most per listen. The microphone is only on while that window listens.
 - **The only usage data sent to Deezer is listen reports** (which track, how long it was played, in which format,
   and when). They are what feeds your Deezer history and your official monthly and yearly stats.
 - **Everything else is either content or your own actions**: requests needed to show the catalog, search and your
@@ -250,7 +292,7 @@ network ─▶ dz-stream ─▶ decoding (Symphonia) ─▶ resampling ─▶ cr
   allocates memory, never takes a lock and never waits: if audio is missing, it outputs silence.
 - **Rendering**: volume, equalizer (biquad filters) and a soft limiter that only kicks in when gain exceeds 1.
 - **No clicks**: 5 ms fades on pause and resume, and before the buffer is cleared on a seek or a track change.
-- **Power saving**: iOS's audio engine is stopped while paused. During playback, the decoding thread wakes up every
+- **Power saving**: iOS's audio engine is suspended while paused, then fully stopped after a minute. During playback, the decoding thread wakes up every
   100 ms when the buffer is full. Requested hardware buffer: 46 ms.
 
 ---
@@ -390,6 +432,8 @@ on the Mac always carries that version, there is nothing to choose.
 
 - [OpenDeezer](https://github.com/Cycl0o0/OpenDeezer) (AGPL-3.0): the `dz-decrypt` crate is based on this project,
   then reworked for Deezer Lite.
+- [shazamio-core](https://github.com/shazamio/shazamio-core) (MIT, Copyright (c) 2024 dotX12), based on
+  [SongRec](https://github.com/marin-m/SongRec) (GPL-3.0): the audio fingerprint used to identify a song.
 
 ---
 

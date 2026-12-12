@@ -398,6 +398,8 @@ struct TrackRow: View {
     var onOpen: ((Card) -> Void)?
     /// Dans une de ses playlists : « Retirer de la playlist ».
     var onRemove: (() -> Void)?
+    /// Sélection de plusieurs titres en cours sur la page : un appui coche le titre au lieu de le lancer.
+    var selection: TrackSelection?
     /// `false` dans une rangée qui défile à l'horizontale : le glissement y fait défiler, il ne met pas en file.
     var swipeToQueue = true
     /// Glissement vers la droite : au-delà du seuil, le titre passe juste après celui en cours. Seul `SwipeReveal` lit le
@@ -432,6 +434,8 @@ struct TrackRow: View {
     /// `Player.blocked`).
     private var blocked: Bool { track.unavailable && !isDownloaded }
 
+    private var picking: Bool { selection?.on == true }
+
     private func openAlbum() {
         onOpen?(Card(kind: track.isEpisode ? "podcast" : "album", id: track.albumId, title: track.album, subtitle: track.artist,
                      coverUrl: track.coverUrl, owned: false, key: ""))
@@ -453,6 +457,7 @@ struct TrackRow: View {
 
     private func activate() {
         guard !blocked else { return }
+        if let selection, selection.on { selection.toggle(track.id); return }
         onPlay?()
         player.play(list, at: index, from: playFrom, thenMix: thenMix)
     }
@@ -542,6 +547,7 @@ struct TrackRow: View {
             activate()
         } label: {
             HStack(spacing: 12) {
+                if let selection { SelectionMark(selection: selection, id: track.id) }
                 CoverView(url: rowCover(isCurrent: isCurrent), side: 48, radius: 8)
                     .overlay {
                         if isCurrent {
@@ -578,7 +584,7 @@ struct TrackRow: View {
                 if likeButton {
                     // Bouton à part dans la ligne : l'appui aime le titre sans le lancer. Le même que celui du mini lecteur :
                     // retirer des titres aimés se confirme.
-                    LikeButton(track: track, size: 19).frame(width: 34, height: 34)
+                    LikeButton(track: track, size: 19).frame(width: 34, height: 34).allowsHitTesting(!picking)
                 } else if !hideLiked, isLiked {
                     Image(systemName: "heart.fill").font(.caption).foregroundStyle(Theme.accent).transition(.scale.combined(with: .opacity))
                         .accessibilityLabel(tr("Aimé"))
@@ -597,7 +603,7 @@ struct TrackRow: View {
         .modifier(SwipeReveal(state: swipe, threshold: Self.swipeThreshold))
         // Glissement de l'app (seuil court), aussi sur iOS 27 : celui d'iOS demandait de glisser presque jusqu'au bout, et il
         // fallait plusieurs essais. Un glissement annulé ne lance pas le titre (voir `swiped`).
-        .modifier(SwipeRight(enabled: swipeToQueue && !blocked, onChanged: drag, onEnded: { release(completed: $0) }))
+        .modifier(SwipeRight(enabled: swipeToQueue && !blocked && !picking, onChanged: drag, onEnded: { release(completed: $0) }))
         .sensoryFeedback(.impact(weight: .medium), trigger: queued)
         .contextMenu {
             // Comparé avant d'être redessiné : la progression du téléchargement (toutes les 0,5 s), un play/pause ou
@@ -690,8 +696,8 @@ struct TrackMenu: View, Equatable {
     /// L'action a-t-elle un sens pour ce titre ? Pas encore sorti ou retiré, et pas téléchargé : ni file ni téléchargement,
     /// Deezer le refuse (voir `Player.blocked`).
     private func visible(_ action: TrackMenuAction) -> Bool {
-        // Épisode de podcast : ni playlist, ni téléchargement, ni « J'aime », ni crédits, ni artiste (Deezer ne les gère pas).
-        if track.isEpisode, [.playlist, .download, .like, .credits, .artist].contains(action) { return false }
+        // Épisode de podcast : ni playlist, ni « J'aime », ni crédits, ni artiste (Deezer ne les gère pas).
+        if track.isEpisode, [.playlist, .like, .credits, .artist].contains(action) { return false }
         return switch action {
         case .playNext: !track.unavailable || downloaded
         case .playFrom: onPlayFrom != nil && (!track.unavailable || downloaded)
@@ -741,7 +747,7 @@ struct TrackMenu: View, Equatable {
         case .playFrom:
             Button { onPlayFrom?() } label: { Label(tr("Lire à partir de"), systemImage: action.icon) }
         case .playlist:
-            Button { player.playlistTrack = track } label: { Label(compact ? tr("Playlist") : tr("Ajouter à une playlist"), systemImage: action.icon) }
+            Button { player.playlistTracks = TracksToAdd(tracks: [track]) } label: { Label(compact ? tr("Playlist") : tr("Ajouter à une playlist"), systemImage: action.icon) }
         case .download:
             downloadItems(compact: compact)
         case .like:

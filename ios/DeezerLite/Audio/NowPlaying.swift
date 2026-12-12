@@ -69,7 +69,8 @@ enum NowPlaying {
     /// `cover` : pochette à montrer (celle choisie ici pour un MP3 importé, sinon celle du titre). `sharp` faux pendant une
     /// rafale de suivant / précédent : la grande pochette n'est demandée qu'au titre où l'on s'arrête (avant, une par titre
     /// sauté, sans pouvoir l'annuler).
-    static func update(track: Track?, status: Status, cover: String?, sharp: Bool = true) {
+    /// `rate` : vitesse d'un épisode de podcast, pour qu'iOS fasse avancer la position au bon rythme.
+    static func update(track: Track?, status: Status, cover: String?, sharp: Bool = true, rate: Double = 1) {
         let center = MPNowPlayingInfoCenter.default()
         setJumps(track?.isEpisode == true)
         guard let track else {
@@ -120,14 +121,14 @@ enum NowPlaying {
             MPMediaItemPropertyAlbumTitle: track.album,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(status.positionMs) / 1000,
-            MPNowPlayingInfoPropertyPlaybackRate: status.playing ? 1.0 : 0.0,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyPlaybackRate: status.playing ? rate : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: rate,
             // Déclarée comme musique (pas vidéo) : ce qu'iOS regarde pour les commandes des AirPods.
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
         if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
         center.nowPlayingInfo = info
-        sent = (Double(status.positionMs) / 1000, status.playing ? 1 : 0, Date())
+        sent = (Double(status.positionMs) / 1000, status.playing ? rate : 0, Date())
     }
 
     /// Grande pochette (1000 px) téléchargée, puis posée sur l'écran verrouillé si le titre affiché n'a pas changé.

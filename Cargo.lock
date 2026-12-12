@@ -582,8 +582,10 @@ dependencies = [
 name = "dz-api"
 version = "2.5.0"
 dependencies = [
+ "base64 0.22.1",
  "futures-util",
  "md-5",
+ "realfft",
  "reqwest",
  "reqwest_cookie_store",
  "serde",

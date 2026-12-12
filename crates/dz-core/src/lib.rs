@@ -1566,6 +1566,16 @@ impl Actor {
     }
 
     async fn resolve(&mut self, id: i64) -> Result<Resolved, ResolveError> {
+        if let Some(local) = self.offline.as_ref().and_then(|store| store.local(id)) {
+            self.infos.insert(id, local.info.clone());
+            // Format pour le rapport d'écoute : sans lui, un titre téléchargé n'était jamais compté (voir `track_listen`).
+            // Épisode de podcast : jamais compté chez Deezer, téléchargé ou non.
+            if !dz_api::is_episode(id) {
+                self.remember_format(id, offline_format(local.info.quality.as_deref(), &local.ext));
+            }
+            let file = std::fs::File::open(local.path)?;
+            return Ok(Resolved { src: Box::new(file), ext: Some(local.ext), info: local.info, preview: false, cancel: None });
+        }
         // Épisode de podcast : un simple fichier chez l'hébergeur du podcast, non chiffré. Pas d'écoute comptée chez Deezer
         // (aucun format retenu, voir `track_listen`) : ce n'est pas un titre.
         if dz_api::is_episode(id) {
@@ -1575,20 +1585,13 @@ impl Actor {
                 Some(info) => info.clone(),
                 None => self.api.episode_info(id).await?,
             };
-            let ext = url.split(['?', '#']).next().and_then(|u| u.rsplit_once('.')).map(|(_, e)| e.to_lowercase()).filter(|e| e.len() <= 4);
+            let ext = dz_api::episode_ext(&url);
             info.quality = Some(ext.as_deref().unwrap_or("mp3").to_uppercase());
             self.infos.insert(id, info.clone());
             let reader = StreamReader::spawn(&Handle::current(), self.api.http().clone(), url, Arc::new(Passthrough));
             let cancel = Some(reader.cancel_handle());
             let src: Box<dyn MediaSource> = if cuts.is_empty() { Box::new(reader) } else { Box::new(Spliced::new(reader, cuts)) };
             return Ok(Resolved { src, ext: ext.or(Some("mp3".into())), info, preview: false, cancel });
-        }
-        if let Some(local) = self.offline.as_ref().and_then(|store| store.local(id)) {
-            self.infos.insert(id, local.info.clone());
-            // Format pour le rapport d'écoute : sans lui, un titre téléchargé n'était jamais compté (voir `track_listen`).
-            self.remember_format(id, offline_format(local.info.quality.as_deref(), &local.ext));
-            let file = std::fs::File::open(local.path)?;
-            return Ok(Resolved { src: Box::new(file), ext: Some(local.ext), info: local.info, preview: false, cancel: None });
         }
         // Jeton gardé en mémoire depuis une lecture précédente : il peut avoir expiré (environ 24 h).
         let cached = self.infos.get(&id).filter(|i| i.track_token.is_some()).cloned();

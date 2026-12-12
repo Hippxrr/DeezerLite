@@ -1579,31 +1579,47 @@ impl DeezerClient {
         Ok(())
     }
 
-    /// Ajoute un titre à une playlist de l'utilisateur.
-    pub async fn playlist_add(&self, playlist_id: u64, track_id: i64) -> Result<()> {
+    /// Ajoute des titres à la fin d'une playlist de l'utilisateur, dans l'ordre donné. Plusieurs titres refusés parce que
+    /// certains y sont déjà : seuls ceux qui manquent sont envoyés.
+    pub async fn playlist_add(&self, playlist_id: u64, track_ids: &[i64]) -> Result<()> {
+        let add = |ids: Vec<i64>| async move {
+            let body = json!({ "playlist_id": playlist_id.to_string(), "songs": playlist_songs(&ids), "offset": -1 });
+            self.gw::<Value>("playlist.addSongs", &body).await.map(|_| ())
+        };
+        match add(track_ids.to_vec()).await {
+            Err(DeezerError::Gateway(g)) if track_ids.len() > 1 => {
+                let there: std::collections::HashSet<i64> = self.collection("playlist", playlist_id).await?.tracks.iter().map(|t| t.id).collect();
+                let missing: Vec<i64> = track_ids.iter().copied().filter(|id| !there.contains(id)).collect();
+                // Aucun n'y est, ou tous : le refus vient d'ailleurs, ou il n'y a rien à ajouter.
+                if missing.is_empty() || missing.len() == track_ids.len() { Err(DeezerError::Gateway(g)) } else { add(missing).await }
+            }
+            done => done,
+        }
+    }
+
+    /// Retire des titres d'une playlist de l'utilisateur.
+    pub async fn playlist_remove(&self, playlist_id: u64, track_ids: &[i64]) -> Result<()> {
         let _: Value = self
-            .gw(
-                "playlist.addSongs",
-                &json!({ "playlist_id": playlist_id.to_string(), "songs": [[track_id.to_string(), 0]], "offset": -1 }),
-            )
+            .gw("playlist.deleteSongs", &json!({ "playlist_id": playlist_id.to_string(), "songs": playlist_songs(track_ids) }))
             .await?;
         Ok(())
     }
 
-    /// Retire un titre d'une playlist de l'utilisateur.
-    pub async fn playlist_remove(&self, playlist_id: u64, track_id: i64) -> Result<()> {
-        let _: Value = self
-            .gw("playlist.deleteSongs", &json!({ "playlist_id": playlist_id.to_string(), "songs": [[track_id.to_string(), 0]] }))
-            .await?;
-        Ok(())
+    /// Range une de ses playlists dans cet ordre. Relue juste avant : un titre retiré entre-temps depuis un autre appareil
+    /// n'est pas renvoyé à Deezer. Un titre ajouté entre-temps reste (vérifié : Deezer garde ceux absents de la liste).
+    pub async fn playlist_reorder(&self, playlist_id: u64, track_ids: &[i64]) -> Result<()> {
+        let there: std::collections::HashSet<i64> = self.collection("playlist", playlist_id).await?.tracks.iter().map(|t| t.id).collect();
+        let order: Vec<String> = track_ids.iter().filter(|id| there.contains(id)).map(i64::to_string).collect();
+        let done: Value = self.gw("playlist.updateOrder", &json!({ "playlist_id": playlist_id.to_string(), "position": 0, "order": order })).await?;
+        // Deezer répond « true » : autre chose, l'ordre n'a pas changé, la page doit remettre l'ancien.
+        if done == Value::Bool(true) { Ok(()) } else { Err(DeezerError::EmptyResults) }
     }
 
     /// Crée une playlist, publique ou privée, contenant éventuellement des titres ; renvoie son identifiant.
     pub async fn playlist_create(&self, title: &str, public: bool, track_ids: &[i64]) -> Result<u64> {
-        let songs: Vec<Value> = track_ids.iter().map(|id| json!([id.to_string(), 0])).collect();
         let status = if public { 0 } else { 1 };
         let r: Value = self
-            .gw("playlist.create", &json!({ "title": title, "description": "", "status": status, "songs": songs }))
+            .gw("playlist.create", &json!({ "title": title, "description": "", "status": status, "songs": playlist_songs(track_ids) }))
             .await?;
         let id = match &r {
             Value::Number(n) => n.as_u64().unwrap_or(0),
@@ -1642,6 +1658,11 @@ impl DeezerClient {
         let _: Value = self.gw(method, &Value::Object(body)).await?;
         Ok(())
     }
+}
+
+/// Titres dans la forme attendue par Deezer (`playlist.create`, `addSongs`, `deleteSongs`).
+fn playlist_songs(ids: &[i64]) -> Vec<Value> {
+    ids.iter().map(|id| json!([id.to_string(), 0])).collect()
 }
 
 #[cfg(test)]

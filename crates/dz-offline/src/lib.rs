@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dz_api::{DeezerClient, ListenContext, TrackInfo};
-use dz_stream::{ChunkDecryptor, Passthrough, CHUNK};
+use dz_stream::{ChunkDecryptor, Passthrough, Spliced, CHUNK};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
@@ -60,6 +60,9 @@ pub struct PendingDownload {
     /// Demandé pour lui-même, hors de toute collection téléchargée (voir `OfflineTrack::pinned`).
     #[serde(default)]
     pub pinned: bool,
+    /// Épisode de podcast : plages d'octets des pubs insérées par son hébergeur, retirées à l'enregistrement.
+    #[serde(default)]
+    pub cuts: Vec<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -659,6 +662,9 @@ impl OfflineStore {
     /// Paroles à (re)demander : jamais gardées (ou fichier abîmé), ou sans paroles synchronisées et vérifiées il y a
     /// plus d'un mois.
     fn lyrics_due(&self, id: i64) -> bool {
+        if dz_api::is_episode(id) {
+            return false; // un épisode de podcast n'a pas de paroles
+        }
         let Ok(bytes) = std::fs::read(lyrics_path(&self.root, id)) else { return true };
         let Ok(file) = serde_json::from_slice::<LyricsFile>(&bytes) else { return true };
         !file.lyrics.is_some_and(|l| l.synced) && file.checked + LYRICS_RECHECK_DAYS <= today()
@@ -1399,9 +1405,10 @@ pub async fn store_collection_removing(
 
 /// Copie déchiffrée d'un fichier téléchargé par iOS. Synchrone : appelée dans `spawn_blocking`, pour que le
 /// déchiffrement (gourmand en CPU) n'occupe pas les deux threads du runtime partagés avec le lecteur.
-fn decrypt_file(source: &Path, part: &Path, dec: &dyn ChunkDecryptor) -> Result<u64, DownloadError> {
+/// `cuts` : plages d'octets du fichier reçu à ne pas garder (pubs d'un épisode de podcast).
+fn decrypt_file(source: &Path, part: &Path, dec: &dyn ChunkDecryptor, cuts: Vec<(u64, u64)>) -> Result<u64, DownloadError> {
     use std::io::{Read as _, Write as _};
-    let mut input = std::fs::File::open(source)?;
+    let mut input = Spliced::new(std::fs::File::open(source)?, cuts);
     let mut output = std::io::BufWriter::new(std::fs::File::create(part)?);
     let mut buffer = vec![0u8; CHUNK * 64];
     let mut tail: Vec<u8> = Vec::with_capacity(CHUNK * 65);
@@ -1443,7 +1450,7 @@ pub async fn import_download(
     pending: PendingDownload,
     source: PathBuf,
 ) -> Result<OfflineTrack, DownloadError> {
-    let PendingDownload { info, stream_id, ext, encrypted, .. } = pending;
+    let PendingDownload { info, stream_id, ext, encrypted, cuts, .. } = pending;
     let id = info.id;
     let dec: Arc<dyn ChunkDecryptor> = if encrypted { dz_decrypt::decryptor(stream_id) } else { Arc::new(Passthrough) };
     let part = store.root.join("audio").join(format!("{id}.part"));
@@ -1454,8 +1461,14 @@ pub async fn import_download(
     let kept = previous.as_ref().map(|p| audio_path(&store.root, id, &p.ext));
     let aside = store.root.join("audio").join(format!("{id}.old"));
 
+    // Épisode dont une pub est retirée au début : la coupe peut laisser quelques octets avant le premier son, que le
+    // lecteur saute. C'est donc le fichier reçu qui est vérifié, pas le résultat.
+    if !cuts.is_empty() && !valid_audio(&source, &ext).await? {
+        return Err(DownloadError::InvalidAudio);
+    }
+    let spliced = !cuts.is_empty();
     let blocking_part = part.clone();
-    let result = tokio::task::spawn_blocking(move || decrypt_file(&source, &blocking_part, dec.as_ref()))
+    let result = tokio::task::spawn_blocking(move || decrypt_file(&source, &blocking_part, dec.as_ref(), cuts))
         .await
         .map_err(|error| DownloadError::Io(io::Error::other(error)))
         .and_then(|result| result);
@@ -1466,7 +1479,7 @@ pub async fn import_download(
             return Err(error);
         }
     };
-    if !valid_audio(&part, &ext).await? {
+    if !spliced && !valid_audio(&part, &ext).await? {
         let _ = tokio::fs::remove_file(&part).await;
         return Err(DownloadError::InvalidAudio);
     }
@@ -1863,11 +1876,12 @@ async fn download_image(api: &DeezerClient, root: &Path, url: &str, relative: Pa
 }
 
 async fn valid_audio(path: &Path, ext: &str) -> io::Result<bool> {
-    let mut header = [0; 4];
+    let mut header = [0; 8];
     let count = tokio::fs::File::open(path).await?.read(&mut header).await?;
     Ok(match ext {
-        "flac" => count == header.len() && &header == b"fLaC",
-        _ => count >= 3 && (&header[..3] == b"ID3" || header[0] == 0xff && header[1] & 0xe0 == 0xe0),
+        "flac" => count >= 4 && &header[..4] == b"fLaC",
+        // MP3, ou M4A (épisodes de podcast).
+        _ => count >= 3 && (&header[..3] == b"ID3" || header[0] == 0xff && header[1] & 0xe0 == 0xe0 || &header[4..] == b"ftyp"),
     })
 }
 
@@ -1981,7 +1995,7 @@ mod tests {
         let mut info = info(42);
         info.cover_url = None;
         info.track_token = None;
-        let pending = PendingDownload { info, url: "https://example.test/audio".into(), stream_id: 42, ext: "mp3".into(), encrypted: false, pinned: false };
+        let pending = PendingDownload { info, url: "https://example.test/audio".into(), stream_id: 42, ext: "mp3".into(), encrypted: false, pinned: false, cuts: vec![] };
         (pending, source, bytes)
     }
 
@@ -2266,7 +2280,7 @@ mod tests {
         let second = OfflineCollection::new("loved".into(), 0, false, "Titres aimés".into(), String::new(), None, vec![1, 4]);
         store_collection(api(), store.clone(), second).await.unwrap();
         for id in [1, 2] {
-            store.save_pending(PendingDownload { info: info(id), url: String::new(), stream_id: id, ext: "mp3".into(), encrypted: false, pinned: false }).unwrap();
+            store.save_pending(PendingDownload { info: info(id), url: String::new(), stream_id: id, ext: "mp3".into(), encrypted: false, pinned: false, cuts: vec![] }).unwrap();
         }
         let removed = store.remove_collection("playlist", 10).unwrap();
         assert_eq!(removed, vec![3, 2]);
@@ -2307,7 +2321,7 @@ mod tests {
     fn a_track_requested_alone_stays_pinned_when_its_address_is_renewed() {
         let root = root("pinned-pending");
         let store = OfflineStore::open(root.clone()).unwrap();
-        let job = |pinned| PendingDownload { info: info(8), url: String::new(), stream_id: 8, ext: "mp3".into(), encrypted: false, pinned };
+        let job = |pinned| PendingDownload { info: info(8), url: String::new(), stream_id: 8, ext: "mp3".into(), encrypted: false, pinned, cuts: vec![] };
         store.save_pending(job(true)).unwrap();
         store.save_pending(job(false)).unwrap();
         assert!(store.pending(8).unwrap().pinned);
@@ -2856,7 +2870,7 @@ mod tests {
         let mut info = info(42);
         info.cover_url = None;
         info.track_token = None;
-        let pending = PendingDownload { info, url: "https://example.test/audio".into(), stream_id: 42, ext: "mp3".into(), encrypted: false, pinned: false };
+        let pending = PendingDownload { info, url: "https://example.test/audio".into(), stream_id: 42, ext: "mp3".into(), encrypted: false, pinned: false, cuts: vec![] };
         store.save_pending(pending.clone()).unwrap();
 
         let result = import_download(Arc::new(DeezerClient::new().unwrap()), store.clone(), pending, source).await;
@@ -2886,7 +2900,7 @@ mod tests {
         let bytes: Vec<u8> = (0..CHUNK * 130 + 17).map(|n| (n % 251) as u8).collect();
         std::fs::write(&source, &bytes).unwrap();
 
-        let written = decrypt_file(&source, &part, &XorIndex).unwrap();
+        let written = decrypt_file(&source, &part, &XorIndex, vec![]).unwrap();
         assert_eq!(written, bytes.len() as u64);
         let out = std::fs::read(&part).unwrap();
         let full = bytes.len() / CHUNK * CHUNK;
@@ -2905,6 +2919,25 @@ mod tests {
         import_download(Arc::new(DeezerClient::new().unwrap()), store.clone(), pending, source).await.unwrap();
         assert_eq!(std::fs::read(store.local(42).unwrap().path).unwrap(), bytes);
         assert!(store.pending(42).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Épisode de podcast téléchargé : ses pubs ne sont pas dans le fichier gardé, et aucune parole ne lui est demandée.
+    #[tokio::test]
+    async fn an_episode_is_saved_without_its_ads() {
+        let root = root("episode");
+        let store = OfflineStore::open(root.clone()).unwrap();
+        let (mut pending, source, bytes) = native_pending(&root);
+        let id = dz_api::EPISODE_BASE + 42;
+        pending.info.id = id;
+        pending.cuts = vec![(10, 12), (14, 20)];
+        store.save_pending(pending.clone()).unwrap();
+
+        let entry = import_download(Arc::new(DeezerClient::new().unwrap()), store.clone(), pending, source).await.unwrap();
+        let kept = [&bytes[..10], &bytes[12..14], &bytes[20..]].concat();
+        assert_eq!(std::fs::read(store.local(id).unwrap().path).unwrap(), kept);
+        assert_eq!(entry.bytes, kept.len() as u64);
+        assert!(!store.lyrics_due(id) && store.lyrics_due(42));
         std::fs::remove_dir_all(root).unwrap();
     }
 
