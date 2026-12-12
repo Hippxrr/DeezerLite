@@ -21,7 +21,7 @@ private struct RecognizeView: View {
     private enum Step {
         case listening
         case found(Track)
-        /// Reconnue, mais pas trouvée chez Deezer.
+        /// Reconnue, mais pas trouvée (ou plus disponible) chez Deezer.
         case named(title: String, artist: String)
         case nothing
         case failed(String)
@@ -62,7 +62,8 @@ private struct RecognizeView: View {
         .task(id: round) { await listen() }
         .onDisappear {
             Microphone.stop()
-            if paused, !player.isPlaying, !player.loading { player.resume() }
+            // Session Deezer expirée entre-temps : plus rien à relancer (le son d'une autre app serait coupé pour rien).
+            if paused, player.hasTrack, !player.isPlaying, !player.loading { player.resume() }
         }
     }
 
@@ -179,6 +180,7 @@ private struct RecognizeView: View {
             switch error {
             case Microphone.Failure.denied: step = .denied
             case Microphone.Failure.unavailable: step = .failed(tr("Le micro est déjà utilisé, par un appel peut-être."))
+            case CoreError.SessionExpired: step = .failed(player.describe(error)) // ramène à l'écran de connexion
             case CoreError.Busy: step = .failed(tr("Trop de recherches à la suite. Réessaie dans quelques minutes."))
             default: step = .failed(tr("Recherche impossible pour l'instant. Vérifie ta connexion."))
             }
@@ -187,7 +189,8 @@ private struct RecognizeView: View {
 
     private func show(_ found: Recognized) {
         withAnimation(.easeOut(duration: 0.2)) {
-            if let track = found.track {
+            // Au catalogue mais retiré, et pas téléchargé : comme absent. Avant, « Lecture » restait grisé, sans rien à enregistrer.
+            if let track = found.track, !player.blocked(track) {
                 step = .found(track)
                 player.remember(.track(track)) // retrouvée plus tard dans les récents de la Recherche
             } else {
