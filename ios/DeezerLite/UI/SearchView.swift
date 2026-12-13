@@ -352,6 +352,7 @@ private struct TopArtist: View {
             // sautaient), et était redemandée à Deezer.
             guard latestOf != card.id else { return }
             latest = nil
+            latestOf = nil // autre artiste entre-temps : redemandée. Avant, revenu au premier, sa sortie ne s'affichait plus
             async let page = player.detail(.detail(kind: "artist", id: card.id, title: card.title), force: false)
             let found = await player.artistLatest(card.id)
             guard !Task.isCancelled else { return } // un autre artiste entre-temps
