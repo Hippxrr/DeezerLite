@@ -19,6 +19,7 @@ enum Translations {
         "réponse gateway sans `results`": ("empty reply from Deezer", "respuesta vacía de Deezer"),
         "aucune source média disponible pour ce titre (droits/format/DRM)": ("No playable version of this track (rights, format or DRM)", "Ninguna versión reproducible de esta canción (derechos, formato o DRM)"),
         "licence de lecture refusée par Deezer (session à renouveler)": ("Playback licence refused by Deezer (session to renew)", "Licencia de reproducción rechazada por Deezer (hay que renovar la sesión)"),
+        "Titre indisponible sur Deezer, passage au suivant": ("Track unavailable on Deezer, playing the next one", "Canción no disponible en Deezer, se pasa a la siguiente"),
         "Deezer a refusé ce titre": ("Deezer refused this track", "Deezer rechazó esta canción"),
         "Deezer a refusé": ("Deezer refused", "Deezer rechazó la petición"),
         "Deezer a refusé la modification": ("Deezer refused the change", "Deezer rechazó el cambio"),

@@ -152,6 +152,18 @@ enum ResolveError {
     Encrypted(Cipher),
 }
 
+impl ResolveError {
+    /// Refus propre au titre (retiré, droits, pays) : le suivant peut se lire. Réseau, session ou licence en cause : non, il
+    /// échouerait pareil.
+    fn is_refusal(&self) -> bool {
+        use dz_api::DeezerError::{EmptyResults, MediaRefused, NoMediaSource};
+        matches!(self, ResolveError::Api(NoMediaSource | MediaRefused(_) | EmptyResults))
+    }
+}
+
+/// Titres refusés sautés à la suite, au plus : un refus de tout le compte ne fait pas défiler la file entière.
+const MAX_SKIPS: usize = 5;
+
 #[derive(Clone)]
 pub struct PlayerHandle {
     tx: mpsc::Sender<PlayerCmd>,
@@ -258,6 +270,7 @@ pub fn spawn_player(
         cmd_tx, flow: false, flow_fetching: false,
         api, decryptors, offline, engine, events, changed, snap: snapshot,
         quality: Quality::Flac, shuffle: false, repeat: RepeatMode::Off, original: Vec::new(), rng: seed(), prefetched_idx: None, retries: 0, recover_at: None, queue: Vec::new(), index: 0, infos: HashMap::new(), prefetched: None, enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(), covers_checked: std::collections::HashSet::new(),
+        skipped: 0,
         formats: HashMap::new(), listen: None, restart: false, reload_id: None, loading: None, resume_at: HashMap::new(), end_listen: false, no_listen_for: None, streams: Vec::new(),
         context: None, added: std::collections::HashSet::new(),
     };
@@ -304,6 +317,8 @@ struct Actor {
     listen: Option<Listen>,
     /// Le titre audible recommence (répétition, retour au début) : c'est une nouvelle écoute.
     restart: bool,
+    /// Titres refusés sautés par le dernier chargement (voir `play_current`).
+    skipped: usize,
     /// Titre rechargé à la même position (coupure réseau, changement de qualité) : la même écoute continue.
     reload_id: Option<i64>,
     /// Titre confié au moteur et pas encore audible : le départ d'un autre titre, remplacé pendant son ouverture, est ignoré.
@@ -630,6 +645,7 @@ impl Actor {
                 _ = tokio::time::sleep_until(next_tick) => {
                     // Relance après coupure : abandonnée si une demande de lecture arrive (voir `run_event`).
                     let mut waiting = Vec::new();
+                    self.skipped = 0;
                     let replaced = race(self.maybe_recover(), &mut rx, &mut waiting).await;
                     if !self.after_race(replaced, waiting, &mut rx).await {
                         return;
@@ -806,10 +822,9 @@ impl Actor {
                 return true;
             }
             let mut later = Vec::new();
+            self.skipped = 0;
             let replaced = race(self.on_cmd(cmd), rx, &mut later).await;
-            for c in later {
-                self.on_cmd(c).await;
-            }
+            self.run_later(later).await;
             match replaced {
                 None => return true,
                 Some(None) => return false,
@@ -822,16 +837,26 @@ impl Actor {
     /// peut être lent sur réseau faible. Une demande de lecture arrivée pendant ce temps l'abandonne et passe tout de suite.
     /// Avant, elle attendait la fin du rechargement (jusqu'à ~1 min). Faux : canal fermé.
     async fn run_event(&mut self, ev: EngineEvent, rx: &mut mpsc::Receiver<PlayerCmd>) -> bool {
+        self.skipped = 0;
         let mut later = Vec::new();
         let replaced = race(self.on_engine(ev), rx, &mut later).await;
         self.after_race(replaced, later, rx).await
     }
 
-    /// Suite de `race` : commandes gardées pour après, puis la demande de lecture qui a interrompu. Faux : canal fermé.
-    async fn after_race(&mut self, replaced: Option<Option<PlayerCmd>>, later: Vec<PlayerCmd>, rx: &mut mpsc::Receiver<PlayerCmd>) -> bool {
+    /// Commandes arrivées pendant un chargement. Le titre chargé a été sauté : une position demandée (reprise au lancement)
+    /// était pour lui, le suivant part de son début.
+    async fn run_later(&mut self, mut later: Vec<PlayerCmd>) {
+        if self.skipped > 0 {
+            later.retain(|c| !matches!(c, PlayerCmd::Seek { .. }));
+        }
         for c in later {
             self.on_cmd(c).await;
         }
+    }
+
+    /// Suite de `race` : commandes gardées pour après, puis la demande de lecture qui a interrompu. Faux : canal fermé.
+    async fn after_race(&mut self, replaced: Option<Option<PlayerCmd>>, later: Vec<PlayerCmd>, rx: &mut mpsc::Receiver<PlayerCmd>) -> bool {
+        self.run_later(later).await;
         match replaced {
             None => true,
             Some(None) => false,
@@ -1505,8 +1530,53 @@ impl Actor {
         }
     }
 
+    /// Lance le titre de la file. Refusé par Deezer : le suivant. Avant, la musique s'arrêtait dessus jusqu'à un appui sur
+    /// « suivant ».
     async fn play_current(&mut self) {
-        let Some(&id) = self.queue.get(self.index) else { return };
+        self.skipped = 0;
+        while let Some(next) = self.load_current().await {
+            self.skipped += 1;
+            self.error("Titre indisponible sur Deezer, passage au suivant");
+            self.index = next;
+            self.emit_index();
+        }
+    }
+
+    /// Titre à essayer à la place de celui de la file, que Deezer refuse.
+    fn after_refusal(&self) -> Option<usize> {
+        let (len, all) = (self.queue.len(), self.repeat == RepeatMode::All);
+        let after = |i: usize| if i < len { Some(i) } else { all.then_some(i % len) };
+        // Rechargement du titre entendu (coupure, saut, qualité) : sa position serait appliquée au suivant.
+        if self.skipped >= MAX_SKIPS || self.reload_id.is_some() && self.reload_id == self.queue.get(self.index).copied() {
+            return None;
+        }
+        // Un titre de la file joue encore : sauté seulement en avançant (« suivant »). Un titre choisi plus loin, ou
+        // « précédent » : la lecture en cours continue, comme avant.
+        if let Some(pos) = self.still_playing() {
+            if after(pos + 1 + self.skipped) != Some(self.index) {
+                return None;
+            }
+        }
+        after(self.index + 1).filter(|&i| i != self.index)
+    }
+
+    /// Place dans la file du titre qu'on entend encore, s'il n'est pas celui demandé.
+    fn still_playing(&self) -> Option<usize> {
+        let sh = &self.engine.shared;
+        let playing = sh.current_id.load(Ordering::Relaxed);
+        if playing == 0 || Some(&playing) == self.queue.get(self.index) || sh.idle.load(Ordering::Relaxed) {
+            return None;
+        }
+        // Titre deux fois dans la file : la copie d'où l'on avance (« suivant »), sinon la première. Avant, toujours la
+        // première : suivant raté, la file repartait de là.
+        let (len, back) = (self.queue.len(), self.skipped + 1);
+        let before = (self.index + len * back).checked_sub(back)? % len.max(1);
+        if self.queue.get(before) == Some(&playing) { Some(before) } else { self.queue.iter().position(|&q| q == playing) }
+    }
+
+    /// Charge le titre de la file. Refusé par Deezer : la place du titre à essayer à la place (voir `after_refusal`).
+    async fn load_current(&mut self) -> Option<usize> {
+        let &id = self.queue.get(self.index)?;
         // Relance après coupure encore prévue (précédent, lecture, suivant pendant l'attente) : ce chargement la remplace.
         // Avant, elle rechargeait le titre une 2e fois, à la position d'avant la coupure (précédent → retour à 2:05).
         self.recover_at = None;
@@ -1530,6 +1600,9 @@ impl Actor {
                 }
             }
             Err(e) => {
+                if let Some(next) = e.is_refusal().then(|| self.after_refusal()).flatten() {
+                    return Some(next);
+                }
                 // Erreur annoncée avant le retour au titre qui joue : l'app oublie alors le titre demandé, puis affiche
                 // celui qu'on entend. Avant, annoncée après : l'app (iPhone) attendait encore le titre demandé, ignorait
                 // le retour, et gardait le nom et la pochette du titre raté pendant que l'ancien continuait.
@@ -1543,8 +1616,7 @@ impl Actor {
                 // Titre fini ou lâché par le moteur (`idle`) : il ne joue plus, la file reste sur le titre demandé. Avant, elle
                 // revenait sur lui : réseau coupé à la fin d'un titre, un appui sur lecture rejouait l'ancien depuis le début.
                 let idle = self.engine.shared.idle.load(Ordering::Relaxed);
-                let back = (playing != 0 && playing != id && !idle).then(|| self.queue.iter().position(|&q| q == playing)).flatten();
-                if let Some(pos) = back {
+                if let Some(pos) = self.still_playing() {
                     self.index = pos;
                     self.emit_index();
                     if let Some(info) = self.infos.get(&playing) {
@@ -1568,9 +1640,14 @@ impl Actor {
                     // Avant, l'ancien son continuait derrière la pochette du titre qui ne s'était pas lancé.
                     self.engine.stop();
                     let _ = self.events.send(CoreEvent::Stopped);
+                    // Titres sautés : l'interface ne connaît pas celui-ci.
+                    if let Some(info) = self.infos.get(&id).filter(|_| self.skipped > 0) {
+                        let _ = self.events.send(CoreEvent::TrackUpdated(info.clone()));
+                    }
                 }
             }
         }
+        None
     }
 
     /// Garde le format d'un titre pour son rapport d'écoute. Au-delà de 500 titres, la table est vidée sauf le titre
@@ -1585,6 +1662,10 @@ impl Actor {
     }
 
     async fn resolve(&mut self, id: i64) -> Result<Resolved, ResolveError> {
+        #[cfg(test)]
+        if tests::REFUSED.contains(&id) {
+            return Err(dz_api::DeezerError::NoMediaSource.into());
+        }
         if let Some(local) = self.offline.as_ref().and_then(|store| store.local(id)) {
             self.infos.insert(id, local.info.clone());
             // Format pour le rapport d'écoute : sans lui, un titre téléchargé n'était jamais compté (voir `track_listen`).
@@ -1998,6 +2079,7 @@ mod tests {
             formats: HashMap::new(),
             listen: None,
             restart: false,
+            skipped: 0,
             reload_id: None,
             loading: None,
             resume_at: HashMap::new(),
@@ -2032,6 +2114,78 @@ mod tests {
         a.index = 0;
         a.repeat = RepeatMode::Off;
         assert_eq!(a.next_index(), Some(1));
+    }
+
+    /// Titres que `resolve` refuse dans les tests, comme Deezer (aucun réseau ici : les autres échouent par le réseau).
+    pub const REFUSED: std::ops::RangeInclusive<i64> = -499..=-400;
+
+    /// File lue après l'échec : place, et nombre de titres sautés.
+    async fn skips(a: &mut Actor) -> (usize, usize) {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        a.events = tx;
+        a.play_current().await;
+        let skipped = std::iter::from_fn(|| rx.try_recv().ok()).filter(|e| matches!(e, CoreEvent::Error(m) if m.starts_with("Titre indisponible"))).count();
+        (a.index, skipped)
+    }
+
+    /// Titre refusé par Deezer : la file passe au suivant ; une erreur de réseau (-1), elle, l'arrête.
+    #[tokio::test]
+    async fn a_refused_track_is_skipped() {
+        assert_eq!(skips(&mut actor(vec![-400, -401, -1, -2], 0)).await, (2, 2));
+        // Fin de file : arrêt sur le dernier ; « Répéter tout » : retour au début ; file d'un seul titre : aucun saut.
+        assert_eq!(skips(&mut actor(vec![-1, -400], 1)).await, (1, 0));
+        let mut a = actor(vec![-1, -400], 1);
+        a.repeat = RepeatMode::All;
+        assert_eq!(skips(&mut a).await, (0, 1));
+        let mut a = actor(vec![-400], 0);
+        a.repeat = RepeatMode::All;
+        assert_eq!(skips(&mut a).await, (0, 0));
+        // Tout est refusé : arrêt après quelques titres.
+        assert_eq!(skips(&mut actor((400..420).map(|i| -i).collect(), 0)).await, (MAX_SKIPS, MAX_SKIPS));
+        // Rechargement à une position : jamais le suivant, il démarrerait à cette position.
+        let mut a = actor(vec![-400, -1], 0);
+        a.reload_id = Some(-400);
+        assert_eq!(skips(&mut a).await, (0, 0));
+    }
+
+    /// Reprise au lancement sur un titre refusé : sa position n'est pas donnée au suivant.
+    #[tokio::test]
+    async fn a_position_asked_for_a_skipped_track_is_dropped() {
+        for (first, kept) in [(-400, 0), (-1, 60_000)] {
+            let mut a = actor(vec![], 0);
+            let (tx, mut rx) = mpsc::channel(4);
+            tx.send(PlayerCmd::Seek { ms: 60_000 }).await.unwrap();
+            let play = PlayerCmd::PlayQueue { tracks: vec![track(first), track(-2)], index: 0, context: None };
+            a.run_cmd(play, &mut rx).await;
+            while let Ok(c) = rx.try_recv() {
+                a.on_cmd(c).await;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(a.engine.shared.position_ms.load(Ordering::Relaxed), kept, "{first}");
+        }
+    }
+
+    /// Un titre joue encore : « suivant » saute les titres refusés, un titre choisi plus loin ou avant laisse la lecture.
+    #[tokio::test]
+    async fn a_refused_track_is_skipped_only_when_moving_forward() {
+        let playing = |index| {
+            let a = actor(vec![-402, -1, -400, -401, -2, -403, -3], index);
+            a.engine.shared.current_id.store(-1, Ordering::Relaxed);
+            a.engine.shared.idle.store(false, Ordering::Relaxed);
+            a
+        };
+        // Arrivé sur -2 (réseau absent dans le test) : retour au titre entendu, après deux sauts.
+        assert_eq!(skips(&mut playing(2)).await, (1, 2));
+        assert_eq!(skips(&mut playing(5)).await, (1, 0));
+        assert_eq!(skips(&mut playing(0)).await, (1, 0));
+        // Titre entendu (-1) deux fois dans la file : c'est la copie juste avant qui compte, pas la première.
+        let mut a = playing(4);
+        a.queue = vec![-1, -3, -4, -1, -400, -2];
+        assert_eq!(skips(&mut a).await, (3, 1));
+        let mut a = playing(0);
+        a.queue = vec![-400, -1, -2, -1];
+        a.repeat = RepeatMode::All;
+        assert_eq!(skips(&mut a).await.1, 1);
     }
 
     /// Réseau coupé à la fin d'un titre : la file reste sur le suivant, pas sur celui qui vient de finir.
