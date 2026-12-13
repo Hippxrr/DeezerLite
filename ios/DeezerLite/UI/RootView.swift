@@ -158,6 +158,7 @@ struct RootView: View {
         .onChange(of: phase) { _, now in
             if now == .active { ThemeStore.applyStyle(ThemeStore.shared.appearance.style) } else { QuickAction.publish(player) }
         }
+        .modifier(UpdateNotice()) // nouvelle version sur GitHub, sous l'animation de lancement
         .tint(Theme.accent)
         .toastOverlay()
         .overlay {

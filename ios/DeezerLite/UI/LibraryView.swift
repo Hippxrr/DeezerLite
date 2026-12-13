@@ -376,6 +376,7 @@ struct SettingsView: View {
     @Environment(Player.self) private var player
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
+    @Environment(\.openURL) private var openURL
     @State private var showBleedPreview = false
     @State private var confirmLogout = false
     /// Place prise par les pochettes enregistrées (relue à l'ouverture des Réglages et après effacement).
@@ -388,6 +389,7 @@ struct SettingsView: View {
     @AppStorage("tabBarSearchApart") private var tabBarSearchApart = false
     /// Onglet ouvert au lancement (voir `MainTabs.launchTab`).
     @AppStorage("startTab") private var startTab = "home"
+    @AppStorage(UpdateCheck.autoKey) private var autoUpdateCheck = true
     /// iOS 27 ou plus (« Recherche à part » n'a d'effet qu'à partir de là).
     private static var iOS27: Bool {
         if #available(iOS 27.0, *) { return true }
@@ -516,6 +518,35 @@ struct SettingsView: View {
                    detail: tr("Dans la recherche, l'accueil et la Bibliothèque"))
         }
         account
+        updates
+    }
+
+    /// Nouvelle version sur GitHub : cherchée seule une fois par jour (si allumé), ou à la demande.
+    private var updates: some View {
+        let check = UpdateCheck.shared
+        return group(tr("Mises à jour")) {
+            toggle("bell.badge", tr("Vérifier automatiquement"), $autoUpdateCheck, detail: tr("Une fois par jour, auprès de GitHub"))
+            divider
+            if let version = check.newer {
+                Button { openURL(UpdateCheck.page) } label: {
+                    row("arrow.down.app", tr("Deezer Lite %@ disponible", version)) { chevron }
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button { Task { await check.check() } } label: {
+                    row("arrow.clockwise", tr("Rechercher les mises à jour")) {
+                        switch check.state {
+                        case .checking: ProgressView()
+                        case .upToDate: Text(tr("À jour")).foregroundStyle(.secondary)
+                        case .failed: Text(tr("Pas de réponse")).foregroundStyle(.secondary)
+                        default: EmptyView()
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(check.state == .checking)
+            }
+        }
     }
 
     /// Langue de l'app : changée tout de suite, sans relancer.
