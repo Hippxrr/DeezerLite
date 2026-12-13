@@ -989,6 +989,13 @@ impl Core {
         Ok(s.map(MonthStats::from))
     }
 
+    /// Dernier mois dont le récap mensuel est prêt chez Deezer : une petite requête, sans le récap. `None` : aucun.
+    pub async fn latest_month_recap(&self) -> Result<Option<StatMonth>, CoreError> {
+        let api = self.api.clone();
+        let found = self.run(async move { api.latest_month_recap().await }).await??;
+        Ok(found.map(|(year, month)| StatMonth { year, month }))
+    }
+
     /// Récap annuel officiel de Deezer de l'année en cours, rédigé dans la langue `lang` (« fr », « en », « es »).
     /// `None` : pas de récap (Deezer ne le publie qu'en fin d'année ; les années passées ne sont plus servies).
     pub async fn year_stats(&self, lang: String) -> Result<Option<YearStats>, CoreError> {

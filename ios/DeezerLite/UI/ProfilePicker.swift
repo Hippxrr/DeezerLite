@@ -75,14 +75,18 @@ struct PageTitleBar: View {
     @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 30
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Text(title)
-                .font(.system(size: size, weight: .bold, design: .rounded))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            ProfileButton()
+        // La bulle du récap prend sa place sous la photo : posée par-dessus, la page en dessous la recouvrait.
+        VStack(alignment: .trailing, spacing: 0) {
+            HStack(alignment: .center, spacing: 12) {
+                Text(title)
+                    .font(.system(size: size, weight: .bold, design: .rounded))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                ProfileButton()
+            }
+            RecapBubble()
         }
     }
 }
@@ -90,6 +94,8 @@ struct PageTitleBar: View {
 /// Photo du profil ouvert (son initiale s'il n'en a pas) : ouvre les Réglages, comme l'engrenage avant.
 struct ProfileButton: View {
     @Environment(Player.self) private var player
+    @Environment(\.scenePhase) private var phase
+    @AppStorage(MonthRecap.autoKey) private var recapOn = true
     @State private var showSettings = false
     private let side: CGFloat = 40
 
@@ -109,10 +115,21 @@ struct ProfileButton: View {
             }
             .frame(width: 44, height: 44)
             .contentShape(Circle())
+            .overlay(alignment: .topTrailing) {
+                // Nouveau récap du mois pas encore ouvert.
+                if recapOn, MonthRecap.shared.ready != nil {
+                    Circle().fill(Theme.accent).frame(width: 12, height: 12).overlay(Circle().stroke(Theme.background, lineWidth: 2))
+                }
+            }
         }
         .buttonStyle(.pressable)
         .accessibilityLabel(tr("Réglages"))
         .sheet(isPresented: $showSettings) { SettingsView().environment(player) }
+        // Au lancement, au retour dans l'app et au changement de profil (profils chargés : session ouverte).
+        .task(id: "\(player.currentProfile?.id ?? 0)-\(phase == .active)-\(recapOn)") {
+            guard phase == .active, recapOn, player.currentProfile != nil else { return }
+            await MonthRecap.shared.refresh(player)
+        }
     }
 }
 

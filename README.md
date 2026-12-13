@@ -164,6 +164,8 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
 - **Unreleased tracks**: shown greyed out with their release date, playable once they are out.
 - **Official stats**: Deezer's monthly recap (listening time, tracks, artists, genres) as a shareable image,
   My Deezer Year (listening time, #1 artist, rankings, rhythm, genres), and the latest listens from Deezer's history.
+  A bubble under your profile photo announces a new monthly recap until you open it (one small request a day at
+  most, from the 1st to the 10th, until it's out).
 - **Family accounts**: profile picker at launch ("Who's listening?") and profile switching in settings, where
   the family and the subscription are shown.
 

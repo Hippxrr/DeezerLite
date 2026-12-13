@@ -27,7 +27,7 @@ struct MonthView: View {
     private enum Phase { case loading, empty, failed(String), ready }
 
     /// Nom du mois (1 à 12) dans la langue de l'app, avec sa majuscule.
-    private static func monthName(_ month: UInt32) -> String {
+    static func monthName(_ month: UInt32) -> String {
         let formatter = DateFormatter()
         formatter.locale = LanguageStore.shared.locale
         return formatter.standaloneMonthSymbols[Int(max(1, min(12, month))) - 1].capitalized(with: formatter.locale)
@@ -82,6 +82,8 @@ struct MonthView: View {
             guard !Task.isCancelled else { return }
             stats = s
             phase = s == nil ? .empty : .ready
+            // Dernier récap affiché : sa bulle sous la photo de profil n'a plus lieu d'être.
+            if which == nil, let s { MonthRecap.shared.seen(Int(s.year) * 100 + Int(s.month)) }
         } catch {
             guard !Task.isCancelled else { return }
             phase = .failed(player.describe(error))

@@ -60,6 +60,9 @@ mostStreamedGenres(first: 3) { genre listenedMinutes } mostStreamedPeriods(first
 query MonthStats($m: Int!, $y: Int!, $last: Boolean!) { me { usageStats { monthsPreviews(first: 24) { month year isMonthAvailable } \
 lastMonth @include(if: $last) { ...S } month(month: $m, year: $y) @skip(if: $last) { ...S } } } }";
 
+/// Mois dont le récap est prêt, sans le récap lui-même : quelques octets, pour annoncer le nouveau (voir `latest_month_recap`).
+const MONTHS_READY: &str = "query MonthsReady { me { usageStats { monthsPreviews(first: 24) { month year isMonthAvailable } } } }";
+
 /// « Mon année » : un chiffre du récap annuel, avec les mots de Deezer (« Tu as streamé pendant » / « 43 521 minutes »).
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
 pub struct YearFigure {
@@ -159,6 +162,12 @@ impl DeezerClient {
         let (y, m) = which.unwrap_or((0, 0));
         let data = self.pipe("MonthStats", MONTH_STATS, json!({ "m": m, "y": y, "last": which.is_none() })).await?;
         Ok(parse_month_stats(&data))
+    }
+
+    /// Dernier mois dont le récap est prêt (année, mois). `None` : aucun.
+    pub async fn latest_month_recap(&self) -> Result<Option<(u32, u32)>> {
+        let data = self.pipe("MonthsReady", MONTHS_READY, json!({})).await?;
+        Ok(latest_ready(&data))
     }
 
     /// Récap de l'année en cours, rédigé dans la langue `lang` (« fr », « en », « es »). `None` : pas de récap (Deezer
@@ -323,6 +332,18 @@ fn parse_year_stats(data: &Value) -> Option<YearStats> {
     (!s.figures.is_empty() || !s.top_tracks.is_empty() || !s.top_artists.is_empty()).then_some(s)
 }
 
+/// Le plus récent des mois prêts : Deezer ne garantit pas l'ordre de sa liste.
+fn latest_ready(data: &Value) -> Option<(u32, u32)> {
+    let n = |v: &Value, k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0) as u32;
+    data.pointer("/me/usageStats/monthsPreviews")?
+        .as_array()?
+        .iter()
+        .filter(|p| p.get("isMonthAvailable").and_then(Value::as_bool) == Some(true))
+        .map(|p| (n(p, "year"), n(p, "month")))
+        .filter(|&(y, m)| y > 0 && (1..=12).contains(&m))
+        .max()
+}
+
 fn parse_month_stats(data: &Value) -> Option<MonthStats> {
     let usage = data.pointer("/me/usageStats")?;
     let s = usage.get("lastMonth").filter(|v| !v.is_null()).or_else(|| usage.get("month")).filter(|v| !v.is_null())?;
@@ -454,6 +475,13 @@ mod tests {
         }, RecentListen { track_id: 7, title: "TS en texte".into(), artist: String::new(), cover_url: None, listened_at: 1799999000 }]);
         // Pas encore de récap : rien.
         assert_eq!(parse_month_stats(&json!({ "me": { "usageStats": { "monthsPreviews": [], "lastMonth": null } } })), None);
+        // Dernier mois prêt : le plus récent, quel que soit l'ordre, et pas un mois annoncé mais pas encore prêt.
+        assert_eq!(latest_ready(&v), Some((2026, 10)));
+        let across = json!({ "me": { "usageStats": { "monthsPreviews": [
+            { "month": 12, "year": 2025, "isMonthAvailable": true }, { "month": 1, "year": 2026, "isMonthAvailable": true }
+        ] } } });
+        assert_eq!(latest_ready(&across), Some((2026, 1)));
+        assert_eq!(latest_ready(&json!({ "me": { "usageStats": { "monthsPreviews": [] } } })), None);
     }
 
     #[test]

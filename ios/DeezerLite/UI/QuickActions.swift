@@ -80,7 +80,7 @@ struct QuickActionRunner: ViewModifier {
                 case .lastPlaylist:
                     if let last = player.lastPlaylist { player.requestedRoute = .detail(kind: "playlist", id: last.id, title: last.title) }
                 case .search: searchFocus += 1
-                case .downloads: player.openDownloadsPage += 1
+                case .downloads: player.openLibrarySection = .downloads
                 case .recognize:
                     // Lecteur ou Réglages encore en train de se fermer : iOS n'ouvrirait pas une fenêtre par-dessus.
                     if covered { try? await Task.sleep(for: .milliseconds(400)) }

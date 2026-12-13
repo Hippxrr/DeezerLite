@@ -390,6 +390,7 @@ struct SettingsView: View {
     /// Onglet ouvert au lancement (voir `MainTabs.launchTab`).
     @AppStorage("startTab") private var startTab = "home"
     @AppStorage(UpdateCheck.autoKey) private var autoUpdateCheck = true
+    @AppStorage(MonthRecap.autoKey) private var recapAnnounce = true
     /// iOS 27 ou plus (« Recherche à part » n'a d'effet qu'à partir de là).
     private static var iOS27: Bool {
         if #available(iOS 27.0, *) { return true }
@@ -825,6 +826,8 @@ struct SettingsView: View {
                 row("clock.arrow.circlepath", tr("Dernières écoutes")) { chevron }
             }
             .buttonStyle(.plain)
+            divider
+            toggle("chart.bar", tr("Annoncer le récap du mois"), $recapAnnounce, detail: tr("Une bulle sous ta photo quand Deezer le publie"))
         }
 
         group(tr("Stockage")) {
@@ -867,7 +870,7 @@ struct SettingsView: View {
             // (ils sont posés sous la feuille des Réglages).
             Button {
                 dismiss()
-                player.openDownloadsPage += 1
+                player.openLibrarySection = .downloads
             } label: {
                 row("arrow.down.circle", tr("Téléchargements")) {
                     Text(ByteCountFormatter.string(fromByteCount: Int64(player.downloadBytes), countStyle: .file)).foregroundStyle(.secondary)

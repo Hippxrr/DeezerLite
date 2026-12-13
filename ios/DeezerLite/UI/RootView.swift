@@ -392,13 +392,15 @@ struct MainTabs: View {
     }
     #endif
 
-    /// Réglages › Téléchargements : la Bibliothèque, puis sa page Téléchargements une fois la feuille des Réglages fermée.
-    private func showDownloadsPage() {
+    /// Réglages › Téléchargements ou bulle du récap : la Bibliothèque, puis cette page une fois la feuille des Réglages fermée.
+    private func showLibraryPage() {
+        guard let section = player.openLibrarySection else { return }
+        player.openLibrarySection = nil
         tab = 2
         UserDefaults.standard.set(2, forKey: "lastTab")
         Task {
             try? await Task.sleep(for: .milliseconds(400))
-            player.requestedSection = .downloads
+            player.requestedSection = section
         }
     }
 
@@ -422,7 +424,7 @@ struct MainTabs: View {
                 .modifier(PlaylistRename())
                 // Ici plutôt qu'avec les autres réactions plus bas : ajoutée à cette longue chaîne, elle dépassait ce que le
                 // compilateur sait vérifier.
-                .onChange(of: player.openDownloadsPage) { showDownloadsPage() }
+                .onChange(of: player.openLibrarySection) { showLibraryPage() }
                 .modifier(QuickActionRunner(tab: $tab, searchFocus: $searchFocus))
                 .modifier(RecognizeSheet())
             // Mini-lecteur posé au-dessus de la barre d'onglets, sous le grand lecteur. Il ignore le clavier :
