@@ -99,7 +99,7 @@ Good to know:
   blurred reflection) or **Tall** (down to the title, cropped at the sides). The background blur is adjustable, and an
   optional **auto crop** keeps the subject of a tall artwork in frame (found by iOS on the device, nothing is sent).
   Its background stays, blurred and darkened, when lyrics or the queue are open.
-- **Long press on the artwork**: clean view (only the artwork, title, artist and progress bar), or saving it to Photos.
+- **Long press on the artwork**: saves it to Photos (option in Settings → Appearance, off by default).
 - **Lyrics as an image**: pick up to 6 lines and share them as a card (Messages, Instagram, Photos…).
 
 ### Podcasts

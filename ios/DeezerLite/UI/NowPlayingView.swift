@@ -7,26 +7,9 @@ import SwiftUI
 @Observable
 final class SlideState {
     var dx: CGFloat = 0
-    @ObservationIgnored var axis: Axis?
-    @ObservationIgnored private var speed = FingerSpeed()
-
-    func track(_ x: CGFloat) { speed.track(x) }
-    func fingerVelocity(fallback: CGFloat) -> CGFloat { speed.velocity(fallback: fallback) }
-
-    /// Geste annulé par le système (appel, Centre de contrôle), donc sans `onEnded` : tout revient en place. Une fin
-    /// normale a déjà remis `axis` à zéro, rien à faire alors.
-    @MainActor func recover(_ done: (@MainActor () -> Void)? = nil) {
-        Task { @MainActor in
-            await Task.yield()
-            guard axis != nil else { return }
-            axis = nil
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { dx = 0 }
-            done?()
-        }
-    }
 }
 
-/// Deux dernières positions du doigt et leur moment : vitesse réelle au lâcher (carrousels, fermeture du lecteur).
+/// Deux dernières positions du doigt et leur moment : vitesse réelle au lâcher (fermeture du lecteur).
 struct FingerSpeed {
     private var samples: [(x: CGFloat, t: TimeInterval)] = []
 
@@ -49,49 +32,11 @@ struct FingerSpeed {
     }
 }
 
-/// Avance du ressort au lâcher (voir `HeadStartSpring`), réglée sur la vidéo : à 0, l'image du lâcher restait figée ;
-/// à ~20 ms, la première image allait trop loin et la suivante presque pas (un autre accroc).
-private let releaseHeadStart: TimeInterval = 0.01
-
 struct SlideOffset: ViewModifier {
     let state: SlideState
 
     func body(content: Content) -> some View {
         content.offset(x: state.dx)
-    }
-}
-
-/// Ressort doux qui part à la vitesse du doigt (`distance` = chemin restant jusqu'à l'arrivée).
-func softSpring(distance: CGFloat, velocity: CGFloat, headStart: TimeInterval = 0) -> Animation {
-    let relative = abs(distance) > 1 ? velocity / distance : 0
-    let damping: Double = 25
-    guard headStart > 0 else { return .interpolatingSpring(mass: 1, stiffness: 190, damping: damping, initialVelocity: relative) }
-    return Animation(HeadStartSpring(stiffness: 190, damping: damping, initialVelocity: relative, skip: headStart))
-}
-
-/// Ressort qui démarre `skip` secondes « en avance ». Au lâcher, le doigt a fait son dernier mouvement une image plus tôt
-/// et un ressort normal commence immobile : l'image du lâcher restait figée, un petit accroc dans l'élan. Ici, la toute
-/// première image est déjà là où l'élan l'aurait portée.
-private struct HeadStartSpring: CustomAnimation {
-    let stiffness: Double
-    let damping: Double
-    let initialVelocity: Double
-    let skip: TimeInterval
-
-    private var base: Animation {
-        .interpolatingSpring(mass: 1, stiffness: stiffness, damping: damping, initialVelocity: initialVelocity)
-    }
-
-    func animate<V: VectorArithmetic>(value: V, time: TimeInterval, context: inout AnimationContext<V>) -> V? {
-        base.animate(value: value, time: time + skip, context: &context)
-    }
-
-    func velocity<V: VectorArithmetic>(value: V, time: TimeInterval, context: AnimationContext<V>) -> V? {
-        base.velocity(value: value, time: time + skip, context: context)
-    }
-
-    func shouldMerge<V: VectorArithmetic>(previous: Animation, value: V, time: TimeInterval, context: inout AnimationContext<V>) -> Bool {
-        base.shouldMerge(previous: previous, value: value, time: time + skip, context: &context)
     }
 }
 
@@ -221,55 +166,93 @@ private struct MiniCarousel: View {
                 .modifier(SlideOffset(state: slide))
                 .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
                 .overlay {
-                    MiniPager(index: index, count: count, coverPixels: Int(cover * UIScreen.main.scale),
-                              steps: steps, slide: slide, player: player)
+                    TrackPager(index: index, count: count, coverPixels: Int(cover * UIScreen.main.scale),
+                               steps: steps, slide: slide, player: player)
                 }
         }
     }
 }
 
-/// Geste du mini-lecteur : un défilement par pages d'iOS, vide et invisible, posé sur les titres, qui suivent sa position.
-/// L'élan, le freinage et l'élastique en bout de file sont ceux du système. Avant, un geste et un ressort de l'app : au
-/// lâcher, la fin du trajet traînait, et un glissement vif dépassait la place du titre puis revenait.
-private struct MiniPager: UIViewRepresentable {
-    /// Titre au centre et longueur de la file : leur changement replace le défilement (voir `MiniPagerView.place`).
+/// Geste de la grande pochette (titre voisin, fermeture, appui long), posé au-dessus d'elle et non dedans : il reste en
+/// place quand elle part vers la vignette des paroles, et ne pèse pas sur cette animation.
+private struct CoverPager: View {
+    @Environment(Player.self) private var player
+    /// Distance entre deux pochettes.
+    let step: CGFloat
+    let coverPixels: Int
+    let steps: CarouselSteps
+    let slide: SlideState
+    let pull: PullState
+    let onPullEnd: (CGFloat, CGFloat) -> Void
+    /// Appui long : enregistre la pochette (voir `NowPlayingView.saveCover`).
+    let onLongPress: () -> Void
+
+    var body: some View {
+        TrackPager(index: steps.base(player), count: player.queue.count, coverPixels: coverPixels, steps: steps, slide: slide,
+                   player: player, cover: TrackPager.Cover(step: step, pull: pull, onPullEnd: onPullEnd, onLongPress: onLongPress))
+    }
+}
+
+/// Geste du mini-lecteur et de la grande pochette : un défilement par pages d'iOS, vide et invisible, posé sur les titres,
+/// qui suivent sa position. L'élan, le freinage et l'élastique en bout de file sont ceux du système. Avant, un geste et un
+/// ressort de l'app : au lâcher, la fin du trajet traînait, et un glissement vif dépassait la place du titre puis revenait.
+private struct TrackPager: UIViewRepresentable {
+    /// Grande pochette seulement : distance entre deux pochettes, lecteur tiré vers le bas, appui long.
+    struct Cover {
+        let step: CGFloat
+        let pull: PullState
+        /// Lâcher du lecteur tiré : distance et vitesse vers le bas.
+        let onPullEnd: (CGFloat, CGFloat) -> Void
+        let onLongPress: () -> Void
+    }
+
+    /// Titre au centre et longueur de la file : leur changement replace le défilement (voir `TrackPagerView.place`).
     let index: Int
     let count: Int
     let coverPixels: Int
     let steps: CarouselSteps
     let slide: SlideState
     let player: Player
+    /// `nil` : mini-lecteur.
+    var cover: Cover?
 
-    func makeUIView(context: Context) -> MiniPagerView { MiniPagerView(steps: steps, slide: slide, player: player) }
+    func makeUIView(context: Context) -> TrackPagerView { TrackPagerView(steps: steps, slide: slide, player: player, cover: cover) }
 
-    func updateUIView(_ view: MiniPagerView, context: Context) {
+    func updateUIView(_ view: TrackPagerView, context: Context) {
         view.coverPixels = coverPixels
+        if view.cover?.step != cover?.step { view.setNeedsLayout() }
+        view.cover = cover
         view.place()
     }
 
-    /// Mini-lecteur retiré juste après un glissement : le titre déjà arrivé n'est pas perdu.
-    static func dismantleUIView(_ view: MiniPagerView, coordinator: ()) { view.finish() }
+    /// Lecteur retiré juste après un glissement : le titre déjà arrivé n'est pas perdu.
+    static func dismantleUIView(_ view: TrackPagerView, coordinator: ()) { view.finish() }
 }
 
-private final class MiniPagerView: UIView, UIScrollViewDelegate {
-    /// Une page par titre de la file, vides. Plus large que cette vue du vide entre deux titres : ce qui dépasse à droite ne
-    /// prend pas les appuis sur lecture / pause.
-    private let scroll = UIScrollView()
+private final class TrackPagerView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+    /// Une page par titre de la file, vides. Mini-lecteur : plus large que cette vue du vide entre deux titres ; ce qui
+    /// dépasse à droite ne prend pas les appuis sur lecture / pause.
+    private let scroll: UIScrollView
     private let steps: CarouselSteps
     private let slide: SlideState
     private let player: Player
+    var cover: TrackPager.Cover?
     var coverPixels = 0
     /// Page du titre affiché au centre.
     private var shown = 0
     /// Défilement replacé par l'app : les titres ne bougent pas.
     private var placing = false
+    /// Grande pochette : lecteur tiré vers le bas.
+    private let pullPan = UIPanGestureRecognizer()
 
     private var page: CGFloat { scroll.bounds.width }
 
-    init(steps: CarouselSteps, slide: SlideState, player: Player) {
+    init(steps: CarouselSteps, slide: SlideState, player: Player, cover: TrackPager.Cover?) {
         self.steps = steps
         self.slide = slide
         self.player = player
+        self.cover = cover
+        scroll = cover == nil ? UIScrollView() : CoverScroll()
         super.init(frame: .zero)
         scroll.isPagingEnabled = true
         scroll.alwaysBounceHorizontal = true
@@ -279,33 +262,61 @@ private final class MiniPagerView: UIView, UIScrollViewDelegate {
         scroll.scrollsToTop = false // l'appui en haut de l'écran reste à la liste de la page
         scroll.delegate = self
         addSubview(scroll)
-        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        if let cover, let scroll = scroll as? CoverScroll {
+            scroll.pull = cover.pull
+            scroll.pullPan = pullPan
+            scroll.onTouchesOver = { [weak self] in self?.settleIfLeftBetween() }
+            pullPan.addTarget(self, action: #selector(pulled))
+            pullPan.maximumNumberOfTouches = 1
+            pullPan.delegate = self
+            addGestureRecognizer(pullPan)
+            let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed))
+            press.minimumPressDuration = 0.45
+            addGestureRecognizer(press)
+        } else {
+            addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) non utilisé") }
 
     @objc private func tapped() { player.showFullPlayer = true }
 
+    @objc private func pressed(_ press: UILongPressGestureRecognizer) {
+        if press.state == .began { cover?.onLongPress() }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        let size = CGSize(width: bounds.width + MiniStrip.gap, height: bounds.height)
+        let size = CGSize(width: max(cover?.step ?? bounds.width + MiniStrip.gap, 0), height: bounds.height)
         guard scroll.bounds.size != size else { return }
+        // Grande pochette pas bord à bord : page un peu moins large que l'écran, centrée.
+        let frame = CGRect(origin: CGPoint(x: cover == nil ? 0 : (bounds.width - size.width) / 2, y: 0), size: size)
+        guard scroll.bounds.width != size.width else {
+            // Hauteur seule : un glissement en cours continue.
+            placing = true
+            scroll.frame = frame
+            scroll.contentSize.height = size.height
+            placing = false
+            return
+        }
         // Largeur changée en plein glissement (barre réduite, cœur caché pour un épisode) : geste arrêté et titre posé sur
         // l'ancienne largeur. Continué, il serait relu avec la nouvelle : des dizaines de titres d'écart dans une longue file.
         if scroll.isTracking || scroll.isDragging || scroll.isDecelerating || slide.dx != 0 {
             scroll.panGestureRecognizer.isEnabled = false
             scroll.panGestureRecognizer.isEnabled = true
+            letGo()
             finish()
         }
         placing = true
-        scroll.frame = CGRect(origin: .zero, size: size)
+        scroll.frame = frame
         placing = false
         place(force: true) // un élan en cours, calculé pour l'ancienne largeur, est arrêté
     }
 
     /// Défilement mis sur le titre affiché (titre suivant, autre liste), jamais pendant un glissement : sa fin s'en charge.
     func place(force: Bool = false) {
-        guard page > MiniStrip.gap, force || !(scroll.isTracking || scroll.isDragging || scroll.isDecelerating) else { return }
+        guard page > MiniStrip.gap, force || !(scroll.isTracking || scroll.isDragging || scroll.isDecelerating || aligning) else { return }
         placing = true
         shown = steps.base(player)
         let size = CGSize(width: page * CGFloat(max(player.queue.count, 1)), height: scroll.bounds.height)
@@ -315,25 +326,33 @@ private final class MiniPagerView: UIView, UIScrollViewDelegate {
         placing = false
     }
 
+    /// Page la plus proche de la position en cours.
+    private var nearest: Int {
+        let last = Int((scroll.contentSize.width / page).rounded()) - 1
+        return min(max(Int((scroll.contentOffset.x / page).rounded()), 0), max(last, 0))
+    }
+
     /// Titre le plus proche : il devient le titre affiché, sans que rien ne bouge à l'écran.
     private func land() {
         guard page > MiniStrip.gap else { return }
-        let last = Int((scroll.contentSize.width / page).rounded()) - 1
-        let nearest = min(max(Int((scroll.contentOffset.x / page).rounded()), 0), max(last, 0))
         let delta = nearest - shown
-        shown = nearest
+        shown += delta
         steps.take(delta, dx: page * CGFloat(shown) - scroll.contentOffset.x, slide: slide, player: player)
     }
 
-    /// Titres arrêtés : le lecteur est prévenu.
+    /// Titres arrêtés : le lecteur est prévenu (lecteur tiré vers le bas : au lâcher, voir `pulled`).
     func finish() {
+        aligning = false
         land()
         if slide.dx != 0 { slide.dx = 0 }
-        steps.notify(slide: slide, player: player)
+        // Lecteur qui se ferme ou remonte : prévenu une fois arrivé, rien ne pèse sur son mouvement.
+        if !pulling { steps.notify(player: player, after: .milliseconds(cover != nil && PullState.moving ? 450 : 80)) }
         place()
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        aligning = false
+        cover?.pull.byCover = true
         steps.hold(player)
         land() // repris en pleine course : compté depuis le titre le plus proche
     }
@@ -347,6 +366,7 @@ private final class MiniPagerView: UIView, UIScrollViewDelegate {
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        letGo()
         steps.hold(player)
         // Pochette qui deviendra voisine, préparée dès le lâcher : le lecteur n'est prévenu qu'à l'arrivée.
         if let url = player.cover(steps.neighbor(player, slide.dx < 0 ? 2 : -2)) {
@@ -355,8 +375,122 @@ private final class MiniPagerView: UIView, UIScrollViewDelegate {
         if !decelerate { finish() }
     }
 
-    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { finish() }
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        // Grande pochette rattrapée du doigt en pleine course : elle reste dessous, la fin du geste s'en charge.
+        if cover != nil, scroll.isTracking, page > MiniStrip.gap, abs(scroll.contentOffset.x - page * CGFloat(nearest)) > 1 { return }
+        finish()
+    }
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { finish() }
+
+    // MARK: Grande pochette
+
+    /// Pochettes ramenées sur la plus proche par l'app (voir `align`).
+    private var aligning = false
+    /// Lecteur tiré vers le bas depuis la pochette.
+    private var pulling = false
+
+    /// Doigt levé : `PullToClose` reprend la main, au tour suivant (il peut recevoir la fin du même geste juste après).
+    private func letGo() {
+        guard let pull = cover?.pull else { return }
+        DispatchQueue.main.async { pull.byCover = false }
+    }
+
+    /// Doigt posé en pleine course puis levé, ou parti vers le bas : les pochettes finissent leur trajet.
+    private func align() {
+        guard page > MiniStrip.gap else { return }
+        let x = page * CGFloat(nearest)
+        guard abs(scroll.contentOffset.x - x) > 0.5 else { return }
+        aligning = true
+        scroll.setContentOffset(CGPoint(x: x, y: 0), animated: true)
+    }
+
+    /// Doigt levé : s'il avait arrêté les pochettes en pleine course sans les faire glisser, elles finissent leur trajet.
+    private func settleIfLeftBetween() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.pulling, !self.scroll.isTracking, !self.scroll.isDragging, !self.scroll.isDecelerating else { return }
+            self.aligning = false
+            self.align()
+            if !self.aligning { self.finish() }
+        }
+    }
+
+    /// Lecteur tiré vers le bas depuis la pochette. Mesuré dans la fenêtre : le lecteur qui bouge ne fausse pas la mesure.
+    @objc private func pulled(_ pan: UIPanGestureRecognizer) {
+        guard let cover else { return }
+        let y = pan.translation(in: window).y
+        switch pan.state {
+        case .began:
+            cover.pull.byCover = true
+            pulling = true
+            // Titres d'avance pris avant ce geste : le lecteur en est prévenu à la fin, rien ne pèse pendant le mouvement.
+            steps.hold(player)
+            align()
+            cover.pull.drag(to: max(0, y))
+        case .changed:
+            cover.pull.drag(to: max(0, y))
+        case .ended:
+            cover.onPullEnd(y, pan.velocity(in: window).y)
+            pullOver()
+        case .cancelled, .failed:
+            if cover.pull.held { cover.pull.settle(open: true) }
+            pullOver()
+        default: break
+        }
+    }
+
+    private func pullOver() {
+        pulling = false
+        letGo()
+        settleIfLeftBetween()
+    }
+
+    /// Vers le bas ou le haut seulement : à l'horizontale, c'est le défilement des pochettes (voir `CoverScroll`).
+    override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        guard gesture === pullPan else { return super.gestureRecognizerShouldBegin(gesture) }
+        let t = pullPan.translation(in: window)
+        return abs(t.y) > abs(t.x) && !scroll.isDragging
+    }
+
+    /// Doigt resté posé après l'appui long : il peut encore tirer le lecteur.
+    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        other is UILongPressGestureRecognizer
+    }
+}
+
+/// Défilement des pochettes du grand lecteur : à l'horizontale seulement, et jamais pendant que le lecteur est tiré vers le bas.
+private final class CoverScroll: UIScrollView, UIGestureRecognizerDelegate {
+    weak var pull: PullState?
+    weak var pullPan: UIGestureRecognizer?
+    var onTouchesOver: (() -> Void)?
+
+    override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        if gesture === panGestureRecognizer {
+            let t = panGestureRecognizer.translation(in: window)
+            if abs(t.y) > abs(t.x) || (pull?.y ?? 0) > 0 || pull?.byCover == true { return false }
+        }
+        return super.gestureRecognizerShouldBegin(gesture)
+    }
+
+    /// Le geste de fermeture du reste du lecteur (voir `PullToClose`) voit aussi ce doigt : il ne doit pas bloquer celui-ci.
+    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        gesture === panGestureRecognizer && other !== pullPan
+    }
+
+    /// Nouveau doigt, aucun geste en cours : rien n'est resté bloqué d'un geste coupé par iOS (appel, Centre de contrôle).
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        if !isDragging, pullPan?.state == .possible { pull?.byCover = false }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        onTouchesOver?()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        onTouchesOver?()
+    }
 }
 
 #if compiler(>=6.2.1)
@@ -371,10 +505,10 @@ struct BarMiniPlayer: View {
 }
 #endif
 
-/// Titres d'avance pris par un carrousel. Au lâcher, seul le carrousel avance (le voisin prend la place exacte
-/// du titre en cours) ; le lecteur n'est prévenu qu'une fois le titre arrivé à sa place (fin de l'animation), en un
-/// seul saut même après plusieurs glissements. Avant, il l'était 0,3 s après le lâcher, en plein milieu de l'arrivée
-/// du titre suivant : le changement de titre (chargement, listes, lecteur, écran verrouillé) saccadait sa fin de course.
+/// Titres d'avance pris par un carrousel (voir `TrackPagerView`). Pendant le trajet, seul le carrousel avance ; le lecteur
+/// n'est prévenu qu'une fois le titre arrivé à sa place, en un seul saut même après plusieurs glissements. Avant, il l'était
+/// 0,3 s après le lâcher, en plein milieu de l'arrivée du titre suivant : le changement de titre (chargement, listes,
+/// lecteur, écran verrouillé) saccadait sa fin de course.
 @Observable
 final class CarouselSteps {
     var pending = 0
@@ -396,64 +530,12 @@ final class CarouselSteps {
         return player.queue.indices.contains(i) ? player.queue[i] : nil
     }
 
-    /// Arrivée en cours vers un titre voisin (-1, 0 ou 1), pas encore prise en compte dans `pending`.
-    @ObservationIgnored private var landing = 0
-    /// Change à chaque arrivée : la fin d'une ancienne animation (interrompue) ne valide pas la nouvelle.
-    @ObservationIgnored private var landingID = 0
-    /// File en cours au premier pas de la série (voir `land`).
+    /// File en cours au premier pas de la série (voir `notify`).
     @ObservationIgnored private var pendingQueue = 0
     /// Titre affiché au premier pas de la série.
     @ObservationIgnored private var pendingStart = 0
 
-    /// Au lâcher : le carrousel glisse jusqu'au titre voisin (`delta` = ±1) ou revient en place (0), à la vitesse du doigt.
-    /// Les titres affichés ne changent qu'une fois arrivé, d'un coup et sans animation (à cet instant, l'image est
-    /// identique). Avant, ils changeaient au lâcher, pendant le ressort : la pochette du titre suivant prenait un autre
-    /// trajet que son texte et passait dessous.
-    /// `waitFullStop` : échange des titres une fois le ressort tout à fait arrêté (à « presque fini », la fin
-    /// du trajet sautait de 2 à 3 points) ; sinon dès qu'il est presque arrivé, et le son suit aussitôt (grand lecteur, où
-    /// l'attente avant le son se sentait).
-    /// `coverPixels` : la pochette qui deviendra voisine après ce pas est préparée tout de suite. Pendant une série de
-    /// glissements, le lecteur n'est pas prévenu et ne la préparait pas : elle arrivait vide, puis apparaissait.
-    @MainActor func land(delta: Int, distance: CGFloat, velocity: CGFloat, headStart: TimeInterval = 0,
-                         waitFullStop: Bool = false, coverPixels: Int, slide: SlideState, player: Player) {
-        // Premier pas d'une série : la file à laquelle les pas s'appliquent (voir `schedule`).
-        if pending == 0, landing == 0 {
-            pendingQueue = player.queueGeneration
-            pendingStart = player.shownIndex
-        }
-        if delta != 0, let url = player.cover(neighbor(player, 2 * delta)) {
-            CoverLoader.shared.prefetch([url], pixels: coverPixels)
-        }
-        landingID += 1
-        let id = landingID
-        landing = delta
-        let target: CGFloat = delta == 0 ? 0 : delta > 0 ? -distance : distance
-        withAnimation(softSpring(distance: target - slide.dx, velocity: velocity, headStart: headStart),
-                      completionCriteria: waitFullStop ? .removed : .logicallyComplete) {
-            slide.dx = target
-        } completion: { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, id == self.landingID else { return }
-                self.commitLanding(slide: slide)
-                self.schedule(slide: slide, player: player, after: .milliseconds(waitFullStop ? 80 : 0))
-            }
-        }
-        // Filet de sécurité si la fin d'animation n'arrive jamais (vue retirée…) : l'arrivée est validée quand même, sinon
-        // le swipe était perdu (le lecteur n'était prévenu que de ce qui était déjà validé).
-        // Gardé par la tâche (pas `weak`) : le grand lecteur, détruit à sa fermeture, emportait ce carrousel avec lui, et le
-        // changement de titre déjà pris par un glissement était perdu.
-        if delta != 0 {
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(1500))
-                guard id == self.landingID, self.landing != 0, slide.axis == nil else { return }
-                self.landingID += 1
-                self.commitLanding(slide: slide)
-                self.schedule(slide: slide, player: player, after: .zero)
-            }
-        }
-    }
-
-    /// Mini-lecteur (voir `MiniPagerView`) : doigt posé ou lâché, aucun changement de titre ne tombe pendant le trajet.
+    /// Doigt posé ou lâché : aucun changement de titre ne tombe pendant le trajet.
     @MainActor func hold(_ player: Player) {
         flush?.cancel()
         guard pending == 0 else { return }
@@ -461,7 +543,7 @@ final class CarouselSteps {
         pendingStart = player.shownIndex
     }
 
-    /// Mini-lecteur : le titre à `delta` places devient le titre affiché, décalé de `dx` (même image à l'écran).
+    /// Le titre à `delta` places devient le titre affiché, décalé de `dx` : d'un coup et sans animation, même image à l'écran.
     @MainActor func take(_ delta: Int, dx: CGFloat, slide: SlideState, player: Player) {
         var t = Transaction()
         t.disablesAnimations = true
@@ -471,46 +553,15 @@ final class CarouselSteps {
         }
     }
 
-    /// Mini-lecteur arrêté : le lecteur est prévenu juste après.
-    @MainActor func notify(slide: SlideState, player: Player) {
-        schedule(slide: slide, player: player, after: .milliseconds(80))
-    }
-
-    /// Nouveau glissement commencé pendant une arrivée : celle-ci est validée tout de suite.
-    @MainActor func interrupt(slide: SlideState) {
-        // Le changement de titre attendu ne tombe pas pendant ce nouveau glissement (il le figeait) : sa fin s'en chargera.
-        flush?.cancel()
-        landingID += 1
-        commitLanding(slide: slide)
-    }
-
-    /// Titre voisin arrivé au centre : il devient le titre affiché et le carrousel revient à zéro (même image à l'écran).
-    @MainActor private func commitLanding(slide: SlideState) {
-        guard landing != 0 else { return }
-        let delta = landing
-        landing = 0
-        var t = Transaction()
-        t.disablesAnimations = true
-        withTransaction(t) {
-            pending += delta
-            slide.dx = 0
-        }
-    }
-
-    /// Geste annulé par le système : rien de pris n'est perdu.
-    @MainActor func settle(slide: SlideState, player: Player) {
-        schedule(slide: slide, player: player, after: .milliseconds(450))
-    }
-
-    /// Prévient le lecteur, sauf si un nouveau glissement a commencé (sa fin s'en chargera).
-    @MainActor private func schedule(slide: SlideState, player: Player, after delay: Duration) {
+    /// Prévient le lecteur, sauf si un nouveau glissement a commencé (sa fin s'en chargera, voir `hold`).
+    @MainActor func notify(player: Player, after delay: Duration) {
         flush?.cancel()
         let queue = pendingQueue
         // Gardé par la tâche (pas `weak`) : glisser vers le titre suivant puis fermer le grand lecteur aussitôt détruisait
         // ce carrousel avant l'envoi, et le titre ne changeait pas.
         flush = Task { @MainActor in
             try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, self.pending != 0, slide.axis == nil else { return }
+            guard !Task.isCancelled, self.pending != 0 else { return }
             // Autre liste lancée entre-temps : les pas comptés concernaient l'ancienne (avant, ils faisaient sauter les
             // premiers titres de la nouvelle).
             guard player.queueGeneration == queue else { self.pending = 0; return }
@@ -757,7 +808,10 @@ final class PullState {
     private(set) var target: CGFloat = 0
     private var speed = FingerSpeed()
     /// Doigt sur le lecteur (glissement commencé, pas encore lâché).
-    private var held = false
+    private(set) var held = false
+    /// Geste en cours mené par la pochette (titre voisin ou fermeture, voir `TrackPagerView`) : `PullToClose`, qui voit le même
+    /// doigt, n'y touche pas.
+    var byCover = false
 
     private var height: CGFloat { view?.bounds.height ?? UIScreen.main.bounds.height }
 
@@ -805,7 +859,7 @@ final class PullState {
     func recover() {
         Task { @MainActor in
             await Task.yield()
-            if held, y > 0 { settle(open: true) }
+            if held, y > 0, !byCover { settle(open: true) }
         }
     }
 
@@ -923,10 +977,11 @@ struct NowPlayingView: View {
     /// Grande pochette, ou à sa place la file d'attente ou les paroles (comme dans Apple Music).
     enum Panel { case cover, queue, lyrics }
     @State private var panel: Panel = .cover
+    /// Glissement des pochettes et titres d'avance (voir `CoverCarousel` et `CoverPager`).
+    @State private var slide = SlideState()
+    @State private var steps = CarouselSteps()
     /// Titre à ajouter à une playlist, gardé à l'appui sur « + » (le titre peut changer pendant le choix).
     @State private var addToPlaylist: Track?
-    /// Mode épuré (appui long sur la pochette) : seuls la pochette, le titre, l'artiste et la barre restent.
-    @State private var clean = false
     /// Appuis sur précédent / suivant : leurs flèches avancent d'un cran (voir `SkipArrows`), sans le rond gris d'Apple Music.
     @State private var previousTaps = 0
     @State private var nextTaps = 0
@@ -938,7 +993,7 @@ struct NowPlayingView: View {
     @AppStorage("autoCrop") private var autoCrop = false
     /// Sujet de la pochette en cours trouvé : le fond est refait avec le bon cadrage (il l'est d'avance pour les voisines).
     @State private var focusFound = 0
-    /// Réglages : un appui long sur la pochette l'enregistre dans Photos, au lieu du mode épuré (désactivé par défaut).
+    /// Réglages : un appui long sur la pochette l'enregistre dans Photos (désactivé par défaut : il ne fait rien).
     @AppStorage("saveCoverOnLongPress") private var saveCoverOnLongPress = false
     /// Haut du titre (sous la pochette), mesuré : la pochette pleine largeur descend jusque-là.
     @State private var titleTop: CGFloat = 0
@@ -987,18 +1042,7 @@ struct NowPlayingView: View {
             // Sous la pochette : celle-ci passe par-dessus quand elle part vers la vignette ou en revient.
             queueLayer
             // Sous le titre et les commandes (la pochette pleine largeur descend jusqu'au titre, l'ombre de l'autre aussi).
-            Group {
-                if fullBleed {
-                    bleedCover(geo).modifier(thumbMove)
-                } else {
-                    // Posée à la place gardée pour elle dans la colonne (voir plus bas) ; centrée sur la largeur de l'écran.
-                    CoverCarousel(side: side, width: geo.size.width, pull: pull, heldActive: heldActive, onPullEnd: pullEnded) { coverLongPress() }
-                        .modifier(thumbMove)
-                        .offset(y: coverTop)
-                        // Le temps de mesurer sa place, à l'ouverture du lecteur.
-                        .opacity(coverTop > 0 ? 1 : 0)
-                }
-            }
+            coverLayer(geo, side: side, thumbMove: thumbMove)
             // Sur la vignette, l'appui va au bouton de l'en-tête (retour à la pochette), pas au carrousel.
             .allowsHitTesting(panel == .cover)
             VStack(spacing: 0) {
@@ -1035,6 +1079,7 @@ struct NowPlayingView: View {
                         // seule : avec la largeur de la pochette, plus large que la place entre les marges, tout le lecteur
                         // s'élargissait et se décalait vers la droite (la pochette précédente dépassait à gauche).
                         Color.clear.frame(height: min(geo.size.width - 48, geo.size.height * 0.42))
+                            .allowsHitTesting(false)
                     } else {
                         // Place de la pochette (posée par-dessus, voir plus haut) : mesurée pour l'y mettre.
                         Color.clear.frame(height: side)
@@ -1072,16 +1117,11 @@ struct NowPlayingView: View {
                 VStack(spacing: 18) {
                     ScrubBar().id(player.current?.id)
                         .legible(grouped: true)
-                    // Masqués sans changer la mise en page : la pochette et le titre ne bougent pas.
-                    Group {
-                        controls.legible(grouped: true)
-                            // Lecture / pause hors du groupe, posé sur sa place (au centre, la rangée est symétrique) : son
-                            // indicateur de chargement est une vue UIKit, qui ne s'affiche pas dans un groupe (voir `legible`).
-                            .overlay { PlayButton(size: 40).legible() }
-                        bottomRow.legible()
-                    }
-                    .opacity(clean ? 0 : 1)
-                    .allowsHitTesting(!clean)
+                    controls.legible(grouped: true)
+                        // Lecture / pause hors du groupe, posé sur sa place (au centre, la rangée est symétrique) : son
+                        // indicateur de chargement est une vue UIKit, qui ne s'affiche pas dans un groupe (voir `legible`).
+                        .overlay { PlayButton(size: 40).legible() }
+                    bottomRow.legible()
                 }
                 // Place de la file, qui ne se voit qu'avec paroles ou file : mesurée seulement là (et une première fois à
                 // l'ouverture). Avant, aussi sur la pochette, où les commandes ne sont pas à la même hauteur : chaque appui
@@ -1093,7 +1133,6 @@ struct NowPlayingView: View {
             }
             .padding(.horizontal, 26)
             .padding(.bottom, 4)
-            .animation(.easeInOut(duration: 0.3), value: clean)
             }
             .coordinateSpace(.named("player"))
             .background { bleedBackdrop(geo, shown: bleed) }
@@ -1103,10 +1142,6 @@ struct NowPlayingView: View {
                 if !fullBleed || bleedFit(geo) == nil { Backdrop(url: player.cover(player.current)) }
             }
         }
-        // Retour haptique à l'appui long seulement (pas à la remise en mode normal quand le lecteur se ferme).
-        .sensoryFeedback(trigger: clean) { _, _ in player.showFullPlayer ? .impact(weight: .medium) : nil }
-        // Lecteur fermé : il se rouvre toujours en mode normal.
-        .onChange(of: player.showFullPlayer) { _, open in if !open { clean = false } }
         // File préparée une fois l'ouverture du lecteur finie (rien ne bouge), pas pendant un passage vers les paroles ni
         // pendant le retour (`heldActive` gardé jusqu'à la fin du trajet) ; sinon à la fin du retour (voir `show`). Avant,
         // seulement « pochette affichée » : construite en plein retour des paroles (environ 60 ms bloqués).
@@ -1118,7 +1153,7 @@ struct NowPlayingView: View {
         .foregroundStyle(.white)
         .contentShape(Rectangle())
         // File ou paroles ouvertes : le geste est coupé pour laisser défiler la liste.
-        .modifier(PullToClose(pull: pull, enabled: panel == .cover, onEnd: pullEnded))
+        .modifier(PullToClose(pull: pull, enabled: panel == .cover, onEnd: { pullEnded($0, velocity: $1) }))
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { player.showFullPlayer = false }
         // VoiceOver : fermeture proposée dans les actions (avant, seul le geste d'échappement à deux doigts la permettait).
@@ -1149,17 +1184,43 @@ struct NowPlayingView: View {
         }
     }
 
+    /// La pochette et, par-dessus, ses gestes (voir `CoverPager`). Sortie du `body`, comme `bleedCover`.
+    @ViewBuilder
+    private func coverLayer(_ geo: GeometryProxy, side: CGFloat, thumbMove: ThumbMove) -> some View {
+        if fullBleed {
+            bleedCover(geo).modifier(thumbMove)
+            pager(step: geo.size.width, pixels: CoverLoader.large)
+                .frame(height: geo.size.width * (bleedFit(geo)?.zoom ?? 1))
+                .offset(y: -geo.safeAreaInsets.top * 0.3) // même place qu'elle (voir `bleedCover`)
+        } else {
+            // Posée à la place gardée pour elle dans la colonne (voir `body`) ; centrée sur la largeur de l'écran.
+            CoverCarousel(side: side, width: geo.size.width, slide: slide, steps: steps, heldActive: heldActive)
+                .modifier(thumbMove)
+                .offset(y: coverTop)
+                // Le temps de mesurer sa place, à l'ouverture du lecteur.
+                .opacity(coverTop > 0 ? 1 : 0)
+            pager(step: CoverCarousel.step(side: side, width: geo.size.width, bleed: false), pixels: Int(side * UIScreen.main.scale))
+                .frame(height: side)
+                .offset(y: coverTop)
+        }
+    }
+
     /// Pochette pleine largeur, ses bords haut et bas fondus dans le fond. Sortie du `body` : tout dedans, il approchait de
     /// ce que le compilateur sait vérifier à temps.
     private func bleedCover(_ geo: GeometryProxy) -> some View {
         VStack(spacing: 0) {
-            CoverCarousel(side: geo.size.width * (bleedFit(geo)?.zoom ?? 1), width: geo.size.width, pull: pull, bleed: true,
-                          crop: cropping, asThumb: panel != .cover, onPullEnd: pullEnded) { coverLongPress() }
+            CoverCarousel(side: geo.size.width * (bleedFit(geo)?.zoom ?? 1), width: geo.size.width, slide: slide, steps: steps, bleed: true,
+                          crop: cropping, asThumb: panel != .cover)
                 .mask { Self.bleedMask }
             Spacer(minLength: 0)
         }
         // Collée sous l'heure : la zone réservée en haut (île dynamique comprise) est plus haute que l'heure.
         .offset(y: -geo.safeAreaInsets.top * 0.3)
+    }
+
+    private func pager(step: CGFloat, pixels: Int) -> some View {
+        CoverPager(step: step, coverPixels: pixels, steps: steps, slide: slide, pull: pull,
+                   onPullEnd: { pullEnded($0, velocity: $1) }, onLongPress: { saveCover() })
     }
 
     /// Bas fondu en courbe douce (pas de départ visible du fondu, comme une ligne). Haut fondu un peu plus long (7 %) : la
@@ -1263,31 +1324,29 @@ struct NowPlayingView: View {
     private func bleedFit(_ geo: GeometryProxy) -> BleedFit? { BleedFit(geo, titleTop: titleTop, shape: bleedShape) }
 
     /// Lâcher du lecteur tiré vers le bas (voir `PullToClose`) : il se ferme ou revient en place.
-    private func pullEnded(_ v: DragGesture.Value) {
-        let close = v.translation.height > 140 || v.predictedEndTranslation.height > 260 || v.velocity.height > 800
+    /// `y` et `velocity` : distance et vitesse vers le bas (arrivée prévue : un quart de seconde plus loin, comme SwiftUI).
+    private func pullEnded(_ y: CGFloat, velocity: CGFloat) {
+        let close = y > 140 || y + velocity / 4 > 260 || velocity > 800
         // Le ressort repart à la vitesse du doigt, dans un sens comme dans l'autre. À la fermeture, le reste de l'app
         // (mini-lecteur, pochettes, barres) n'est mis à jour qu'une fois le lecteur arrivé en bas : rien ne pèse
         // sur l'animation.
         if close {
-            pull.release(open: false, fallback: v.velocity.height) {
+            pull.release(open: false, fallback: velocity) {
                 // Déjà en bas : retiré sans l'animation d'iOS (elle repartirait du haut).
                 var t = Transaction()
                 t.disablesAnimations = true
                 withTransaction(t) { player.showFullPlayer = false }
             }
         } else {
-            pull.release(open: true, fallback: v.velocity.height)
+            pull.release(open: true, fallback: velocity)
         }
     }
 
-    /// Appui long sur la pochette : mode épuré ; avec le réglage, pochette enregistrée dans Photos (et plus de mode épuré).
-    private func coverLongPress() {
-        if saveCoverOnLongPress {
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            player.saveCurrentCoverToPhotos()
-        } else {
-            clean.toggle()
-        }
+    /// Appui long sur la pochette : enregistrée dans Photos, si le réglage est activé.
+    private func saveCover() {
+        guard saveCoverOnLongPress else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        player.saveCurrentCoverToPhotos()
     }
 
     private var titleRow: some View {
@@ -1312,10 +1371,8 @@ struct NowPlayingView: View {
             .id(player.current?.id)
             .transition(.opacity)
             .frame(maxWidth: .infinity, alignment: .leading)
-            // « + » et cœur masqués en mode épuré.
             // Paroles ou file : le titre est caché, la bulle s'ouvre depuis le « + » de l'en-tête (voir `compactHeader`).
-            trackButtons(size: 22, plus: !clean, heart: !clean, presents: panel == .cover)
-                .allowsHitTesting(!clean)
+            trackButtons(size: 22, presents: panel == .cover)
         }
         .animation(.easeOut(duration: 0.25), value: player.current?.id)
     }
@@ -1347,7 +1404,7 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.pressable)
             .accessibilityHint(tr("Revient à la pochette"))
-            trackButtons(size: 20, plus: true, heart: true)
+            trackButtons(size: 20)
         }
         .padding(.bottom, 14)
     }
@@ -1356,7 +1413,7 @@ struct NowPlayingView: View {
     @ViewBuilder
     /// `presents` : ce « + » ouvre la bulle (un seul à la fois). Avant, le titre caché (paroles ou file) gardait la sienne,
     /// reliée au même choix que celle de l'en-tête : les deux s'ouvraient ensemble.
-    private func trackButtons(size: CGFloat, plus: Bool, heart: Bool, presents: Bool = true) -> some View {
+    private func trackButtons(size: CGFloat, presents: Bool = true) -> some View {
         if let t = player.current, t.id != 0 {
             Button { addToPlaylist = t } label: {
                 Image(systemName: "plus.circle.fill")
@@ -1373,10 +1430,9 @@ struct NowPlayingView: View {
                     .preferredColorScheme(.dark)
             }
             // Épisode de podcast : pas de playlist (Deezer n'y accepte que des titres).
-            .opacity(plus && !t.isEpisode ? 1 : 0)
+            .opacity(t.isEpisode ? 0 : 1)
             .disabled(t.isEpisode)
             LikeButton(track: t, size: size).frame(width: 40, height: 44)
-                .opacity(heart ? 1 : 0)
         }
     }
 
@@ -1690,7 +1746,7 @@ private struct LyricsButton: View {
 private struct PullToClose: ViewModifier {
     let pull: PullState
     let enabled: Bool
-    let onEnd: (DragGesture.Value) -> Void
+    let onEnd: (CGFloat, CGFloat) -> Void
     /// Doigt posé sur le lecteur : revient à `false` même si le système annule le geste, sans `onEnded`.
     @GestureState private var pulling = false
 
@@ -1700,12 +1756,12 @@ private struct PullToClose: ViewModifier {
                 DragGesture(minimumDistance: 8, coordinateSpace: .global)
                     .updating($pulling) { _, state, _ in state = true }
                     .onChanged { v in
-                        guard v.translation.height > abs(v.translation.width) || pull.y > 0 else { return }
+                        guard !pull.byCover, v.translation.height > abs(v.translation.width) || pull.y > 0 else { return }
                         pull.drag(to: max(0, v.translation.height))
                     }
                     .onEnded { v in
-                        guard pull.y > 0 else { return }
-                        onEnd(v)
+                        guard pull.held, !pull.byCover, pull.y > 0 else { return }
+                        onEnd(v.translation.height, v.velocity.height)
                     },
                 including: enabled ? .all : .subviews)
             .onChange(of: pulling) { _, on in if !on { pull.recover() } }
@@ -2256,15 +2312,16 @@ private struct Backdrop: View {
     }
 }
 
-/// Grande pochette en carrousel : les pochettes voisines suivent le doigt, puis la nouvelle se cale au centre
-/// avec l'élan du geste. Vers le bas : ferme le lecteur. Le décalage est appliqué par `SlideOffset` :
-/// les pochettes ne sont pas reconstruites pendant le geste.
+/// Grande pochette en carrousel : les pochettes voisines suivent le doigt, puis la nouvelle se cale au centre avec l'élan
+/// d'iOS (gestes : voir `CoverPager`). Le décalage est appliqué par `SlideOffset` : les pochettes ne sont pas reconstruites
+/// pendant le geste.
 private struct CoverCarousel: View {
     @Environment(Player.self) private var player
     let side: CGFloat
     /// Largeur de l'écran : les voisines restent hors champ au repos.
     let width: CGFloat
-    let pull: PullState
+    let slide: SlideState
+    let steps: CarouselSteps
     /// Pochette pleine largeur : sans coins arrondis ni ombre, et pas réduite en pause. `side` est alors sa hauteur (jusqu'au
     /// titre, comme Apple Music) : plus haute que large, elle est coupée aux bords de l'écran.
     var bleed = false
@@ -2276,16 +2333,10 @@ private struct CoverCarousel: View {
     /// sont ni téléchargées en 1500 px ni recadrées tant qu'elles restent cachées (fait au retour à la pochette). Avant, à
     /// chaque titre passé paroles ouvertes.
     var asThumb = false
-    let onPullEnd: (DragGesture.Value) -> Void
-    /// Appui long : mode épuré du lecteur.
-    let onLongPress: () -> Void
-    @State private var slide = SlideState()
-    /// Doigt posé : revient à `false` même si le système annule le geste, sans `onEnded`.
-    @GestureState private var dragging = false
-    @State private var steps = CarouselSteps()
 
-    /// Pleine largeur : pochettes bord à bord, comme Apple Music.
-    private var step: CGFloat { bleed ? width : (width + side) / 2 + 12 }
+    /// Distance entre deux pochettes. Pleine largeur : bord à bord, comme Apple Music.
+    static func step(side: CGFloat, width: CGFloat, bleed: Bool) -> CGFloat { bleed ? width : (width + side) / 2 + 12 }
+    private var step: CGFloat { Self.step(side: side, width: width, bleed: bleed) }
     private var radius: CGFloat { bleed ? 0 : 14 }
 
     /// Pochette précédente (-1), en cours (0) ou suivante (1).
@@ -2341,36 +2392,6 @@ private struct CoverCarousel: View {
         // Largeur prise sur la place donnée, jamais sur la pochette : plus large que la place entre les marges du lecteur,
         // elle déborde des deux côtés sans l'élargir. Avant, tout le lecteur s'élargissait et se décalait vers la droite.
         .frame(minWidth: 0, maxWidth: .infinity)
-        .contentShape(Rectangle())
-        // Annulé dès que le doigt glisse : le défilement des pochettes et le geste de fermeture restent prioritaires.
-        .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in onLongPress() })
-        .gesture(drag)
-        .onChange(of: dragging) { _, on in
-            if !on { slide.recover { pull.recover(); steps.settle(slide: slide, player: player) } }
-        }
-    }
-
-    private var drag: some Gesture {
-        DragGesture(minimumDistance: 8, coordinateSpace: .global)
-            .updating($dragging) { _, state, _ in state = true }
-            .onChanged { v in
-                if slide.axis == nil {
-                    steps.interrupt(slide: slide)
-                    slide.axis = abs(v.translation.width) > abs(v.translation.height) ? .horizontal : .vertical
-                }
-                if slide.axis == .vertical {
-                    pull.drag(to: max(0, v.translation.height))
-                } else {
-                    follow(v.translation.width)
-                }
-            }
-            .onEnded { v in
-                let vertical = slide.axis == .vertical
-                slide.axis = nil
-                // Titres d'avance pris avant ce geste vertical : le lecteur en est prévenu quand même.
-                if vertical { onPullEnd(v); steps.settle(slide: slide, player: player); return }
-                release(fling: v.predictedEndTranslation.width, velocity: v.velocity.width)
-            }
     }
 
     /// Pleine largeur : pochette agrandie (plus haute que l'écran n'est large), coupée aux bords de l'écran.
@@ -2382,25 +2403,6 @@ private struct CoverCarousel: View {
         } else {
             cover
         }
-    }
-
-    /// Pochettes qui suivent le doigt. Pas de voisine de ce côté : résistance élastique.
-    private func follow(_ width: CGFloat) {
-        let blocked = (width > 0 && steps.neighbor(player, -1) == nil) || (width < 0 && steps.neighbor(player, 1) == nil)
-        slide.dx = blocked ? width * 0.3 : width
-        slide.track(slide.dx)
-    }
-
-    /// Lâcher : pochette voisine si l'élan suffit, sinon retour en place.
-    private func release(fling: CGFloat, velocity: CGFloat) {
-        let forward = fling < -min(side, width) * 0.35 && steps.neighbor(player, 1) != nil
-        let backward = fling > min(side, width) * 0.35 && steps.neighbor(player, -1) != nil
-        // Changement de titre une fois la pochette tout à fait arrêtée, comme le mini-lecteur : fait pendant la
-        // fin de sa course, il la figeait un instant (titre, barre, fond refaits d'un coup), puis elle sautait.
-        steps.land(delta: forward ? 1 : backward ? -1 : 0, distance: step,
-                   velocity: slide.fingerVelocity(fallback: velocity), headStart: releaseHeadStart,
-                   waitFullStop: true, coverPixels: bleed ? CoverLoader.large : Int(side * UIScreen.main.scale),
-                   slide: slide, player: player)
     }
 
 }
