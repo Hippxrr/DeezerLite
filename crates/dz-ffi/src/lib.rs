@@ -82,7 +82,7 @@ impl From<DownloadError> for CoreError {
 }
 
 /// Page d'où une lecture est lancée (`album`, `playlist`, `artist`) : envoyée à Deezer avec chaque écoute (voir
-/// `ListenContext`). `title` : son nom, affiché par l'app dans la file (« De … »), jamais envoyé.
+/// `ListenContext`). `title` : son nom, affiché par l'app dans la file (« de … »), jamais envoyé.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct PlayFrom {
     pub kind: String,

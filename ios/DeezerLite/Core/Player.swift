@@ -1154,13 +1154,13 @@ final class Player {
     /// Titre lancé seul depuis les résultats de la recherche : son mix (titres du même style) suit, comme dans l'app
     /// Deezer. Avant, la file reprenait les autres résultats : des titres au nom proche, sans rapport. Appelé une fois la
     /// lecture partie (voir `play`, `thenMix`) : le cœur n'ajoute rien si une autre lecture est partie entre-temps.
-    /// « Du mix de … » : seulement une fois le mix arrivé. Avant, sans réseau, un titre ajouté ensuite passait pour en venir.
+    /// « du mix de … » : seulement une fois le mix arrivé. Avant, sans réseau, un titre ajouté ensuite passait pour en venir.
     private func followWithMix(_ id: Int64, _ title: String) {
         guard let core else { return }
         let request = playRequests
         Task {
             do { try await core.followWithMix(id: id) } catch { return }
-            if request == playRequests, queueFrom == nil { queueFrom = tr("Du mix de %@", title) }
+            if request == playRequests, queueFrom == nil { queueFrom = tr("du mix de %@", title) }
         }
     }
 
@@ -1222,13 +1222,13 @@ final class Player {
     private(set) var pins: [Pin] = Pin.load()
     /// Flow en cours : la file se renouvelle seule, il y a toujours un titre suivant.
     private(set) var isFlow = false
-    /// D'où vient la file (« De Jefe »), sans Flow ; `nil` : titre seul, ou page sans nom.
+    /// D'où vient la file (« de Jefe »), sans Flow ; `nil` : titre seul, ou page sans nom.
     private var queueFrom: String?
     /// Affiché sous « À suivre », comme Apple Music.
-    var queueSource: String? { isFlow ? tr("De %@", "Flow") : queueFrom }
+    var queueSource: String? { isFlow ? tr("de %@", "Flow") : queueFrom }
 
     private func sourceLine(_ from: PlayFrom?) -> String? {
-        from.flatMap { $0.title.isEmpty ? nil : tr("De %@", $0.title) }
+        from.flatMap { $0.title.isEmpty ? nil : tr("de %@", $0.title) }
     }
 
     var hasNext: Bool { shownIndex + 1 < queue.count || repeatMode == .all || isFlow }
@@ -2637,7 +2637,7 @@ final class Player {
         endSkipBurst()
         activateOutput()
         isFlow = false
-        queueFrom = tr("Du mix de %@", title)
+        queueFrom = tr("du mix de %@", title)
         startLoading()
         let request = playRequests
         Task {

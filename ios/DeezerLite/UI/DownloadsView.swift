@@ -14,7 +14,7 @@ struct DownloadsView: View {
         player.downloadCollections.isEmpty && player.downloads.isEmpty
     }
 
-    /// Nom affiché dans la file (« De Téléchargements »).
+    /// Nom affiché dans la file (« de Téléchargements »).
     private var source: PlayFrom { PlayFrom(kind: "downloads", id: 0, title: tr("Téléchargements")) }
 
     private var storage: String {

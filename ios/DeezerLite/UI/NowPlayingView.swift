@@ -1500,38 +1500,63 @@ private struct PanelIcon: View {
 }
 
 /// Paroles : un appui ouvre le panneau, un second revient à la pochette ; un appui long choisit leur source, Deezer ou
-/// Genius, pour le titre en cours.
+/// Genius, pour le titre en cours. Bulle d'iOS, comme le bouton « Son » : avant, avec un `Menu` SwiftUI, iOS 26 laissait un
+/// carré sombre sur le bouton (comme sur le titre, voir `TitleMenuButton`) et mettait la coche à gauche.
 private struct LyricsButton: View {
     @Environment(Player.self) private var player
     let on: Bool
     let toggle: () -> Void
     /// Source choisie : paroles ouvertes si elles ne le sont pas.
     let choose: () -> Void
+    @State private var open = false
 
     var body: some View {
-        Menu {
-            if let id = player.current?.id, id != 0 {
-                let shown = player.lyricsSource(id)
-                Section(tr("Paroles")) {
-                    ForEach(Player.LyricsSource.allCases, id: \.self) { source in
-                        Button {
-                            player.chooseLyrics(source, for: id)
-                            choose()
-                        } label: {
-                            if source == shown { Label(source.rawValue, systemImage: "checkmark") } else { Text(source.rawValue) }
-                        }
-                    }
-                }
-            }
-        } label: {
+        // Doigt levé après l'appui long : la bulle est ouverte, les paroles ne s'ouvrent pas en plus.
+        Button { if !open { toggle() } } label: {
             PanelIcon(icon: "quote.bubble", on: on)
-        } primaryAction: {
-            toggle()
         }
-        .menuStyle(.button)
         .buttonStyle(.pressable)
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.4).onEnded { _ in
+            if let id = player.current?.id, id != 0 { open = true }
+        })
+        .sensoryFeedback(.impact(weight: .medium), trigger: open) { _, now in now }
         .accessibilityLabel(tr("Paroles"))
         .accessibilityAddTraits(on ? .isSelected : [])
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            sources
+                .presentationCompactAdaptation(.popover)
+                .preferredColorScheme(.dark)
+        }
+    }
+
+    private var sources: some View {
+        let id = player.current?.id ?? 0
+        let shown = player.lyricsSource(id)
+        return VStack(alignment: .leading, spacing: 0) {
+            Text(tr("Paroles")).font(.subheadline).foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            ForEach(Player.LyricsSource.allCases, id: \.self) { source in
+                Divider()
+                Button {
+                    open = false
+                    guard id != 0 else { return }
+                    player.chooseLyrics(source, for: id)
+                    choose()
+                } label: {
+                    HStack {
+                        Text(source.rawValue).foregroundStyle(Color.primary)
+                        Spacer()
+                        if source == shown { Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Theme.accent) }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.pressable)
+            }
+        }
+        .frame(width: 210)
     }
 }
 
@@ -2591,7 +2616,7 @@ private struct QueueList: UIViewRepresentable {
     let fixes: Int
     /// Réglages › Apparence : titres déjà écoutés affichés au-dessus d'« À suivre ».
     let history: Bool
-    /// D'où vient la file (« De Jefe »), sous « À suivre ».
+    /// D'où vient la file (« de Jefe »), sous « À suivre ».
     let source: String?
 
     func makeCoordinator() -> Coordinator { Coordinator(player: player) }
