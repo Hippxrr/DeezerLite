@@ -190,12 +190,12 @@ struct DetailView: View {
         route == .loved ? player.lovedTitle : route.isMp3 ? player.mp3Title : detail?.title ?? title
     }
 
-    /// D'où partent les lectures de la page (voir `playFrom`) ; titres aimés : leur playlist Deezer. Les autres pages
-    /// (mix, MP3) n'en ont pas (le cœur ne retient qu'album, playlist et artiste).
+    /// D'où partent les lectures de la page (voir `playFrom`) ; titres aimés : leur playlist Deezer. Pour les autres pages
+    /// (mix, MP3), seul le nom sert, dans la file (le cœur ne retient qu'album, playlist et artiste).
     private var playFrom: PlayFrom? {
         guard let d = detail else { return nil }
-        if d.kind == "loved" { return player.account.map { PlayFrom(kind: "playlist", id: $0.lovedPlaylistId) } }
-        return PlayFrom(kind: d.kind, id: d.id)
+        if d.kind == "loved" { return PlayFrom(kind: "playlist", id: player.account?.lovedPlaylistId ?? 0, title: pageTitle) }
+        return PlayFrom(kind: d.kind, id: d.id, title: pageTitle)
     }
 
     /// Contenu de la page (à part de `body` : tout au même endroit dépassait ce que le compilateur sait vérifier).
@@ -259,9 +259,10 @@ struct DetailView: View {
                          titleMark: titleMark,
                          // Tout ce que l'en-tête affiche : titres et ordre (lastKey), noms, pochette, état de l'aléatoire, langue,
                          // visibilité et copie hors ligne (bouton « Copier le lien »). Avant, sans ces deux-là : passée en publique, la
-                         // playlist restait sans lien jusqu'au rechargement de la page.
+                         // playlist restait sans lien jusqu'au rechargement de la page. Compte aussi : connu après l'ouverture de
+                         // la page, les titres aimés restaient sans ce bouton.
                          headerKey: "\(sorted.lastKey)|\(d.title)|\(d.subtitle)|\(d.artists.map(\.id))|\(d.owned)|\(coverURL(d) ?? "")|\(player.lovedTitle)|"
-                             + "\(player.mp3Title)|\(shuffleTaps)|\(LanguageStore.shared.current.rawValue)|\(d.isPublic)|\(d.offline)|\(d.releaseDate ?? "")") {
+                             + "\(player.mp3Title)|\(shuffleTaps)|\(LanguageStore.shared.current.rawValue)|\(d.isPublic)|\(d.offline)|\(d.releaseDate ?? "")|\(player.account?.lovedPlaylistId ?? 0)") {
             header(d, tracks: ordered).padding(.bottom, 17)
         }
     }

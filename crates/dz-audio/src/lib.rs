@@ -1686,6 +1686,14 @@ impl Worker {
         self.err(id, e.to_string());
     }
 
+    /// Titre suivant coupé avant d'être entendu : oublié, le lecteur le rechargera à la fin de celui qui joue. Avant, il était
+    /// annoncé puis fini aussitôt, et le titre d'après partait à sa place.
+    fn forget_unheard(&mut self, id: i64) {
+        if self.segments.len() >= 2 && self.segments.back().is_some_and(|s| s.id == id) {
+            self.segments.pop_back();
+        }
+    }
+
     /// Prochain bloc d'échantillons à jouer. `None` : rien à produire pour l'instant.
     fn next_block(&mut self, rate: u32, ch: usize) -> Option<Vec<f32>> {
         // Début d'un fondu : la fin de la piste approche et la suivante est prête.
@@ -1743,6 +1751,7 @@ impl Worker {
             if let Err(e) = inc.fill(ch, want, normalize) {
                 let id = inc.id;
                 self.incoming = None;
+                self.forget_unheard(id);
                 self.fail(id, e);
                 return Some(Vec::new());
             }
@@ -1776,6 +1785,7 @@ impl Worker {
                 // Le suivant préparé est lâché aussi : sinon le moteur ne voyait jamais la fin (ni « fini », ni suivant)
                 // et tournait sur du silence en gardant l'app éveillée. Le lecteur retente ou passe au suivant lui-même.
                 self.next = None;
+                self.forget_unheard(id);
                 self.fail(id, e);
                 return None;
             }

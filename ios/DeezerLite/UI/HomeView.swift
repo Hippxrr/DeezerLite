@@ -230,7 +230,7 @@ private struct TrackMixShelf: View {
         // Titre en cours : voile et barres animées sur la pochette, nom à la couleur du thème, comme dans une playlist (voir
         // `TrackRow`). Avant, rien ne montrait le titre lancé depuis cette rangée.
         let isCurrent = player.currentId == Int64(bitPattern: card.id)
-        return Button { player.playTrackMix(card.id) } label: {
+        return Button { player.playTrackMix(card.id, title: card.title) } label: {
             HStack(spacing: 12) {
                 CoverView(url: card.coverUrl, side: 64, radius: 8)
                     .overlay {

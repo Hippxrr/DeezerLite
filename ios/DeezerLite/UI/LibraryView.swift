@@ -38,6 +38,8 @@ struct LibraryView: View {
     /// des pages du lecteur n'est pas suivie par l'écran, la ligne restait vide après la lecture.
     @State private var mp3Summary: String?
     @State private var mp3SummaryRevision = -1
+    /// Profil de ce nombre. Avant, après un changement de profil, le nombre de MP3 de l'ancien restait affiché.
+    @State private var mp3SummaryProfile = -1
 
     /// Ce qui est déjà sur l'accueil (titres aimés, éléments épinglés) n'est pas répété ici.
     private var playlists: [Card]? {
@@ -181,11 +183,15 @@ struct LibraryView: View {
             }
             // Nombre de MP3 : la copie en mémoire si elle existe, sinon lue une fois, puis relue seulement après un import,
             // une modification ou une suppression.
-            .task(id: player.mp3Revision) {
+            .task(id: "\(player.mp3Revision)-\(player.profileEpoch)") {
+                if mp3SummaryProfile != player.profileEpoch {
+                    mp3SummaryProfile = player.profileEpoch
+                    mp3Summary = nil
+                }
                 if mp3Summary == nil, let d = player.cachedDetail(Self.mp3Route) { mp3Summary = DetailView.trackCount(d.tracks.count) }
                 guard mp3Summary == nil || mp3SummaryRevision != player.mp3Revision else { return }
                 let revision = player.mp3Revision
-                if let d = await player.detail(Self.mp3Route, force: false) {
+                if let d = await player.detail(Self.mp3Route, force: false), !Task.isCancelled {
                     mp3Summary = DetailView.trackCount(d.tracks.count)
                     mp3SummaryRevision = revision
                 }

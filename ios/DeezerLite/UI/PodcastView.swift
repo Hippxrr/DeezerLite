@@ -139,7 +139,7 @@ struct PodcastView: View {
     }
 
     private func play(at index: Int) {
-        player.play(episodes, at: index, from: PlayFrom(kind: "podcast", id: id))
+        player.play(episodes, at: index, from: PlayFrom(kind: "podcast", id: id, title: page?.card.title ?? title))
     }
 
     /// Suivre / ne plus suivre : tout de suite à l'écran, annulé si Deezer refuse.

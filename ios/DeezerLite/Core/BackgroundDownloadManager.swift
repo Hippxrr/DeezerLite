@@ -7,6 +7,8 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     static let shared = BackgroundDownloadManager()
     private static let sessionIdentifier = "dev.local.deezerlite.downloads"
     private static let maximumActive = 3
+    /// Titres arrêtés par le réseau à partir desquels les suivants ne sont plus essayés avant le prochain essai (voir `pump`).
+    private static let maximumWaiting = 10
     /// Intervalle minimal entre deux mises à jour de progression d'un même titre.
     private nonisolated static let progressInterval: TimeInterval = 0.5
 
@@ -334,7 +336,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
             }
         }
         save()
-        pump()
+        pumpAgain()
         if waitingForWifi, !accepted.isEmpty {
             player?.showToast(tr("Téléchargement au retour du Wi-Fi (réglage « Wi-Fi seulement »)."), seconds: 4)
         }
@@ -370,7 +372,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
             }
         }
         save()
-        pump()
+        pumpAgain()
         if waitingForWifi, !accepted.isEmpty {
             player?.showToast(tr("Téléchargement au retour du Wi-Fi (réglage « Wi-Fi seulement »)."), seconds: 4)
         }
@@ -471,6 +473,12 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         return Date().timeIntervalSince(restoredAt) < Self.orphanGrace
     }
 
+    /// Titre ajouté ou fichier reçu : si les titres arrêtés par le réseau bloquaient la file (voir `maximumWaiting`), ils sont
+    /// réessayés tout de suite.
+    private func pumpAgain() {
+        if waitingNetwork.count < Self.maximumWaiting { pump() } else { resumeWaitingForNetwork() }
+    }
+
     private func pump() {
         guard !restoring, !storageFull, core != nil else { return }
         for id in order {
@@ -480,14 +488,17 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                 continue
             }
             guard preparations.count + tasks.count + finishing.count < Self.maximumActive else { break }
+            // Wi-Fi sans Internet, Deezer injoignable : les titres suivants échoueraient pareil. Avant, toute la file était
+            // essayée d'un coup (1 000 titres, 1 000 demandes), à chaque nouvel essai.
+            let unreachable = waitingNetwork.count >= Self.maximumWaiting
             guard !failed.contains(id), !waitingNetwork.contains(id), !finishing.contains(id), preparations[id] == nil,
                   tasks[id] == nil, let job = jobs[id], !awaitingLateDelivery(job) else { continue }
             if job.incomingPath != nil {
                 finish(job)
             } else if resumable.contains(id), job.preparedURL != nil {
                 // Coupé en cours de route : repris là où il en était (adresse déjà préparée, pas besoin de Deezer).
-                if networkUp, !waitingForWifi { resumeDownload(job) }
-            } else if deezerSessionReady, networkUp, !waitingForWifi {
+                if networkUp, !waitingForWifi, !unreachable { resumeDownload(job) }
+            } else if deezerSessionReady, networkUp, !waitingForWifi, !unreachable {
                 prepare(job)
             }
         }
@@ -673,7 +684,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         // Écrit tout de suite, pas après le regroupement : l'app fermée entre-temps perdait le fichier reçu (retéléchargé).
         writeActive()
         save()
-        pump()
+        pumpAgain()
     }
 
     private func finish(_ job: Job) {

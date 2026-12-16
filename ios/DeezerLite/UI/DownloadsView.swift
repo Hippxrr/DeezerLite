@@ -14,6 +14,9 @@ struct DownloadsView: View {
         player.downloadCollections.isEmpty && player.downloads.isEmpty
     }
 
+    /// Nom affiché dans la file (« De Téléchargements »).
+    private var source: PlayFrom { PlayFrom(kind: "downloads", id: 0, title: tr("Téléchargements")) }
+
     private var storage: String {
         Self.byteFormatter.string(fromByteCount: Int64(player.downloadBytes))
     }
@@ -28,6 +31,7 @@ struct DownloadsView: View {
                 .padding(.top, 8)
                 .padding(.bottom, player.downloads.isEmpty ? 0 : 11)
         }
+        .environment(\.playFrom, source)
         .confirmationDialog(tr("Effacer tous les téléchargements ?"), isPresented: $confirmClear, titleVisibility: .visible) {
             Button(tr("Tout effacer"), role: .destructive) { player.clearDownloads() }
         } message: {
@@ -79,12 +83,12 @@ struct DownloadsView: View {
             Button {
                 shuffleTaps.toggle()
                 if !player.shuffle { player.toggleShuffle() }
-                player.play(player.downloads, at: Int.random(in: player.downloads.indices))
+                player.play(player.downloads, at: Int.random(in: player.downloads.indices), from: source)
             } label: {
                 ShuffleIcon(on: shuffleTaps).foregroundStyle(Color.primary).frame(width: 40, height: 40).contentShape(Rectangle())
             }
             .accessibilityLabel(tr("Aléatoire"))
-            Button { player.play(player.downloads, at: 0) } label: {
+            Button { player.play(player.downloads, at: 0, from: source) } label: {
                 Image(systemName: "play.fill").font(.system(size: 18, weight: .bold)).foregroundStyle(Theme.onAccent)
                     .frame(width: 46, height: 46)
                     .background(Theme.accent, in: Circle())

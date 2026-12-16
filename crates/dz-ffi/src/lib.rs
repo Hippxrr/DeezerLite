@@ -82,11 +82,13 @@ impl From<DownloadError> for CoreError {
 }
 
 /// Page d'où une lecture est lancée (`album`, `playlist`, `artist`) : envoyée à Deezer avec chaque écoute (voir
-/// `ListenContext`).
+/// `ListenContext`). `title` : son nom, affiché par l'app dans la file (« De … »), jamais envoyé.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct PlayFrom {
     pub kind: String,
     pub id: u64,
+    #[uniffi(default = "")]
+    pub title: String,
 }
 
 fn context(from: Option<PlayFrom>) -> Option<ListenContext> {
@@ -447,6 +449,8 @@ pub struct SearchResults {
     pub playlists: Vec<Card>,
     /// L'artiste cherché, s'il y en a un (voir `dz_api::SearchResults`).
     pub top_artist: Option<Card>,
+    /// Sa dernière sortie, si elle est arrivée avant les résultats ; sinon `artist_latest` la donne dès son arrivée.
+    pub latest: Option<Card>,
     /// Podcasts, montrés seulement si l'option Podcasts est allumée.
     #[uniffi(default = [])]
     pub podcasts: Vec<Card>,
@@ -697,6 +701,29 @@ pub struct Core {
     last_user: AtomicU64,
     /// Numéro de la dernière demande de lecture (voir `new_play` / `still_wanted`).
     play_gen: AtomicU64,
+    /// Dernière sortie de l'artiste cherché, demandée pendant la recherche (voir `search`).
+    latest: LatestSlot,
+}
+
+type LatestCell = Arc<tokio::sync::OnceCell<Option<ApiCard>>>;
+type LatestSlot = Arc<Mutex<Option<(u64, Instant, LatestCell)>>>;
+
+/// La demande de cet artiste, en route ou arrivée : partagée, donc envoyée une seule fois tant que le même artiste est
+/// cherché (10 min au plus). Avant, chaque lettre ajoutée à son nom la refaisait.
+fn latest_cell(slot: &LatestSlot, id: u64) -> LatestCell {
+    let mut slot = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, _, cell)) = slot.as_ref().filter(|(artist, at, _)| *artist == id && at.elapsed() < Duration::from_secs(600)) {
+        return cell.clone();
+    }
+    let cell = LatestCell::default();
+    *slot = Some((id, Instant::now(), cell.clone()));
+    cell
+}
+
+/// Sa dernière sortie, si elle est déjà arrivée.
+fn latest_ready(slot: &LatestSlot, id: u64) -> Option<ApiCard> {
+    let slot = slot.lock().ok()?;
+    slot.as_ref().filter(|(artist, ..)| *artist == id)?.2.get()?.clone()
 }
 
 #[uniffi::export]
@@ -851,6 +878,7 @@ impl Core {
             rt, api, player, known, start, force_state, cache_dir, offline, download_quality, listener: kept_listener,
             last_user: AtomicU64::new(0),
             play_gen: AtomicU64::new(0),
+            latest: LatestSlot::default(),
         }))
     }
 
@@ -1094,10 +1122,26 @@ impl Core {
 
     pub async fn search(&self, query: String) -> Result<SearchResults, CoreError> {
         let api = self.api.clone();
-        let r = self.run(async move { api.search_all(&query).await }).await??;
+        let slot = self.latest.clone();
+        // Dernière sortie demandée dès que l'artiste est connu, pendant que le reste arrive ; jamais attendue ici. Avant,
+        // demandée une fois les résultats affichés : elle arrivait toujours après eux.
+        let r = self
+            .run(async move {
+                let latest_api = api.clone();
+                api.search_all(&query, move |id| {
+                    let (api, cell) = (latest_api.clone(), latest_cell(&slot, id));
+                    tokio::spawn(async move {
+                        let _ = cell.get_or_try_init(|| api.artist_latest(id)).await;
+                    });
+                })
+                .await
+            })
+            .await??;
+        let latest = r.top_artist.as_ref().and_then(|a| latest_ready(&self.latest, a.id)).map(Card::from);
         let top_artist = cards(r.top_artist.into_iter().collect()).pop();
         let out = SearchResults {
             tracks: tracks(&r.tracks), albums: cards(r.albums), artists: cards(r.artists), playlists: cards(r.playlists), top_artist,
+            latest,
             podcasts: cards(r.podcasts),
         };
         remember(&self.known, r.tracks);
@@ -1287,8 +1331,16 @@ impl Core {
 
     /// Dernière sortie d'un artiste, sans sa page complète (en tête de la recherche, voir `DeezerClient::artist_latest`).
     pub async fn artist_latest(&self, id: u64) -> Result<Option<Card>, CoreError> {
+        // Déjà demandée pendant la recherche : la même est attendue, pas refaite.
+        let (api, cell) = (self.api.clone(), latest_cell(&self.latest, id));
+        let found = self.run(async move { cell.get_or_try_init(|| api.artist_latest(id)).await.cloned() }).await??;
+        Ok(found.map(Card::from))
+    }
+
+    /// Clavier de la recherche ouvert (voir `DeezerClient::warm_latest`).
+    pub async fn warm_search(&self) {
         let api = self.api.clone();
-        Ok(self.run(async move { api.artist_latest(id).await }).await??.map(Card::from))
+        let _ = self.run(async move { api.warm_latest().await }).await;
     }
 
     /// Mix ou page sans identifiant numérique (clé texte d'une carte).
@@ -1614,7 +1666,8 @@ impl Core {
     /// seulement le texte) : redemandées à Deezer, qui a pu en ajouter depuis, et gardées si elles ont changé ; sans
     /// réseau, ce qui est gardé.
     /// Paroles de secours sur Genius (texte simple), demandées par l'app seulement quand Deezer n'en a pas et si le réglage
-    /// le permet. Jamais gardées avec les titres téléchargés : en ligne seulement. Genius injoignable : `None`.
+    /// le permet. Jamais gardées avec les titres téléchargés : en ligne seulement. Genius injoignable : erreur
+    /// (avant, `None` : Genius choisi exprès sans réseau affichait « pas de paroles »).
     /// MP3 importés : titre et artiste écrits dans le fichier (son début suffit).
     pub fn mp3_tags(&self, head: Vec<u8>) -> Mp3Tags {
         let (title, artist, album) = dz_api::read_mp3_tags(&head);
@@ -1701,8 +1754,8 @@ impl Core {
     pub async fn genius_lyrics(&self, title: String, artist: String) -> Result<Option<Lyrics>, CoreError> {
         let api = self.api.clone();
         let q = dz_api::LyricsQuery { title, artist };
-        let found = self.run(async move { api.lyrics_genius(&q).await }).await?;
-        Ok(found.ok().flatten().map(|l| Lyrics {
+        let found = self.run(async move { api.lyrics_genius(&q).await }).await??;
+        Ok(found.map(|l| Lyrics {
             synced: false,
             lines: l.lines.into_iter().map(|x| LyricLine { ms: x.ms, text: x.text }).collect(),
             copyright: l.copyright,
@@ -1838,7 +1891,7 @@ impl Core {
     pub fn play_from(&self) -> Option<PlayFrom> {
         let context = self.player.context()?;
         let (kind, id) = context.page()?;
-        Some(PlayFrom { kind: kind.into(), id: id as u64 })
+        Some(PlayFrom { kind: kind.into(), id: id as u64, title: String::new() })
     }
 
     /// Lance un seul titre à partir de son identifiant, même inconnu de cette session (historique de recherche) :
@@ -1914,32 +1967,19 @@ impl Core {
     pub async fn queue_add(&self, ids: Vec<i64>, next: bool) -> Result<(), CoreError> {
         // Fiches oubliées par le cache (longue navigation depuis l'affichage du titre) : redemandées à Deezer, comme pour
         // la reprise d'une file. Avant : « Titre inconnu ».
-        let tracks = match self.lookup(&ids) {
-            Ok(tracks) => tracks,
-            Err(_) => {
-                for chunk in ids.chunks(100) {
-                    let (api, chunk) = (self.api.clone(), chunk.to_vec());
-                    remember(&self.known, self.run(async move { api.tracks_info(&chunk).await }).await??);
-                }
-                self.lookup(&ids)?
-            }
-        };
+        let tracks = self.lookup_or_ask(&ids).await?;
         self.send(PlayerCmd::QueueAdd { tracks, next })
     }
 
     /// « Lire à partir de » : le titre en cours continue, puis `ids` dans l'ordre (la suite de la file est remplacée).
     /// Fiches oubliées par le cache : redemandées à Deezer, comme pour `queue_add`.
     pub async fn continue_with(&self, ids: Vec<i64>, from: Option<PlayFrom>) -> Result<(), CoreError> {
-        let tracks = match self.lookup(&ids) {
-            Ok(tracks) => tracks,
-            Err(_) => {
-                for chunk in ids.chunks(100) {
-                    let (api, chunk) = (self.api.clone(), chunk.to_vec());
-                    remember(&self.known, self.run(async move { api.tracks_info(&chunk).await }).await??);
-                }
-                self.lookup(&ids)?
-            }
-        };
+        let play = self.play_gen.load(Ordering::SeqCst);
+        let tracks = self.lookup_or_ask(&ids).await?;
+        // Autre lecture demandée pendant ce temps : avant, cette liste remplaçait sa file.
+        if !self.still_wanted(play) {
+            return Ok(());
+        }
         self.send(PlayerCmd::ContinueWith { tracks, context: context(from) })
     }
 
@@ -2182,6 +2222,29 @@ impl Core {
             .map(|(id, info)| info.or_else(|| self.offline.local(*id).map(|local| local.info)))
             .collect::<Option<Vec<_>>>()
             .ok_or(CoreError::UnknownTrack)
+    }
+
+    /// Comme `lookup`, en redemandant à Deezer les fiches oubliées. Gardées ici en attendant : avant, sur une liste de plus de
+    /// 5 000 titres, le cache les oubliait à mesure et tout échouait après des dizaines de demandes.
+    async fn lookup_or_ask(&self, ids: &[i64]) -> Result<Vec<TrackInfo>, CoreError> {
+        if let Ok(tracks) = self.lookup(ids) {
+            return Ok(tracks);
+        }
+        let mut found: HashMap<i64, TrackInfo> = HashMap::new();
+        let mut missing = Vec::new();
+        for &id in ids {
+            match self.lookup(&[id]) {
+                Ok(info) => found.extend(info.into_iter().map(|t| (id, t))),
+                Err(_) => missing.push(id),
+            }
+        }
+        for chunk in missing.chunks(100) {
+            let (api, chunk) = (self.api.clone(), chunk.to_vec());
+            let infos = self.run(async move { api.tracks_info(&chunk).await }).await??;
+            found.extend(infos.iter().cloned().map(|t| (t.id, t)));
+            remember(&self.known, infos);
+        }
+        ids.iter().map(|id| found.get(id).cloned()).collect::<Option<Vec<_>>>().ok_or(CoreError::UnknownTrack)
     }
 
     fn detail(&self, c: ApiCollection) -> Detail {
@@ -2439,6 +2502,21 @@ mod tests {
     fn missing_credits_give_empty_roles() {
         let c = parse_credits(&serde_json::json!({}));
         assert!(c.roles.is_empty() && c.label.is_none() && c.release_date.is_none());
+    }
+
+    /// Dernière sortie demandée pendant la recherche : jamais attendue par les résultats, jamais donnée à un autre artiste.
+    #[tokio::test]
+    async fn latest_release_is_asked_once_and_only_for_its_artist() {
+        let card = ApiCard { kind: "album", id: 70, title: "Z".into(), subtitle: String::new(), cover_url: None, owned: false, date: String::new(), group: "", key: String::new() };
+        let slot = LatestSlot::default();
+        let first = latest_cell(&slot, 7);
+        assert!(latest_ready(&slot, 7).is_none(), "pas encore arrivée : les résultats ne l'attendent pas");
+        assert!(first.get_or_try_init(|| async { Err::<Option<ApiCard>, ()>(()) }).await.is_err());
+        first.get_or_try_init(|| async { Ok::<_, ()>(Some(card)) }).await.unwrap();
+        assert!(Arc::ptr_eq(&first, &latest_cell(&slot, 7)), "même artiste : pas redemandée");
+        assert_eq!(latest_ready(&slot, 7).unwrap().id, 70);
+        assert!(latest_ready(&slot, 8).is_none(), "autre artiste");
+        assert!(latest_cell(&slot, 8).get().is_none());
     }
 
     #[test]

@@ -59,11 +59,18 @@ struct HistoryEntry: Codable, Hashable {
         case .card:
             switch card?.kind {
             case "artist": tr("Artiste")
-            case "album": card?.subtitle.isEmpty == false ? tr("Album · %@", card?.subtitle ?? "") : tr("Album")
+            case "album": albumDetail(card?.subtitle ?? "")
             case "playlist": tr("Playlist")
             default: trCard(card?.subtitle ?? "")
             }
         }
+    }
+
+    /// « Album · Jul ». Entrées gardées avant avec « Album · 2026 » (dernière sortie) : telles quelles, sans répéter « Album ».
+    private func albumDetail(_ subtitle: String) -> String {
+        if subtitle.isEmpty { return tr("Album") }
+        let release = ["Album", "Single", "EP", "Compilation"].contains { subtitle.hasPrefix($0 + " · ") }
+        return release ? trCard(subtitle) : tr("Album · %@", subtitle)
     }
 
     static let limit = 12

@@ -56,6 +56,70 @@ async fn run(crossfade_ms: u64) -> Option<(f32, f32)> {
     Some(((t2?.duration_since(t0)).as_secs_f32(), (tend?.duration_since(t0)).as_secs_f32()))
 }
 
+/// Flux coupé après `left` octets.
+struct Cut {
+    file: File,
+    left: usize,
+}
+
+impl std::io::Read for Cut {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.left == 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::Other, "coupure"));
+        }
+        let n = buf.len().min(self.left);
+        let n = self.file.read(&mut buf[..n])?;
+        self.left -= n;
+        Ok(n)
+    }
+}
+
+impl std::io::Seek for Cut {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.file.seek(to)
+    }
+}
+
+impl dz_audio::MediaSource for Cut {
+    fn is_seekable(&self) -> bool {
+        false
+    }
+    fn byte_len(&self) -> Option<u64> {
+        None
+    }
+}
+
+/// Titre suivant coupé juste après son ouverture, avant d'être entendu : jamais annoncé, le lecteur le recharge à la fin du
+/// titre en cours. Avant, il était annoncé puis fini aussitôt, et sauté.
+#[tokio::test]
+async fn a_next_track_cut_before_being_heard_is_not_announced() {
+    let dir = std::env::temp_dir();
+    let (a, b) = (dir.join("dz_xca.wav"), dir.join("dz_xcb.wav"));
+    write_wav(&a, 44_100, 2.0, 440.0);
+    write_wav(&b, 44_100, 3.0, 660.0);
+    for crossfade_ms in [0, 1000] {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let eng = Engine::start(tx);
+        eng.set_crossfade(crossfade_ms);
+        eng.load(1, Box::new(File::open(&a).unwrap()), Some("wav".into()), 1.0);
+        eng.queue_next(2, Box::new(Cut { file: File::open(&b).unwrap(), left: 40_000 }), Some("wav".into()), 1.0);
+        let (mut cut, mut ended) = (false, None);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline && ended.is_none() {
+            let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(100), rx.recv()).await else { continue };
+            match ev {
+                EngineEvent::Error { id: 2, .. } => cut = true,
+                EngineEvent::Error { msg, .. } => { eprintln!("pas de périphérique: {msg}"); return; }
+                EngineEvent::TrackStarted { id: 2 } => panic!("annoncé sans être entendu (fondu {crossfade_ms} ms)"),
+                EngineEvent::Finished { id } => ended = Some(id),
+                _ => {}
+            }
+        }
+        assert!(cut, "la coupure a bien eu lieu (fondu {crossfade_ms} ms)");
+        assert_eq!(ended, Some(1), "fin du titre en cours (fondu {crossfade_ms} ms)");
+    }
+}
+
 /// Pendant le fondu, le titre affiché est déjà l'entrant : un saut doit s'appliquer à lui (avant, il était ignoré).
 #[tokio::test]
 async fn seek_during_crossfade_jumps_in_the_incoming_track() {

@@ -11,6 +11,8 @@ final class MonthRecap {
     nonisolated static let autoKey = "monthRecapAuto"
     /// Mois du récap prêt et pas encore ouvert, écrit 202611 pour novembre 2026.
     private(set) var ready: Int?
+    /// Change à chaque appui sur la bulle : la page Stats, restée sur un autre mois, revient au dernier (voir `MonthView`).
+    private(set) var opened = 0
     @ObservationIgnored private var asking = false
 
     /// Nom du mois, dans la langue de l'app.
@@ -41,7 +43,8 @@ final class MonthRecap {
         guard let latest, Int(latest.year) * 100 + Int(latest.month) >= expected else { return }
         defaults.set(expected, forKey: readyKey)
         // Autre profil ouvert pendant la question : la bulle est celle de l'ancien, gardée pour lui.
-        if player.currentProfile?.id == profile { ready = expected }
+        // Récap ouvert entre-temps dans la page Stats : plus de bulle.
+        if player.currentProfile?.id == profile, defaults.integer(forKey: seenKey) < expected { ready = expected }
     }
 
     /// Récap ouvert (bulle touchée, ou page Stats sur le dernier mois) : la bulle ne revient qu'au mois suivant.
@@ -54,6 +57,7 @@ final class MonthRecap {
     /// Appui sur la bulle : la page Stats sur ce mois.
     func open(_ player: Player) {
         if let ready { seen(ready) }
+        opened += 1
         UserDefaults.standard.set("month", forKey: "statsPeriod")
         player.openLibrarySection = .stats
     }

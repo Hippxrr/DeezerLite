@@ -9,6 +9,8 @@ struct MonthView: View {
     @Environment(\.openRoute) private var openRoute
     /// Mois affiché ; `nil` : le dernier disponible.
     @State private var which: StatMonth?
+    /// Dernier appui sur la bulle du récap pris en compte (voir `MonthRecap.opened`).
+    @State private var opened = 0
     @State private var stats: MonthStats?
     @State private var phase = Phase.loading
     /// Mois en cours de chargement (le mois affiché reste, un peu estompé).
@@ -58,7 +60,7 @@ struct MonthView: View {
         }
         .sheet(item: $shared) { ActivitySheet(items: [$0.image]).presentationDetents([.medium, .large]) }
         // Rechargé au changement de mois, de profil (chaque profil a ses statistiques) et à l'actualisation.
-        .task(id: "\(which?.year ?? 0)-\(which?.month ?? 0)-\(player.profileEpoch)-\(refresh)") { await load() }
+        .task(id: "\(which?.year ?? 0)-\(which?.month ?? 0)-\(player.profileEpoch)-\(refresh)-\(MonthRecap.shared.opened)") { await load() }
     }
 
     private func load() async {
@@ -71,6 +73,11 @@ struct MonthView: View {
                 if which != nil { which = nil; return } // la tâche repart avec le nouveau mois
             }
             epoch = player.profileEpoch
+        }
+        // Ouverte par la bulle : le dernier mois. Avant, la page restée sur un ancien mois le montrait encore.
+        if opened != MonthRecap.shared.opened {
+            opened = MonthRecap.shared.opened
+            if which != nil { which = nil; return }
         }
         if stats == nil { phase = .loading } else if case .failed = phase { phase = .ready }
         loading = true

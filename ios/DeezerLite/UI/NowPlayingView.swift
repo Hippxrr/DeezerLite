@@ -280,7 +280,9 @@ final class CarouselSteps {
     var pending = 0
     @ObservationIgnored private var flush: Task<Void, Never>?
 
-    @MainActor func base(_ player: Player) -> Int { player.shownIndex + pending }
+    /// Pendant une série, compté depuis le titre du premier pas : le titre en cours peut se terminer au même moment. Avant,
+    /// les pas s'ajoutaient alors au suivant, et un titre était sauté.
+    @MainActor func base(_ player: Player) -> Int { pending == 0 ? player.shownIndex : pendingStart + pending }
 
     /// Titre affiché au centre du carrousel.
     @MainActor func current(_ player: Player) -> Track? {
@@ -300,6 +302,8 @@ final class CarouselSteps {
     @ObservationIgnored private var landingID = 0
     /// File en cours au premier pas de la série (voir `land`).
     @ObservationIgnored private var pendingQueue = 0
+    /// Titre affiché au premier pas de la série.
+    @ObservationIgnored private var pendingStart = 0
 
     /// Au lâcher : le carrousel glisse jusqu'au titre voisin (`delta` = ±1) ou revient en place (0), à la vitesse du doigt.
     /// Les titres affichés ne changent qu'une fois arrivé, d'un coup et sans animation (à cet instant, l'image est
@@ -313,7 +317,10 @@ final class CarouselSteps {
     @MainActor func land(delta: Int, distance: CGFloat, velocity: CGFloat, bounce: Bool = true, headStart: TimeInterval = 0,
                          waitFullStop: Bool = false, coverPixels: Int, slide: SlideState, player: Player) {
         // Premier pas d'une série : la file à laquelle les pas s'appliquent (voir `schedule`).
-        if pending == 0, landing == 0 { pendingQueue = player.queueGeneration }
+        if pending == 0, landing == 0 {
+            pendingQueue = player.queueGeneration
+            pendingStart = player.shownIndex
+        }
         if delta != 0, let url = player.cover(neighbor(player, 2 * delta)) {
             CoverLoader.shared.prefetch([url], pixels: coverPixels)
         }
@@ -384,12 +391,12 @@ final class CarouselSteps {
             // Autre liste lancée entre-temps : les pas comptés concernaient l'ancienne (avant, ils faisaient sauter les
             // premiers titres de la nouvelle).
             guard player.queueGeneration == queue else { self.pending = 0; return }
-            let k = self.pending
+            let k = self.base(player) - player.shownIndex // 0 : la lecture est déjà arrivée d'elle-même au titre choisi
             var t = Transaction()
             t.disablesAnimations = true
             withTransaction(t) {
                 self.pending = 0
-                player.step(k)
+                if k != 0 { player.step(k) }
             }
         }
     }
@@ -1342,7 +1349,9 @@ struct NowPlayingView: View {
             if player.current?.isEpisode == true {
                 SpeedButton()
             } else {
-                panelButton(.lyrics, icon: "quote.bubble")
+                LyricsButton(on: panel == .lyrics) { show(panel == .lyrics ? .cover : .lyrics) } choose: {
+                    if panel != .lyrics { show(.lyrics) }
+                }
             }
             Spacer()
             SoundMenuButton()
@@ -1463,20 +1472,65 @@ struct NowPlayingView: View {
         }
     }
 
-    /// Paroles / file : un appui ouvre le panneau, un second revient à la pochette.
+    /// File : un appui ouvre le panneau, un second revient à la pochette (paroles : voir `LyricsButton`).
     private func panelButton(_ target: Panel, icon: String) -> some View {
         let on = panel == target
         return Button { show(on ? .cover : target) } label: {
-            Image(systemName: icon)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(on ? Theme.accent : Color.white.opacity(0.75))
-                .frame(width: 44, height: 44)
-                .background {
-                    if on { Color.clear.surface(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: false, material: true) }
-                }
+            PanelIcon(icon: icon, on: on)
         }
         .buttonStyle(.pressable)
-        .accessibilityLabel(target == .lyrics ? tr("Paroles") : tr("File d'attente"))
+        .accessibilityLabel(tr("File d'attente"))
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+private struct PanelIcon: View {
+    let icon: String
+    let on: Bool
+
+    var body: some View {
+        Image(systemName: icon)
+            .font(.system(size: 18, weight: .semibold))
+            .foregroundStyle(on ? Theme.accent : Color.white.opacity(0.75))
+            .frame(width: 44, height: 44)
+            .background {
+                if on { Color.clear.surface(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: false, material: true) }
+            }
+    }
+}
+
+/// Paroles : un appui ouvre le panneau, un second revient à la pochette ; un appui long choisit leur source, Deezer ou
+/// Genius, pour le titre en cours.
+private struct LyricsButton: View {
+    @Environment(Player.self) private var player
+    let on: Bool
+    let toggle: () -> Void
+    /// Source choisie : paroles ouvertes si elles ne le sont pas.
+    let choose: () -> Void
+
+    var body: some View {
+        Menu {
+            if let id = player.current?.id, id != 0 {
+                let shown = player.lyricsSource(id)
+                Section(tr("Paroles")) {
+                    ForEach(Player.LyricsSource.allCases, id: \.self) { source in
+                        Button {
+                            player.chooseLyrics(source, for: id)
+                            choose()
+                        } label: {
+                            if source == shown { Label(source.rawValue, systemImage: "checkmark") } else { Text(source.rawValue) }
+                        }
+                    }
+                }
+            }
+        } label: {
+            PanelIcon(icon: "quote.bubble", on: on)
+        } primaryAction: {
+            toggle()
+        }
+        .menuStyle(.button)
+        .buttonStyle(.pressable)
+        .accessibilityLabel(tr("Paroles"))
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
@@ -2512,7 +2566,8 @@ private struct QueuePanel: View, Equatable {
 
     var body: some View {
         // Pochettes réparées suivies ici : leurs lignes sont alors refaites (la liste d'iOS ne les suit pas elle-même).
-        QueueList(player: player, rows: rows, current: player.queueIndex, fixes: player.coverFixes.count, history: showHistory)
+        QueueList(player: player, rows: rows, current: player.queueIndex, fixes: player.coverFixes.count, history: showHistory,
+                  source: player.queueSource)
     }
 }
 
@@ -2536,6 +2591,8 @@ private struct QueueList: UIViewRepresentable {
     let fixes: Int
     /// Réglages › Apparence : titres déjà écoutés affichés au-dessus d'« À suivre ».
     let history: Bool
+    /// D'où vient la file (« De Jefe »), sous « À suivre ».
+    let source: String?
 
     func makeCoordinator() -> Coordinator { Coordinator(player: player) }
 
@@ -2543,6 +2600,7 @@ private struct QueueList: UIViewRepresentable {
 
     func updateUIView(_ view: UICollectionView, context: Context) {
         context.coordinator.showsHistory = history
+        context.coordinator.source = source
         context.coordinator.update(rows: rows, current: current)
     }
 
@@ -2552,6 +2610,10 @@ private struct QueueList: UIViewRepresentable {
         private static let empty = "empty"
         /// Historique affiché (réglage) : sinon la file commence à « À suivre ».
         var showsHistory = true
+        /// D'où vient la file, sous « À suivre » : en-tête refait quand il change (pas encore là, il le lira à sa création).
+        var source: String? {
+            didSet { if source != oldValue, placed { refreshNextHeader() } }
+        }
 
         private let player: Player
         private weak var view: UICollectionView?
@@ -2642,16 +2704,22 @@ private struct QueueList: UIViewRepresentable {
         private func configure(header cell: UICollectionViewListCell, at path: IndexPath) {
             let section = dataSource.sectionIdentifier(for: path.section)
             let count = section == .next ? nextCount : 0
+            let source = section == .next && count > 0 ? self.source : nil
             cell.backgroundConfiguration = .clear()
             cell.contentConfiguration = UIHostingConfiguration {
-                HStack(spacing: 8) {
-                    Text(section == .history ? tr("Historique") : tr("À suivre")).font(.headline).foregroundStyle(.white)
-                    // « 12 titres · 47 min », comme en haut d'un album.
-                    if count > 0 {
-                        Text(DetailView.summary(count: count, seconds: nextSeconds))
-                            .font(.subheadline).foregroundStyle(.white.opacity(0.55))
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text(section == .history ? tr("Historique") : tr("À suivre")).font(.headline).foregroundStyle(.white)
+                        // « 12 titres · 47 min », comme en haut d'un album.
+                        if count > 0 {
+                            Text(DetailView.summary(count: count, seconds: nextSeconds))
+                                .font(.subheadline).foregroundStyle(.white.opacity(0.55))
+                        }
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
+                    if let source {
+                        Text(source).font(.subheadline).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
+                    }
                 }
             }
             .margins(.horizontal, 0)
@@ -2897,7 +2965,7 @@ private struct LyricsPanel: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Text(tr(player.geniusLyrics ? "Pas de paroles chez Deezer ni sur Genius." : "Pas de paroles pour ce titre sur Deezer."))
+                Text(noLyricsText)
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.6))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2907,8 +2975,8 @@ private struct LyricsPanel: View {
             LyricsShareSheet(request: request).environment(player)
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: share?.id)
-        .task(id: "\(player.current?.id ?? 0)-\(player.showFullPlayer)-\(attempt)-\(phase == .background)") {
-            let key = "\(player.current?.id ?? 0)-\(attempt)"
+        .task(id: "\(player.current?.id ?? 0)-\(player.showFullPlayer)-\(attempt)-\(phase == .background)-\(chosen?.rawValue ?? "")-\(player.lyricsRetry)") {
+            let key = "\(player.current?.id ?? 0)-\(attempt)-\(chosen?.rawValue ?? "")-\(player.lyricsRetry)"
             // Lecteur fermé : les paroles restent (rouvert sur le même titre, elles sont là, à leur place ; avant, « Pas de
             // paroles » s'affichait puis tout se rechargeait). Autre titre entre-temps : effacées, rechargées à l'ouverture.
             guard player.showFullPlayer else {
@@ -2922,8 +2990,9 @@ private struct LyricsPanel: View {
                 }
                 return
             }
-            // App en arrière-plan : rien n'est demandé (personne ne les lit). Au retour, seulement si le titre a changé.
-            guard phase != .background, key != shownFor else { return }
+            // App en arrière-plan : rien n'est demandé (personne ne les lit). Au retour, seulement si le titre a changé, ou si
+            // elles n'étaient pas encore arrivées. Avant, revenu avant leur arrivée, le rond tournait sans fin.
+            guard phase != .background, key != shownFor || !loaded else { return }
             shownFor = key
             loaded = false
             failed = false
@@ -2932,19 +3001,28 @@ private struct LyricsPanel: View {
             lyrics = nil
             if let track = player.current, track.id != 0 {
                 // Interrompu (arrière-plan, autre titre) : rien n'est affiché (les paroles de l'ancien titre remplaçaient
-                // celles du nouveau), refait au prochain affichage. Repère effacé seulement s'il est encore le sien : la
-                // demande continue après l'interruption, et avant, en finissant, elle effaçait celui du titre suivant (ses
-                // paroles rechargées à chaque réouverture du lecteur, liste remise en haut).
+                // celles du nouveau), refait au prochain affichage (`loaded` est resté faux).
                 do {
                     let found = try await player.lyrics(track)
-                    if Task.isCancelled { if shownFor == key { shownFor = nil }; return }
+                    if Task.isCancelled { return }
                     lyrics = found
                 } catch {
-                    if Task.isCancelled { if shownFor == key { shownFor = nil }; return }
+                    if Task.isCancelled { return }
                     failed = true
                 }
             }
             loaded = true
+        }
+    }
+
+    /// Source choisie pour le titre en cours (appui long sur le bouton Paroles), s'il y en a une.
+    private var chosen: Player.LyricsSource? { player.chosenLyrics[player.current?.id ?? 0] }
+
+    private var noLyricsText: String {
+        switch chosen {
+        case .genius: tr("Pas de paroles sur Genius.")
+        case nil where player.geniusLyrics: tr("Pas de paroles chez Deezer ni sur Genius.")
+        default: tr("Pas de paroles pour ce titre sur Deezer.")
         }
     }
 

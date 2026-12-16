@@ -156,7 +156,12 @@ struct SearchView: View {
             // champ seul : la place réservée en haut changeait d'un coup, la liste sautait (vers le haut, ou vers le bas en
             // laissant un vide) pendant que le titre et le champ glissaient.
             .animation(.easeOut(duration: 0.2), value: active)
-            .onChange(of: typing) { _, on in if on { active = true } }
+            .onChange(of: typing) { _, on in
+                guard on else { return }
+                active = true
+                // Connexion prête avant la première lettre, pour la dernière sortie de l'artiste.
+                Task { await player.core?.warmSearch() }
+            }
             .toolbar(.hidden, for: .navigationBar)
             // Résultats au fil de la frappe : la recherche part 300 ms après la dernière lettre (pas une requête par lettre).
             .onChange(of: query) { _, _ in run(after: .milliseconds(300)) }
@@ -273,7 +278,7 @@ private struct SearchResultsList: View, Equatable {
             // Choisi par le cœur : nom sans tirets ni accents, petites fautes tolérées, le plus suivi parmi les noms
             // proches (« booskap » donne Booska-P). Rien pour un titre de chanson.
             let top = r.topArtist
-            if let top { TopArtist(card: top, onOpen: onOpen) }
+            if let top { TopArtist(card: top, found: r.latest, onOpen: onOpen) }
             // Nouveaux résultats : une nouvelle grille apparaît en fondu, à partir du début. Avec la même grille, le
             // nombre de lignes changeait et les titres glissaient d'une colonne à l'autre, vers la droite.
             if !r.tracks.isEmpty {
@@ -297,7 +302,10 @@ private struct TopArtist: View {
     @Environment(Player.self) private var player
     @Environment(\.openRoute) private var openRoute
     let card: Card
+    /// Dernière sortie arrivée avec les résultats : affichée en même temps qu'eux.
+    let found: Card?
     let onOpen: (Card) -> Void
+    /// Sinon, demandée d'ici.
     @State private var latest: Card?
     /// Artiste dont `latest` est la sortie.
     @State private var latestOf: UInt64?
@@ -317,9 +325,14 @@ private struct TopArtist: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.pressable)
-            if let latest {
+            if let latest = found ?? (latestOf == card.id ? latest : nil) {
                 Divider()
-                Button { open(latest) } label: {
+                Button {
+                    // Dans les récents, l'artiste (« Album · Jul »), comme les albums de la recherche. Avant, « Album · Album · 2026 ».
+                    var album = latest
+                    album.subtitle = card.title
+                    open(album)
+                } label: {
                     HStack(spacing: 14) {
                         CoverView(url: latest.coverUrl, side: 84, radius: 10)
                         VStack(alignment: .leading, spacing: 5) {
@@ -344,9 +357,10 @@ private struct TopArtist: View {
         .padding(14)
         .surface(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .padding(.horizontal, 16)
-        // Dernière sortie : demandée seule (environ 0,15 s). Avant, lue sur la page complète de l'artiste, qui met 0,4 à 0,9 s
-        // à arriver. La page est quand même demandée en même temps : gardée en mémoire pour son ouverture, et sa mise en
-        // avant sert de repli (hors ligne, ou requête refusée).
+        // Dernière sortie : demandée par le cœur pendant la recherche, dès que l'artiste est connu ; pas encore arrivée avec les
+        // résultats, la même demande est attendue ici. Avant, demandée une fois les résultats affichés. La page de l'artiste est
+        // demandée en même temps : gardée en mémoire pour son ouverture, et sa mise en avant sert de repli (hors ligne, ou
+        // requête refusée).
         .task(id: card.id) {
             // Relancé par iOS à chaque retour sur la recherche : déjà là. Avant, elle disparaissait puis revenait (les résultats
             // sautaient), et était redemandée à Deezer.
@@ -354,6 +368,13 @@ private struct TopArtist: View {
             latest = nil
             latestOf = nil // autre artiste entre-temps : redemandée. Avant, revenu au premier, sa sortie ne s'affichait plus
             async let page = player.detail(.detail(kind: "artist", id: card.id, title: card.title), force: false)
+            if let given = self.found {
+                // Gardée : la recherche suivante peut donner le même artiste sans elle (la tâche n'est alors pas relancée).
+                latest = given
+                latestOf = card.id
+                _ = await page
+                return
+            }
             let found = await player.artistLatest(card.id)
             guard !Task.isCancelled else { return } // un autre artiste entre-temps
             if let found {

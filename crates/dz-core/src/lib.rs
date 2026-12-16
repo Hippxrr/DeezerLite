@@ -271,7 +271,7 @@ pub fn spawn_player(
         api, decryptors, offline, engine, events, changed, snap: snapshot,
         quality: Quality::Flac, shuffle: false, repeat: RepeatMode::Off, original: Vec::new(), rng: seed(), prefetched_idx: None, retries: 0, recover_at: None, queue: Vec::new(), index: 0, infos: HashMap::new(), prefetched: None, enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(), covers_checked: std::collections::HashSet::new(),
         skipped: 0,
-        formats: HashMap::new(), listen: None, restart: false, reload_id: None, loading: None, resume_at: HashMap::new(), end_listen: false, no_listen_for: None, streams: Vec::new(),
+        formats: HashMap::new(), listen: None, restart: false, reload_id: None, loading: None, opening: None, resume_at: HashMap::new(), end_listen: false, no_listen_for: None, streams: Vec::new(),
         context: None, added: std::collections::HashSet::new(),
     };
     tokio::spawn(actor.run(rx, erx));
@@ -323,6 +323,8 @@ struct Actor {
     reload_id: Option<i64>,
     /// Titre confié au moteur et pas encore audible : le départ d'un autre titre, remplacé pendant son ouverture, est ignoré.
     loading: Option<i64>,
+    /// Titre confié au moteur et pas encore ouvert (voir `PlayerCmd::Resume`).
+    opening: Option<i64>,
     /// Épisodes à reprendre à une position (voir `PlayerCmd::ResumeAt` ; 0 : depuis le début), oubliés une fois partis.
     resume_at: HashMap<i64, u64>,
     /// Changement de profil demandé (voir `EndListen`) : l'écoute en cours se termine au prochain relevé.
@@ -824,7 +826,7 @@ impl Actor {
             let mut later = Vec::new();
             self.skipped = 0;
             let replaced = race(self.on_cmd(cmd), rx, &mut later).await;
-            self.run_later(later).await;
+            self.run_later(later, replaced.as_ref().and_then(Option::as_ref)).await;
             match replaced {
                 None => return true,
                 Some(None) => return false,
@@ -845,18 +847,25 @@ impl Actor {
 
     /// Commandes arrivées pendant un chargement. Le titre chargé a été sauté : une position demandée (reprise au lancement)
     /// était pour lui, le suivant part de son début.
-    async fn run_later(&mut self, mut later: Vec<PlayerCmd>) {
+    /// « Lecture » appuyé pendant ce chargement : il le demandait déjà, rien n'est rechargé. Avant, un 2e appui sur réseau
+    /// faible rechargeait l'ancien titre, et celui touché ensuite attendait jusqu'à 10 s. `by` : la demande qui a remplacé le
+    /// chargement ; « précédent » d'avant elle ne vaut plus rien, sauf suivi de « suivant ».
+    async fn run_later(&mut self, mut later: Vec<PlayerCmd>, by: Option<&PlayerCmd>) {
         if self.skipped > 0 {
             later.retain(|c| !matches!(c, PlayerCmd::Seek { .. }));
         }
         for c in later {
-            self.on_cmd(c).await;
+            match c {
+                PlayerCmd::Resume => self.engine.resume(),
+                PlayerCmd::Prev if by.is_some_and(|b| !matches!(b, PlayerCmd::Next)) => {}
+                c => self.on_cmd(c).await,
+            }
         }
     }
 
     /// Suite de `race` : commandes gardées pour après, puis la demande de lecture qui a interrompu. Faux : canal fermé.
     async fn after_race(&mut self, replaced: Option<Option<PlayerCmd>>, later: Vec<PlayerCmd>, rx: &mut mpsc::Receiver<PlayerCmd>) -> bool {
-        self.run_later(later).await;
+        self.run_later(later, replaced.as_ref().and_then(Option::as_ref)).await;
         match replaced {
             None => true,
             Some(None) => false,
@@ -1077,7 +1086,9 @@ impl Actor {
             PlayerCmd::Pause => self.engine.pause(),
             PlayerCmd::Resume => {
                 let sh = &self.engine.shared;
-                if sh.idle.load(Ordering::Relaxed) && self.queue.get(self.index).is_some() {
+                // Titre déjà confié au moteur, qui l'ouvre encore : avant, un 2e appui le chargeait une 2e fois.
+                let opening = self.opening.is_some() && self.opening == self.queue.get(self.index).copied();
+                if sh.idle.load(Ordering::Relaxed) && !opening && self.queue.get(self.index).is_some() {
                     // Plus rien dans le moteur (file terminée, titre en échec) : une simple reprise ne jouait rien. Le titre
                     // affiché est rechargé, à sa position s'il n'était pas fini, sinon depuis le début.
                     let (pos, dur) = (sh.position_ms.load(Ordering::Relaxed), sh.duration_ms.load(Ordering::Relaxed));
@@ -1192,6 +1203,12 @@ impl Actor {
                 if let Some(i) = next {
                     self.index = i;
                     self.play_prefetched_or_current().await;
+                } else if self.queue.get(self.index).is_some_and(|&id| {
+                    self.opening != Some(id) && self.engine.shared.current_id.load(Ordering::Relaxed) != id
+                }) {
+                    // Dernier titre de la file encore en chargement, que ce « suivant » vient d'interrompre (Flow, dont la suite
+                    // n'est pas encore là) : relancé. Avant, plus rien ne se lançait et la musique s'arrêtait.
+                    self.play_current().await;
                 }
             }
             PlayerCmd::Prev => {
@@ -1524,6 +1541,7 @@ impl Actor {
                 // (celle-ci, puis le son audible) avant d'arrêter le chargement. Sans elle, le bouton tournait 20 s
                 // pendant que le titre jouait déjà, avec la barre bloquée à 0:00.
                 let _ = self.events.send(CoreEvent::Track(info));
+                self.opening = id; // un 2e « suivant » aussitôt après ne le recharge pas (voir `PlayerCmd::Next`)
                 self.engine.skip_next();
             }
             _ => self.play_current().await,
@@ -1593,6 +1611,7 @@ impl Actor {
                 self.cancel_streams();
                 self.streams.extend(r.cancel.map(|c| (id, c)));
                 self.loading = Some(id);
+                self.opening = Some(id);
                 self.engine.load(id, r.src, r.ext, norm);
                 // Épisode commencé : il reprend où il en était.
                 if let Some(ms) = self.resume_at.remove(&id).filter(|&ms| ms > 0) {
@@ -1740,6 +1759,9 @@ impl Actor {
     async fn on_engine(&mut self, ev: EngineEvent) {
         match ev {
             EngineEvent::TrackStarted { id } => {
+                if self.opening == Some(id) {
+                    self.opening = None;
+                }
                 // Départ d'un titre déjà remplacé (autre titre demandé pendant qu'il s'ouvrait) : ni annoncé, ni suivi par la
                 // file. Avant, il s'affichait à la place du titre demandé et comptait comme son départ (chargement arrêté
                 // avant que le son arrive).
@@ -1799,7 +1821,12 @@ impl Actor {
                     let _ = self.events.send(CoreEvent::Stopped);
                 }
             }
-            EngineEvent::StateChanged => {} // la boucle notifie `changed` après chaque événement
+            // La boucle notifie `changed` après chaque événement. Moteur vide : le titre confié n'a pas pu s'ouvrir.
+            EngineEvent::StateChanged => {
+                if self.engine.shared.idle.load(Ordering::Relaxed) {
+                    self.opening = None;
+                }
+            }
             // Le titre préparé n'était plus disponible dans le moteur : chargement normal du titre demandé.
             // Saut dans un titre déjà entièrement décodé (sa dernière demi-seconde, ou suivant déjà enchaîné) : le moteur l'a
             // arrêté, il est rechargé à la position voulue (même écoute). Avant, le saut était ignoré.
@@ -2012,6 +2039,44 @@ mod tests {
         assert_eq!((a.index, a.restart, a.loading), (1, true, None));
     }
 
+    /// « Lecture » deux fois, ou « suivant » sur le dernier titre encore en chargement. Titres refusés : un essai de
+    /// chargement laisse une erreur, rien ne part sur le réseau.
+    #[tokio::test]
+    async fn play_twice_loads_once_and_next_on_the_last_track_keeps_loading_it() {
+        let mut a = actor(vec![-400], 0);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        a.events = tx;
+        let mut tried = || std::iter::from_fn(|| rx.try_recv().ok()).any(|e| matches!(e, CoreEvent::Error(_)));
+        a.engine.shared.idle.store(true, Ordering::Relaxed);
+        a.run_later(vec![PlayerCmd::Resume], None).await;
+        a.run_later(vec![PlayerCmd::Resume, PlayerCmd::Prev], Some(&PlayerCmd::Stop)).await;
+        assert!(!tried(), "appuis pendant un chargement : pas un de plus");
+        a.opening = Some(-400);
+        a.on_cmd(PlayerCmd::Resume).await;
+        a.on_cmd(PlayerCmd::Next).await;
+        assert!(!tried(), "le moteur ouvre déjà ce titre");
+        a.engine.shared.idle.store(true, Ordering::Relaxed);
+        a.on_engine(EngineEvent::StateChanged).await;
+        a.on_cmd(PlayerCmd::Resume).await;
+        assert!(tried(), "ouverture ratée : un appui le retente");
+        a.engine.shared.current_id.store(-5, Ordering::Relaxed); // l'ancien titre
+        a.on_cmd(PlayerCmd::Next).await;
+        assert!(tried(), "dernier titre pas encore lancé : relancé");
+        a.engine.shared.current_id.store(-400, Ordering::Relaxed);
+        a.on_cmd(PlayerCmd::Next).await;
+        assert!(!tried(), "dernier titre en cours : rien après lui");
+        // Dernier titre déjà préparé : « suivant » deux fois de suite y passe sans le recharger.
+        let mut a = actor(vec![-5, -400], 0);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        a.events = tx;
+        a.seed_infos(vec![track(-5), track(-400)]);
+        (a.prefetched, a.prefetched_idx) = (Some(-400), Some(1));
+        a.engine.shared.current_id.store(-5, Ordering::Relaxed);
+        a.on_cmd(PlayerCmd::Next).await;
+        a.on_cmd(PlayerCmd::Next).await;
+        assert!(!std::iter::from_fn(|| rx.try_recv().ok()).any(|e| matches!(e, CoreEvent::Error(_))));
+    }
+
     /// Fin de l'ancien titre pendant le chargement du nouveau : la file n'avance pas.
     #[tokio::test]
     async fn the_old_track_ending_while_the_new_one_loads_is_ignored() {
@@ -2082,6 +2147,7 @@ mod tests {
             skipped: 0,
             reload_id: None,
             loading: None,
+            opening: None,
             resume_at: HashMap::new(),
             end_listen: false,
             no_listen_for: None,

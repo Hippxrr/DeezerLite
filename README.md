@@ -83,11 +83,12 @@ Good to know:
 ### Player
 
 - **Full player**: rises from the bottom of the screen and follows the finger when pulled down to close. Synced lyrics
-  (Genius as an optional plain-text fallback, online only), track credits, sharing, blurred background taken from the
+  (Genius as an optional plain-text fallback, online only; long press the lyrics button to switch a track between Deezer
+  and Genius), track credits, sharing, blurred background taken from the
   cover. Lyrics and the queue open like Apple Music: the artwork glides into the header thumbnail and the title rises
   with it.
 - **Queue like Apple Music**: tracks already played ("History") sit above "Up Next" and show when scrolling up (can be
-  hidden: "History in the queue" setting), and the number of tracks left comes with their total length. Tap a track to
+  hidden: "History in the queue" setting), and the number of tracks left comes with their total length and where they come from (album, playlist, Flow, mix…). Tap a track to
   play it, long press to move it, swipe left to remove it.
 - **Mini player**: swipe sideways to change track (the carousel follows the finger's speed and lands smoothly), tap
   to open the full player; its progress bar can be hidden.
@@ -242,7 +243,7 @@ keychain, on this device only.
 ## 🔐 Privacy
 
 - **No tracking, no analytics, no ads.** The app talks to Deezer's own servers, plus genius.com only when the
-  optional Genius lyrics fallback is turned on, the podcast's own host when an episode is played or downloaded, and
+  optional Genius lyrics fallback is turned on or you pick Genius for a track, the podcast's own host when an episode is played or downloaded, and
   shazam.com when you identify a song: the recording stays on the phone, only its acoustic fingerprint is sent (no
   account, cookie, location, time or device details), 3 times at most per listen. The microphone is only on while that
   window listens. The update check asks GitHub for the latest release, nothing more: once a day at most when the app
@@ -485,8 +486,8 @@ not replace the real signature.
 The version is **2.6.9**, written in two places that must stay the same: `MARKETING_VERSION` in `ios/project.yml` (builds on
 a Mac) and `APP_VERSION` in `.github/workflows/ios.yml` (builds on GitHub).
 
-Pushing a `vX.Y.Z` tag that matches the version builds the IPA, then publishes it as a release with `WHATS-NEW-X.Y.Z.txt` as its
-notes. A regular push never publishes anything.
+Pushing an annotated `vX.Y.Z` tag that matches the version builds the IPA, then publishes it as a release with the tag's message
+as its notes (`git tag -a vX.Y.Z --cleanup=verbatim -F notes.txt`). A regular push never publishes anything.
 
 It only changes with a new release, so an IPA built from `main` can carry the same version as the latest release with newer
 code. The line at the bottom of the app's settings tells them apart:

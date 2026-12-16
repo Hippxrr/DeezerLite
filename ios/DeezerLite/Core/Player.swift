@@ -1058,42 +1058,77 @@ final class Player {
     }
 
     /// Paroles déjà demandées (30 titres au plus) et titres sans paroles sur Deezer.
-    @ObservationIgnored private var lyricsCache: [Int64: Lyrics] = [:]
+    @ObservationIgnored private var lyricsCache: [LyricsKey: Lyrics] = [:]
     /// Titres sans paroles et l'heure de la réponse : redemandés après 30 min (Deezer en ajoute ; l'app peut rester
     /// ouverte des jours). Avant : plus jamais redemandés tant que l'app restait ouverte.
-    @ObservationIgnored private var noLyrics: [Int64: Date] = [:]
+    @ObservationIgnored private var noLyrics: [LyricsKey: Date] = [:]
+
+    enum LyricsSource: String, CaseIterable { case deezer = "Deezer", genius = "Genius" }
+
+    /// Paroles gardées par titre et par source : changer de source n'affiche jamais celles de l'autre, et y revenir est
+    /// immédiat.
+    private struct LyricsKey: Hashable {
+        let id: Int64
+        let source: LyricsSource?
+    }
+
+    /// Source choisie pour un titre (appui long sur le bouton Paroles), tant que l'app reste ouverte. Sans choix : Deezer,
+    /// puis Genius en secours.
+    private(set) var chosenLyrics: [Int64: LyricsSource] = [:]
+    /// Titres affichés avec les paroles de secours de Genius, sans choix : la source cochée dans le menu.
+    private var backupLyrics: Set<Int64> = []
+
+    func lyricsSource(_ id: Int64) -> LyricsSource {
+        chosenLyrics[id] ?? (backupLyrics.contains(id) ? .genius : .deezer)
+    }
+
+    /// Change quand la source déjà choisie, sans paroles, est choisie à nouveau : avant, rien n'était redemandé.
+    private(set) var lyricsRetry = 0
+
+    func chooseLyrics(_ source: LyricsSource, for id: Int64) {
+        // Demandé exprès : réessayé même si la réponse d'avant était vide.
+        if noLyrics.removeValue(forKey: LyricsKey(id: id, source: source)) != nil { lyricsRetry += 1 }
+        chosenLyrics[id] = source
+    }
 
     /// Paroles du titre : Deezer d'abord. Seulement s'il n'en a pas (pas sur une erreur réseau) et si le réglage le permet,
     /// Genius en secours : texte simple, en ligne seulement, jamais gardé avec les titres téléchargés. `nil` : pas de
     /// paroles. Erreur si Deezer ne répond pas (réseau) : avant, elle passait pour « pas de paroles ».
     func lyrics(_ track: Track) async throws -> Lyrics? {
-        let id = track.id
-        if let hit = lyricsCache[id] { return hit }
+        let key = LyricsKey(id: track.id, source: chosenLyrics[track.id])
+        if let hit = lyricsCache[key] { return hit }
         // Déjà demandées (dès l'appui sur Paroles, voir `NowPlayingView.show`) : la même demande est attendue, pas refaite.
-        if let running = lyricsLoading[id] { return try await running.value }
-        let request = Task { try await loadLyrics(track) }
-        lyricsLoading[id] = request
-        defer { lyricsLoading[id] = nil }
+        if let running = lyricsLoading[key] { return try await running.value }
+        let request = Task { try await loadLyrics(track, key) }
+        lyricsLoading[key] = request
+        defer { lyricsLoading[key] = nil }
         return try await request.value
     }
 
-    @ObservationIgnored private var lyricsLoading: [Int64: Task<Lyrics?, Error>] = [:]
+    @ObservationIgnored private var lyricsLoading: [LyricsKey: Task<Lyrics?, Error>] = [:]
 
-    private func loadLyrics(_ track: Track) async throws -> Lyrics? {
-        let id = track.id
-        guard let core, noLyrics[id].map({ Date().timeIntervalSince($0) > 30 * 60 }) ?? true else { return nil }
-        var found = try await core.lyrics(id: id)
-        if found == nil, geniusLyrics, let genius = try await core.geniusLyrics(title: track.title, artist: track.artist) {
-            found = genius // marquées comme venant de Genius : la mention est en haut des paroles (voir `LyricsPanel`)
+    private func loadLyrics(_ track: Track, _ key: LyricsKey) async throws -> Lyrics? {
+        guard let core, noLyrics[key].map({ Date().timeIntervalSince($0) > 30 * 60 }) ?? true else { return nil }
+        // Celles de Genius sont marquées comme telles : la mention est en haut des paroles (voir `LyricsPanel`).
+        var found: Lyrics?
+        if key.source == .genius {
+            found = try await core.geniusLyrics(title: track.title, artist: track.artist)
+        } else {
+            found = try await core.lyrics(id: key.id)
+            // En secours, Genius injoignable compte comme « pas de paroles » : Deezer, lui, a répondu.
+            if found == nil, key.source == nil, geniusLyrics {
+                found = try? await core.geniusLyrics(title: track.title, artist: track.artist)
+            }
         }
         guard let lyrics = found else {
-            noLyrics[id] = Date()
+            noLyrics[key] = Date()
             // Gardés 30 min seulement : les plus anciens sont oubliés plutôt que de s'accumuler.
             if noLyrics.count > 500 { noLyrics = noLyrics.filter { Date().timeIntervalSince($0.value) < 30 * 60 } }
             return nil
         }
         if lyricsCache.count >= 30 { lyricsCache.removeAll() }
-        lyricsCache[id] = lyrics
+        lyricsCache[key] = lyrics
+        if key.source == nil, lyrics.fromGenius { backupLyrics.insert(key.id) }
         return lyrics
     }
 
@@ -1104,6 +1139,7 @@ final class Player {
         geniusLyrics = on
         UserDefaults.standard.set(on, forKey: "geniusLyrics")
         // Titres « sans paroles » redemandés avec le nouveau réglage ; désactivé, les paroles de Genius ne s'affichent plus.
+        backupLyrics = []
         lyricsCache = [:]
         noLyrics = [:]
     }
@@ -1118,9 +1154,14 @@ final class Player {
     /// Titre lancé seul depuis les résultats de la recherche : son mix (titres du même style) suit, comme dans l'app
     /// Deezer. Avant, la file reprenait les autres résultats : des titres au nom proche, sans rapport. Appelé une fois la
     /// lecture partie (voir `play`, `thenMix`) : le cœur n'ajoute rien si une autre lecture est partie entre-temps.
-    private func followWithMix(_ track: Track) {
+    /// « Du mix de … » : seulement une fois le mix arrivé. Avant, sans réseau, un titre ajouté ensuite passait pour en venir.
+    private func followWithMix(_ id: Int64, _ title: String) {
         guard let core else { return }
-        Task { try? await core.followWithMix(id: track.id) }
+        let request = playRequests
+        Task {
+            do { try await core.followWithMix(id: id) } catch { return }
+            if request == playRequests, queueFrom == nil { queueFrom = tr("Du mix de %@", title) }
+        }
     }
 
     /// Dernière sortie d'un artiste, sans sa page complète (carte en tête de la recherche) ; `nil` hors ligne.
@@ -1162,6 +1203,7 @@ final class Player {
         current = Track(id: id, title: entry.title ?? "", artist: entry.subtitle ?? "", album: "", durationS: 0, coverUrl: entry.coverUrl,
                         quality: nil, artistId: 0, albumId: 0, addedAt: nil, releaseDate: nil, artists: [])
         isFlow = false
+        queueFrom = nil
         startLoading()
         let request = playRequests
         Task {
@@ -1169,7 +1211,7 @@ final class Player {
                 try await core.playById(id: id)
                 // Suivi de son mix, comme le même titre touché dans les résultats. Avant, il jouait seul puis tout s'arrêtait.
                 // Pas si une autre lecture a été demandée pendant le chargement de sa fiche : le mix irait dans sa file.
-                if request == playRequests { try? await core.followWithMix(id: id) }
+                if request == playRequests { followWithMix(id, entry.title ?? "") }
             } catch {
                 playFailed(error, before: before, request: request, showing: id)
             }
@@ -1180,6 +1222,14 @@ final class Player {
     private(set) var pins: [Pin] = Pin.load()
     /// Flow en cours : la file se renouvelle seule, il y a toujours un titre suivant.
     private(set) var isFlow = false
+    /// D'où vient la file (« De Jefe »), sans Flow ; `nil` : titre seul, ou page sans nom.
+    private var queueFrom: String?
+    /// Affiché sous « À suivre », comme Apple Music.
+    var queueSource: String? { isFlow ? tr("De %@", "Flow") : queueFrom }
+
+    private func sourceLine(_ from: PlayFrom?) -> String? {
+        from.flatMap { $0.title.isEmpty ? nil : tr("De %@", $0.title) }
+    }
 
     var hasNext: Bool { shownIndex + 1 < queue.count || repeatMode == .all || isFlow }
     /// Toujours actif avec un titre : sur le premier de la file, il le relance depuis le début.
@@ -1526,6 +1576,7 @@ final class Player {
         status = Status(playing: false, positionMs: last.positionMs, durationMs: tracks[last.index].durationS * 1000)
         statusAt = Date()
         pendingRestore = last
+        queueFrom = last.fromTitle
     }
 
     /// Garde la dernière écoute (passage en arrière-plan, fermeture) ; rien à garder si aucun titre.
@@ -1541,6 +1592,8 @@ final class Player {
         let from = core?.playFrom()
         last.fromKind = from?.kind
         last.fromId = from?.id
+        // Flow encore en chargement : la file gardée est celle d'avant, avec son nom.
+        last.fromTitle = last.fromKind == "flow" ? queueSource : queueFrom
         // Changement de titre : écrite en tâche de fond (l'interface se met à jour au même moment).
         last.save(wait: !atStart)
     }
@@ -1870,6 +1923,7 @@ final class Player {
         playRequests &+= 1 // une lecture encore demandée ne remet rien de ce compte
         lovedIds = []
         queue = []
+        queueFrom = nil
         queueIndex = 0
         shownIndex = 0
         current = nil
@@ -1957,6 +2011,7 @@ final class Player {
         syncDownloadRows()
         lovedIds = []
         queue = []
+        queueFrom = nil
         queueIndex = 0
         shownIndex = 0
         playRequests &+= 1 // une lecture encore demandée ne remet rien de ce compte
@@ -2320,11 +2375,18 @@ final class Player {
     func refreshLoved() async {
         // Deezer ne répond pas : les cœurs déjà connus restent (une liste vide les effaçait tous).
         let gen = profileGeneration
-        let edits = lovedEdits
-        guard let list = await load(nil as [Track]?, { try await $0.loved() }), gen == profileGeneration,
-              lovedListCurrent(since: edits) else { return }
-        let ids = Set(list.map(\.id))
-        if ids != lovedIds { lovedIds = ids }
+        for _ in 0..<2 {
+            let edits = lovedEdits
+            guard let list = await load(nil as [Track]?, { try await $0.loved() }), gen == profileGeneration else { return }
+            if lovedListCurrent(since: edits) {
+                let ids = Set(list.map(\.id))
+                if ids != lovedIds { lovedIds = ids }
+                return
+            }
+            // « J'aime » pendant le chargement : redemandée une fois, quand il est envoyé. Avant, à la première ouverture, tous
+            // les autres cœurs restaient vides.
+            for task in Array(likeTasks.values) { await task.value }
+        }
     }
 
     /// Change à chaque « j'aime » : une liste des titres aimés demandée avant ne remplace plus les cœurs (avant, le cœur
@@ -2445,6 +2507,7 @@ final class Player {
         activateOutput()
         current = tracks[index]
         isFlow = false
+        queueFrom = thenMix ? nil : sourceLine(from)
         startLoading()
         let request = playRequests
         let (ids, id) = (tracks.map(\.id), tracks[index].id)
@@ -2452,17 +2515,17 @@ final class Player {
         notePlaylist(from)
         do {
             try core.play(ids: ids, index: UInt32(index), from: from)
-            if thenMix { followWithMix(tracks[index]) }
+            if thenMix { followWithMix(id, tracks[index].title) }
         } catch CoreError.UnknownTrack {
             // Fiches oubliées par le cœur (grosse page ouverte avant d'autres) : redemandées à Deezer par paquets.
             // Avant : « Titre inconnu » et 20 s de chargement sur les titres du haut des grosses listes.
             // Mix demandé après la reprise seulement : avant, demandé avant elle, il était annulé par cette nouvelle lecture.
-            let track = tracks[index]
+            let title = tracks[index].title
             Task {
                 do {
                     try await core.restoreQueue(ids: ids, index: UInt32(index), positionMs: 0, from: from)
                     // Autre lecture demandée entre-temps : le mix irait dans sa file (voir `playHistoryTrack`).
-                    if thenMix, request == playRequests { followWithMix(track) }
+                    if thenMix, request == playRequests { followWithMix(id, title) }
                 } catch { playFailed(error, before: before, request: request, showing: id) }
             }
         } catch {
@@ -2505,19 +2568,19 @@ final class Player {
     }
 
     /// État d'avant une lecture demandée, remis par `playFailed` si rien n'a démarré.
-    private func beforePlay() -> (current: Track?, isFlow: Bool, restore: LastSession?) {
+    private func beforePlay() -> (current: Track?, isFlow: Bool, from: String?, restore: LastSession?) {
         // Flow encore en chargement (titre provisoire) : c'est ce qui jouait avant lui qui revient si la lecture suivante
         // échoue. Avant, le titre provisoire revenait, et le mini-lecteur restait bloqué sur « Flow – Chargement… ».
         if current?.id == 0, let saved = beforeFlow { return saved }
-        return (current, isFlow, pendingRestore)
+        return (current, isFlow, queueFrom, pendingRestore)
     }
 
-    @ObservationIgnored private var beforeFlow: (current: Track?, isFlow: Bool, restore: LastSession?)?
+    @ObservationIgnored private var beforeFlow: (current: Track?, isFlow: Bool, from: String?, restore: LastSession?)?
 
     /// Rien n'a démarré : le titre qui joue reste affiché (écran verrouillé aussi), le Flow reste marqué, et une
     /// dernière écoute en attente reste reprenable (avant : le bouton lecture ne faisait plus rien).
     /// `request` : `playRequests` juste après la demande ; `id` : le titre affiché en l'attendant.
-    private func playFailed(_ error: Error, before: (current: Track?, isFlow: Bool, restore: LastSession?), request: Int, showing id: Int64?) {
+    private func playFailed(_ error: Error, before: (current: Track?, isFlow: Bool, from: String?, restore: LastSession?), request: Int, showing id: Int64?) {
         // Autre lecture demandée depuis : elle garde son indicateur de chargement, et pas de message pour une demande
         // abandonnée. Avant, reconnue au titre affiché : si l'ancienne musique passait au titre suivant pendant que Flow
         // chargeait, l'échec de Flow était ignoré et l'album restait marqué Flow (ni répétition, ni aléatoire).
@@ -2525,6 +2588,7 @@ final class Player {
         loading = false
         if current?.id == id { current = before.current } // sinon, l'ancienne musique a avancé : son titre est déjà affiché
         isFlow = before.isFlow
+        queueFrom = before.from
         pendingRestore = before.restore
         // État réel du moteur relu (l'état gardé pouvait dater de plusieurs minutes : la barre de l'écran
         // verrouillé reculait).
@@ -2563,7 +2627,7 @@ final class Player {
     }
 
     /// Lance le mix inspiré d'un titre (« Mixes inspirés par » de l'accueil).
-    func playTrackMix(_ id: UInt64) {
+    func playTrackMix(_ id: UInt64, title: String) {
         guard let core else { return }
         let before = beforePlay()
         // Titre affiché au moment de la demande (le titre provisoire de Flow s'il charge encore). Avant, c'était le titre
@@ -2573,6 +2637,7 @@ final class Player {
         endSkipBurst()
         activateOutput()
         isFlow = false
+        queueFrom = tr("Du mix de %@", title)
         startLoading()
         let request = playRequests
         Task {
@@ -2898,10 +2963,13 @@ final class Player {
         let rest = tracks[index...].filter { !blocked($0) }
         guard let first = rest.first else { return }
         resumeEpisodes(Array(rest))
+        let request = playRequests
         Task {
             do {
                 try await core.continueWith(ids: rest.map(\.id), from: from)
+                guard request == playRequests else { return } // autre lecture lancée entre-temps : la file est la sienne
                 isFlow = false // la suite n'est plus le Flow (le cœur l'arrête aussi)
+                queueFrom = sourceLine(from)
                 showToast(tr("Ensuite : %@", first.title))
             } catch { showToast(describe(error), seconds: 4) }
         }
@@ -3111,7 +3179,15 @@ final class Player {
     /// Épisodes avec une avancée, du moins au plus récemment écouté (Bibliothèque › Podcasts › En cours).
     @ObservationIgnored var episodeRecent: [Int64] = Player.loadEpisodeProgress().map { $0.0 }
     /// Épisode qu'on entend : sa position est gardée quand on passe à autre chose (voir `noteEpisodeProgress`).
-    @ObservationIgnored var audibleEpisode: Track? { didSet { applySpeed() } }
+    @ObservationIgnored var audibleEpisode: Track? {
+        didSet {
+            applySpeed()
+            if audibleEpisode?.id != markedEpisode?.id { markedEpisode = nil }
+        }
+    }
+    /// Épisode en cours marqué à la main : sa position n'est plus notée avant `until` (en ms ; écouté : jusqu'à ce qu'on le
+    /// quitte ; non écouté : 10 s de plus). Avant, la pause ou le titre suivant annulait le choix.
+    @ObservationIgnored private var markedEpisode: (id: Int64, until: Double)?
 
     /// Vitesse des épisodes de podcast (bouton du grand lecteur), gardée d'un épisode à l'autre. La musique joue toujours à
     /// la vitesse normale.
@@ -3449,6 +3525,7 @@ final class Player {
     @ObservationIgnored private var playRequests = 0
     private func startLoading() {
         leaveEpisode() // avant que le moteur passe à la suite
+        if markedEpisode?.id == current?.id { markedEpisode = nil } // le même épisode relancé : son avancée compte à nouveau
         playRequests &+= 1
         loading = true
         // Une rafale de suivant / précédent ne laisse pas une tâche en attente par appui.
@@ -3686,6 +3763,7 @@ final class Player {
             queue = []
             queueIndex = 0
             isFlow = false
+            queueFrom = nil
             status = Status(playing: false, positionMs: 0, durationMs: 0)
         case .queue(let tracks, let index):
             queueGeneration &+= 1
@@ -3930,6 +4008,7 @@ extension Player {
         // Quitté dans ses 10 premières secondes : l'avancée gardée ne bouge pas (épisode fini relancé puis quitté aussitôt
         // : il reste écouté ; position d'un titre suivant déjà arrivée au changement de titre : rien n'est perdu).
         if !done, ms < 10_000 { return }
+        if !done, let marked = markedEpisode, marked.id == episode.id, ms < marked.until { return }
         setEpisodeProgress(episode.id, done ? -1 : Int(ms))
     }
 
@@ -3943,8 +4022,11 @@ extension Player {
     /// « Marquer comme écouté / non écouté » (et fin d'un épisode).
     func markEpisode(_ episode: Track, played: Bool) {
         setEpisodeProgress(episode.id, played ? -1 : nil)
-        // Déjà dans la file : il ne reprendra pas à son ancienne position.
-        if audibleEpisode?.id != episode.id { resumeEpisodes([episode]) }
+        if audibleEpisode?.id == episode.id {
+            markedEpisode = (episode.id, played ? Double.infinity : enginePosition(at: Date()) * 1000 + 10_000)
+        } else {
+            resumeEpisodes([episode]) // déjà dans la file : il ne reprendra pas à son ancienne position
+        }
     }
 
     private func setEpisodeProgress(_ id: Int64, _ value: Int?) {

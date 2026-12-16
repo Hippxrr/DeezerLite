@@ -696,11 +696,13 @@ impl DeezerClient {
         Ok(self.ensure_session().await?.user_id)
     }
 
-    pub async fn search_all(&self, query: &str) -> Result<SearchResults> {
+    /// `on_top_artist` : l'artiste cherché, annoncé dès qu'il est connu, souvent bien avant les autres résultats (sa dernière
+    /// sortie est demandée à ce moment-là).
+    pub async fn search_all(&self, query: &str, on_top_artist: impl Fn(u64) + Sync) -> Result<SearchResults> {
         if let Some(url) = deezer_url(query) {
             return self.open_link(url).await;
         }
-        let r = match self.search_parts(query).await {
+        let r = match self.search_parts(query, &on_top_artist).await {
             Ok(r) => r,
             // Pas de réseau : la seconde façon échouerait aussi, l'erreur s'affiche sans attendre.
             Err(DeezerError::Http(e)) if e.is_connect() || e.is_timeout() => return Err(DeezerError::Http(e)),
@@ -728,12 +730,19 @@ impl DeezerClient {
     /// Ce que la recherche affiche, une demande par sorte de résultat, toutes en même temps : mêmes résultats que
     /// `deezer.pageSearch`, rangés pareil, environ 2 fois plus vite et 2 fois moins lourds. Avant, cette page envoyait aussi
     /// épisodes, radios, profils et, option éteinte comprise, podcasts.
-    async fn search_parts(&self, query: &str) -> Result<Value> {
+    async fn search_parts(&self, query: &str, on_top_artist: &(impl Fn(u64) + Sync)) -> Result<Value> {
         let kinds = [("TRACK", 24), ("ALBUM", 20), ("ARTIST", 20), ("PLAYLIST", 20), ("SHOW", 20)];
         let wanted = kinds.into_iter().filter(|(kind, _)| *kind != "SHOW" || self.podcasts_on());
         let parts = futures_util::future::try_join_all(wanted.map(|(kind, nb)| async move {
             let body = json!({ "query": query, "filter": "ALL", "output": kind, "start": 0, "nb": nb });
-            Ok::<_, DeezerError>((kind.to_owned(), self.gw::<Value>("search.music", &body).await?))
+            let found = self.gw::<Value>("search.music", &body).await?;
+            if kind == "ARTIST" {
+                let items = found.get("data").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+                if let Some(top) = search_artists(items, query).1 {
+                    on_top_artist(top.id);
+                }
+            }
+            Ok::<_, DeezerError>((kind.to_owned(), found))
         }))
         .await?;
         Ok(Value::Object(parts.into_iter().collect()))
@@ -925,6 +934,12 @@ impl DeezerClient {
     pub async fn artist_latest(&self, id: u64) -> Result<Option<Card>> {
         let data = self.pipe("ArtistLatest", PIPE_ARTIST_LATEST, json!({ "artistId": id.to_string() })).await?;
         Ok(data.pointer("/artist/albums/edges/0/node").and_then(latest_card))
+    }
+
+    /// Clavier de la recherche ouvert : jeton et connexion prêts pour `artist_latest`. Avant, la première recherche les
+    /// attendait (environ 0,3 s de plus avant la dernière sortie).
+    pub async fn warm_latest(&self) {
+        let _ = self.pipe("Warm", "query Warm { __typename }", json!({})).await;
     }
 
     /// Mix inspiré d'un titre (« Mixes inspirés par » de l'accueil) : ce titre, puis des titres proches choisis par Deezer.

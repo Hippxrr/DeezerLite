@@ -37,6 +37,8 @@ struct LastSession: Codable {
     /// gardées avant son ajout.
     var fromKind: String?
     var fromId: UInt64?
+    /// « De … », affiché dans la file (voir `Player.queueSource`).
+    var fromTitle: String?
 
     var from: PlayFrom? { fromKind.map { PlayFrom(kind: $0, id: fromId ?? 0) } }
 

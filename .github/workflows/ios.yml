@@ -1,6 +1,7 @@
 # Construit une IPA non signée, publiée comme artefact du run (7 jours), et l'envoie sur Discord (webhook du secret
 # DISCORD_WEBHOOK ; sans lui, rien n'est envoyé). Build raté : l'étape et les erreurs, sur Discord aussi.
-# Release : seulement pour une étiquette « vX.Y.Z » poussée exprès, avec WHATS-NEW-X.Y.Z.txt comme texte.
+# Release : seulement pour une étiquette « vX.Y.Z » poussée exprès, dont le message est le texte de la release
+# (`git tag -a --cleanup=verbatim -F notes.txt`) : aucune note de version dans le code.
 name: iOS (IPA non signée)
 
 # À chaque push sur main (un push suivant arrête le build en cours), ou à la main : onglet Actions > Run workflow.
@@ -43,10 +44,12 @@ jobs:
       - name: Étiquette de la release
         id: tag
         if: github.ref_type == 'tag'
-        # Vérifié avant de compiler : étiquette et version identiques, notes de version présentes.
+        # Vérifié avant de compiler : étiquette et version identiques, notes de version présentes. Étiquette relue chez
+        # GitHub : `checkout` la remplace par une étiquette simple, sans son message.
         run: |
           [ "$GITHUB_REF_NAME" = "v$APP_VERSION" ] || { echo "::error::Étiquette $GITHUB_REF_NAME, mais version $APP_VERSION"; exit 1; }
-          [ -s "WHATS-NEW-$APP_VERSION.txt" ] || { echo "::error::WHATS-NEW-$APP_VERSION.txt manque"; exit 1; }
+          git fetch -q --force --no-tags origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          [ "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = tag ] || { echo "::error::$GITHUB_REF_NAME n'a pas de notes (étiquette simple)"; exit 1; }
 
       - name: Xcode le plus récent
         id: xcode
@@ -191,5 +194,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          git fetch -q --force --no-tags origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git for-each-ref --format='%(contents)' "refs/tags/$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.txt"
           gh release create "$GITHUB_REF_NAME" "DeezerLite-$APP_VERSION.ipa" --verify-tag \
-            --title "DeezerLite $APP_VERSION" --notes-file "WHATS-NEW-$APP_VERSION.txt"
+            --title "DeezerLite $APP_VERSION" --notes-file "$RUNNER_TEMP/notes.txt"
