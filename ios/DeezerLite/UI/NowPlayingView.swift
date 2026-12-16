@@ -1139,7 +1139,7 @@ struct NowPlayingView: View {
             .background {
                 // Caché sous le fond pleine largeur (opaque) dès que celui-ci a ses mesures : pas fait pour rien. Avant, il
                 // était préparé et redessiné à chaque titre sans jamais se voir.
-                if !fullBleed || bleedFit(geo) == nil { Backdrop(url: player.cover(player.current)) }
+                if !fullBleed || bleedFit(geo) == nil { ShownCover(steps: steps) { Backdrop(url: $0) } }
             }
         }
         // File préparée une fois l'ouverture du lecteur finie (rien ne bouge), pas pendant un passage vers les paroles ni
@@ -1245,26 +1245,28 @@ struct NowPlayingView: View {
         // Mesures pas encore connues (première mise en page) : rien. Hauteur bornée à 3 fois la largeur : une mesure à 0
         // donnait une image de centaines de milliers de pixels de haut (des centaines de Mo, l'app fermée par iOS).
         if fullBleed, let fit = bleedFit(geo) {
-            let url = player.cover(player.current)
             let _ = focusFound // relu une fois le sujet trouvé
-            let center = cropping ? CoverLoader.cropCenter(focus: url.flatMap { CoverLoader.shared.cachedFocus(url: $0) }, zoom: fit.zoom) : 0.5
-            ZStack {
-                Backdrop(url: url, tall: fit.tall, inset: fit.inset, zoom: fit.zoom,
-                         classic: bleedShape == .whole, center: center)
-                // Paroles ou file : sa version floutée, faite d'avance à chaque titre, posée en fondu par-dessus. Avant, le fond
-                // était flouté en direct pendant la transition (voir `CoverLoader.bleedBackdrop`). Fondu au ressort de la
-                // pochette (voir `show`). Avant, son propre fondu de 0,3 s, lent au départ : au retour, la pochette nette
-                // grandissait aux bords francs sur un fond encore flou, qui finissait de redevenir net après son arrivée.
-                Backdrop(url: url, tall: fit.tall, inset: fit.inset, zoom: fit.zoom,
-                         classic: bleedShape == .whole, center: center, blurred: true)
-                    .opacity(shown ? 0 : 1)
-            }
-            // Sujet pas encore connu (titre lancé sans passer par le carrousel) : cherché ici, puis le fond est refait.
-            // Toujours attendu puis relu, même déjà trouvé : avant, s'il l'était entre le dessin du lecteur et le début de
-            // cette tâche (par la pochette nette), le fond restait centré sous une pochette décalée.
-            .task(id: "\(url ?? "")|\(cropping)") {
-                guard cropping, let url else { return }
-                if await CoverLoader.shared.focus(url: url) != nil, !Task.isCancelled { focusFound += 1 }
+            let crop = self.cropping, classic = bleedShape == .whole
+            ShownCover(steps: steps) { url in
+                let center = crop ? CoverLoader.cropCenter(focus: url.flatMap { CoverLoader.shared.cachedFocus(url: $0) }, zoom: fit.zoom) : 0.5
+                ZStack {
+                    Backdrop(url: url, tall: fit.tall, inset: fit.inset, zoom: fit.zoom,
+                             classic: classic, center: center)
+                    // Paroles ou file : sa version floutée, faite d'avance à chaque titre, posée en fondu par-dessus. Avant, le fond
+                    // était flouté en direct pendant la transition (voir `CoverLoader.bleedBackdrop`). Fondu au ressort de la
+                    // pochette (voir `show`). Avant, son propre fondu de 0,3 s, lent au départ : au retour, la pochette nette
+                    // grandissait aux bords francs sur un fond encore flou, qui finissait de redevenir net après son arrivée.
+                    Backdrop(url: url, tall: fit.tall, inset: fit.inset, zoom: fit.zoom,
+                             classic: classic, center: center, blurred: true)
+                        .opacity(shown ? 0 : 1)
+                }
+                // Sujet pas encore connu (titre lancé sans passer par le carrousel) : cherché ici, puis le fond est refait.
+                // Toujours attendu puis relu, même déjà trouvé : avant, s'il l'était entre le dessin du lecteur et le début de
+                // cette tâche (par la pochette nette), le fond restait centré sous une pochette décalée.
+                .task(id: "\(url ?? "")|\(crop)") {
+                    guard crop, let url else { return }
+                    if await CoverLoader.shared.focus(url: url) != nil, !Task.isCancelled { focusFound += 1 }
+                }
             }
         }
     }
@@ -1672,6 +1674,8 @@ private struct PanelIcon: View {
             .font(.system(size: 18, weight: .semibold))
             .foregroundStyle(on ? Theme.accent : Color.white.opacity(0.75))
             .frame(width: 44, height: 44)
+            // Tout le carré réagit. Avant, seulement le dessin (environ 22 × 15 pt) : un appui à côté ne faisait rien.
+            .contentShape(Rectangle())
             .background {
                 if on { Color.clear.surface(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: false, material: true) }
             }
@@ -2173,6 +2177,17 @@ private struct BleedFit {
     }
 }
 
+/// Pochette au centre du carrousel, pour le fond : il la suit pendant une série de glissements. Avant, il suivait le lecteur,
+/// prévenu seulement une fois les pochettes arrêtées : le fond restait celui du premier titre, 2 ou 3 titres plus tôt. Vue à
+/// part : seul le fond est refait à ce moment-là, pas tout le lecteur.
+private struct ShownCover<Content: View>: View {
+    @Environment(Player.self) private var player
+    let steps: CarouselSteps
+    @ViewBuilder let content: (String?) -> Content
+
+    var body: some View { content(player.cover(steps.current(player))) }
+}
+
 /// Fond du lecteur : la pochette floutée en bonne qualité (voir `CoverLoader.backdrop`), assombrie pour le texte.
 /// Rien n'est calculé en arrière-plan : le fond est fait (ou refait) au retour dans l'app. Pochette téléchargée s'il le faut,
 /// comme la grande pochette (voir `CoverCarousel`) : avant, seulement lecteur marqué ouvert, d'où un fond noir.
@@ -2194,15 +2209,16 @@ private struct Backdrop: View {
     /// Aperçu des Réglages : réglages du flou en cours ; en changeant, le fond est refait (en fondu depuis l'ancien).
     var blurKey = ""
     @Environment(\.scenePhase) private var phase
-    /// Fond précédent (dessous) et nouveau (dessus, qui apparaît en fondu) : d'une pochette à l'autre, jamais de
-    /// passage par le noir, et un fondu long pour adoucir un passage clair → sombre.
-    @State private var below: UIImage?
-    @State private var top: UIImage?
-    @State private var topOpacity: Double = 1
+    private struct Layer: Identifiable {
+        let id = UUID()
+        let image: UIImage
+    }
+    /// Fonds empilés : le nouveau apparaît en fondu par-dessus les autres, oubliés une fois qu'il les couvre. D'une pochette à
+    /// l'autre, jamais de passage par le noir, et un fondu long pour adoucir un passage clair → sombre. Avant, deux places
+    /// seulement : titres changés à moins de 1,1 s d'écart, le fond d'il y a 2 ou 3 titres restait dessous et revenait en entier.
+    @State private var layers: [Layer]
     /// Les fonds de pochette, ensemble : 0 = fond noir (titre sans pochette, ou pochette introuvable).
     @State private var shown: Double = 1
-    /// Début du dernier fondu : une image qui arrive pendant un fondu ne fait pas sauter l'affichage.
-    @State private var fadeStart = Date.distantPast
 
     init(url: String?, tall: CGFloat? = nil, inset: CGFloat = 0, zoom: CGFloat = 1, classic: Bool = false,
          center: CGFloat = 0.5, blurred: Bool = false, blurKey: String = "") {
@@ -2215,16 +2231,16 @@ private struct Backdrop: View {
         self.center = center
         self.blurred = blurred
         // Fond déjà prêt : affiché dès la première image (le lecteur présenté par iOS est construit à l'ouverture).
-        _top = State(initialValue: url.flatMap { CoverLoader.shared.cachedBackdrop(url: $0, saturation: tall == nil ? 1.15 : 1, tall: tall, inset: inset, zoom: zoom,
-                                                                                   classic: classic, center: center, soft: blurred) })
+        let ready = url.flatMap { CoverLoader.shared.cachedBackdrop(url: $0, saturation: tall == nil ? 1.15 : 1, tall: tall, inset: inset, zoom: zoom,
+                                                                    classic: classic, center: center, soft: blurred) }
+        _layers = State(initialValue: ready.map { [Layer(image: $0)] } ?? [])
     }
 
     var body: some View {
         ZStack {
             Color.black
             ZStack {
-                if let below { layer(below) }
-                if let top { layer(top).opacity(topOpacity) }
+                ForEach(layers) { layer($0.image).transition(.opacity) }
             }
             .opacity(shown)
             // Voile sombre : les couleurs restent présentes mais les écarts de clarté sont atténués. Pochette pleine largeur :
@@ -2268,22 +2284,17 @@ private struct Backdrop: View {
                 guard !Task.isCancelled else { return }
             }
             guard let img = image else { fadeToBlack(); return }
-            guard img !== top || shown < 1 else { return }
+            guard img !== layers.last?.image || shown < 1 else { return }
+            let new = Layer(image: img)
             if shown < 1 {
                 // Depuis le noir : la nouvelle pochette apparaît seule, aucun ancien fond dessous.
-                below = nil
-                top = img
-                topOpacity = 1
+                layers = [new]
                 withAnimation(.easeInOut(duration: 0.9)) { shown = 1 }
                 return
             }
-            // Fondu précédent terminé : l'image affichée passe dessous. Encore en cours : le dessous ne change pas
-            // (l'image à moitié apparue serait sinon posée d'un coup en entier).
-            if Date().timeIntervalSince(fadeStart) >= 1.1, let top, topOpacity > 0 { below = top }
-            top = img
-            topOpacity = 0
-            fadeStart = Date()
-            withAnimation(.easeInOut(duration: 1.1)) { topOpacity = 1 }
+            withAnimation(.easeInOut(duration: 1.1)) { layers.append(new) } completion: {
+                if let i = layers.firstIndex(where: { $0.id == new.id }) { layers.removeFirst(i) }
+            }
         }
     }
 
@@ -2292,8 +2303,7 @@ private struct Backdrop: View {
         guard shown > 0 else { return }
         withAnimation(.easeInOut(duration: 0.9)) { shown = 0 } completion: {
             guard shown == 0 else { return } // une pochette est revenue entre-temps
-            below = nil
-            top = nil
+            layers = []
         }
     }
 
@@ -2489,6 +2499,7 @@ private struct SoundMenuButton: View {
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(player.eqPreset == .off ? Color.white.opacity(0.75) : Theme.accent)
                 .frame(width: 44, height: 44)
+                .contentShape(Rectangle()) // tout le carré réagit (voir `PanelIcon`)
                 .overlay(alignment: .topTrailing) {
                     if player.sleepTimer != nil {
                         Image(systemName: "moon.fill")
@@ -3085,7 +3096,9 @@ private struct LyricsPanel: View {
                 ProgressView().tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let lyrics {
                 LyricsList(lyrics: lyrics, active: active, onTap: { i in
-                    // Paroles synchronisées : un appui amène la lecture à cette ligne.
+                    // Paroles synchronisées : un appui amène la lecture à cette ligne. Pas celle en cours : touchée sans le
+                    // vouloir (au milieu de l'écran), elle faisait revenir le son un peu en arrière.
+                    guard i != active else { return }
                     player.seek(seconds: Double(lyrics.lines[i].ms) / 1000)
                     tapped = (i, Date())
                     active = i
