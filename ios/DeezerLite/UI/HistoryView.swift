@@ -200,7 +200,7 @@ struct HistoryView: View {
                 .pickerStyle(.segmented)
                 LazyVStack(spacing: 4) {
                     ForEach(Array(list.prefix(rows).enumerated()), id: \.element.row) { i, item in
-                        HistoryRow(rank: i + 1, kind: kind, item: item, value: value(shown.byTime ? item.minutes : item.plays, unit: true))
+                        HistoryRow(rank: i + 1, kind: kind, item: item, values: both(item))
                     }
                 }
                 if list.count > rows {
@@ -210,10 +210,17 @@ struct HistoryView: View {
         }
     }
 
-    /// Valeur choisie en haut : « 12 h » ou « 340 » (« 340 écoutes » avec l'unité).
-    private func value(_ n: UInt32, unit: Bool = false) -> String {
-        if shown.byTime { return MonthView.duration(n) }
-        return unit ? (n > 1 ? tr("%@ écoutes", number(n)) : tr("%@ écoute", number(n))) : number(n)
+    /// Valeur choisie en haut : « 12 h » ou « 340 ».
+    private func value(_ n: UInt32) -> String {
+        shown.byTime ? MonthView.duration(n) : number(n)
+    }
+
+    /// Temps et écoutes d'une ligne, celui du classement d'abord. Temps inconnu de Deezer : les écoutes seules.
+    private func both(_ item: HistoryTop) -> [String] {
+        let plays = item.plays > 1 ? tr("%@ écoutes", number(item.plays)) : tr("%@ écoute", number(item.plays))
+        guard item.minutes > 0 else { return [plays] }
+        let time = MonthView.duration(item.minutes)
+        return shown.byTime ? [time, plays] : [plays, time]
     }
 
     fileprivate static var formatter: DateFormatter {
@@ -277,7 +284,7 @@ private struct HistoryRow: View {
     let rank: Int
     let kind: String
     let item: HistoryTop
-    let value: String
+    let values: [String]
     @State private var link: HistoryLink?
 
     /// Déjà cherchées ; `nil` gardé : rien de sûr chez Deezer.
@@ -299,7 +306,10 @@ private struct HistoryRow: View {
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                Text(value).font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .trailing, spacing: 2) {
+                    ForEach(values, id: \.self) { Text($0).foregroundStyle($0 == values[0] ? .primary : .secondary) }
+                }
+                .font(.caption.monospacedDigit()).lineLimit(1).fixedSize()
             }
             .padding(.vertical, 4)
             .contentShape(Rectangle())
