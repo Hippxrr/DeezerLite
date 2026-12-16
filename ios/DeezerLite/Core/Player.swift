@@ -1777,6 +1777,7 @@ final class Player {
         refreshed = []
         lovedIds = []
         lovedCard = nil
+        disliked = []
         lyricsCache = [:]
         noLyrics = [:]
     }
@@ -1917,6 +1918,7 @@ final class Player {
         status = Status(playing: false, positionMs: 0, durationMs: 0)
         loading = false
         isFlow = false
+        disliked = []
         NowPlaying.update(track: nil, status: status, cover: nil)
         profileGeneration += 1
         profileEpoch += 1
@@ -2019,6 +2021,7 @@ final class Player {
         status = Status(playing: false, positionMs: 0, durationMs: 0)
         loading = false
         isFlow = false
+        disliked = []
         home = nil
         library = [:]
         details = [:]
@@ -2624,6 +2627,48 @@ final class Player {
                 playFailed(error, before: before, request: request, showing: 0)
             }
         }
+    }
+
+    /// Titres refusés depuis l'ouverture de l'app (« Je n'aime pas », en Flow).
+    private(set) var disliked: Set<Int64> = []
+
+    /// « Je n'aime pas » : titre suivant, et Deezer ne recommande plus celui-ci. Déjà refusé : annulé.
+    func toggleDislike(_ track: Track) {
+        guard let core, track.id > 0 else { return }
+        let id = track.id
+        let banned = !disliked.contains(id)
+        if banned {
+            disliked.insert(id)
+            next()
+        } else {
+            disliked.remove(id)
+        }
+        Task {
+            do {
+                try await core.banTrack(id: id, banned: banned)
+                showToast(banned ? tr("Flow ne proposera plus ce titre") : tr("Flow pourra reproposer ce titre"))
+            } catch {
+                if banned { disliked.remove(id) } else { disliked.insert(id) }
+                showToast(describe(error), seconds: 4)
+            }
+        }
+    }
+
+    func flowStyles(all: Bool) async throws -> FlowStyles {
+        guard let core else { throw CoreError.Player }
+        return try await core.flowStyles(all: all)
+    }
+
+    /// Styles du titre en cours, mis en avant dans « Personnaliser Flow ».
+    var currentFlowStyles: [String] { current.flatMap { core?.flowStylesOf(id: $0.id) } ?? [] }
+
+    /// Styles du Flow enregistrés sur le compte (`nil` : ceux choisis par Deezer), puis la suite du Flow est redemandée : avant
+    /// ses prochains titres venaient encore des anciens styles. Le titre en cours continue.
+    func setFlowStyles(_ styles: [FlowStyle]?) async throws {
+        guard let core else { throw CoreError.Player }
+        try await core.setFlowStyles(styles: styles)
+        guard isFlow else { return }
+        Task { do { try await core.renewFlow() } catch { showToast(describe(error), seconds: 4) } }
     }
 
     /// Lance le mix inspiré d'un titre (« Mixes inspirés par » de l'accueil).

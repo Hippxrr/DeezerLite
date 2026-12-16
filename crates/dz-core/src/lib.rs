@@ -54,6 +54,8 @@ pub enum PlayerCmd {
     PlayFlow { tracks: Vec<TrackInfo>, context: Option<ListenContext> },
     /// (interne) Nouveaux titres du Flow reçus en arrière-plan ; liste vide = la demande a échoué.
     FlowMore { tracks: Vec<TrackInfo> },
+    /// Styles du Flow changés : le titre en cours et ceux ajoutés à la main restent, la suite est remplacée.
+    FlowRenew { tracks: Vec<TrackInfo> },
     /// (interne) Fiche complète d'un titre redemandée en arrière-plan (tous les artistes crédités).
     Enrich { info: TrackInfo },
     /// (interne) Fiches des titres suivants reçues en une seule demande (voir `enrich_ahead`), en un seul message.
@@ -954,6 +956,23 @@ impl Actor {
                 self.reset_prefetch();
                 self.emit_edit(QueueEdit::Insert { at, tracks: added, index: self.index });
                 self.enrich_ahead(); // titres ajoutés (suite du Flow, ajout à la file)
+            }
+            PlayerCmd::FlowRenew { tracks } => {
+                if !self.flow || tracks.is_empty() || self.queue.is_empty() {
+                    return;
+                }
+                let next = (self.index + 1).min(self.queue.len());
+                let kept: Vec<i64> = self.queue.drain(next..).filter(|id| self.added.contains(id)).collect();
+                self.queue.extend(kept);
+                let fresh: Vec<i64> = tracks.iter().map(|t| t.id).filter(|id| !self.queue.contains(id)).collect();
+                self.queue.extend(fresh);
+                self.seed_infos(tracks);
+                if !self.original.is_empty() {
+                    self.original = self.queue.clone();
+                }
+                self.reset_prefetch();
+                self.emit_queue();
+                self.enrich_ahead();
             }
             PlayerCmd::PlayQueue { tracks, index, context } => {
                 if tracks.is_empty() {
@@ -2360,6 +2379,18 @@ mod tests {
         // Fermer le titre arrête le Flow.
         a.on_cmd(PlayerCmd::Close).await;
         assert!(!a.flow && a.queue.is_empty());
+    }
+
+    #[tokio::test]
+    async fn new_flow_styles_replace_only_what_comes_next() {
+        let mut a = actor(vec![1, 2, 3, 4], 1);
+        // Plus en Flow (autre lecture lancée entre-temps) : rien ne change.
+        a.on_cmd(PlayerCmd::FlowRenew { tracks: vec![track(9)] }).await;
+        assert_eq!(a.queue, vec![1, 2, 3, 4]);
+        a.flow = true;
+        a.on_cmd(PlayerCmd::QueueAdd { tracks: vec![track(7)], next: false }).await;
+        a.on_cmd(PlayerCmd::FlowRenew { tracks: vec![track(2), track(8), track(9)] }).await;
+        assert_eq!((a.queue.clone(), a.index), (vec![1, 2, 7, 8, 9], 1));
     }
 
     /// Les modifications envoyées donnent exactement la même file que l'envoi complet.

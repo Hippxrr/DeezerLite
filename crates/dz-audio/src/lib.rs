@@ -22,7 +22,7 @@ use cpal::{FromSample, SampleFormat, SizedSample};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_MP3};
 use symphonia::core::errors::Error as SymError;
-use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, SeekedTo};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
@@ -741,6 +741,53 @@ struct Track {
     norm: f32,
     /// Long MP3 à débit constant (épisode de podcast) : un saut va droit au bon octet (voir `Track::seek`).
     direct_seek: bool,
+    /// Table de repères d'un FLAC (voir `FlacTable`).
+    table: Option<FlacTable>,
+}
+
+/// Repères d'un FLAC de Deezer (un toutes les 10 s environ) : l'endroit d'un saut se calcule. Avant, l'analyseur cherchait en
+/// coupant l'intervalle en deux ; dans un titre pas encore reçu, chaque essai à côté refaisait une requête (2 à 5 pour un
+/// saut). Les repères lui sont cachés : il lit tout droit à partir de l'endroit donné (voir `SkipId3::seek`).
+struct FlacTable {
+    /// (échantillon, octet après l'en-tête), du début à la fin du titre.
+    points: Vec<(u64, u64)>,
+    rate: u64,
+    /// Octet où l'analyseur reprend, partagé avec la source.
+    jump: Arc<AtomicU64>,
+}
+
+impl FlacTable {
+    /// Repères qui encadrent l'échantillon `ts`.
+    fn around(&self, ts: u64) -> [(u64, u64); 2] {
+        let i = self.points.partition_point(|p| p.0 <= ts).clamp(1, self.points.len() - 1);
+        [self.points[i - 1], self.points[i]]
+    }
+
+    fn seek(&self, format: &mut dyn FormatReader, track_id: u32, ts: u64) -> Result<SeekedTo, SymError> {
+        let mut around = self.around(ts);
+        // Endroit estimé ; arrivé trop loin, de nouveau avec ce qu'on vient d'apprendre, puis le repère d'avant, puis le début.
+        for attempt in 0..4 {
+            let at = match attempt {
+                0 | 1 => flac_guess(around, ts),
+                2 => around[0].1,
+                _ => 0,
+            };
+            self.jump.store(at, Ordering::Relaxed);
+            let seeked = format.seek(SeekMode::Accurate, SeekTo::TimeStamp { ts, track_id })?;
+            if seeked.actual_ts <= ts || at == 0 {
+                return Ok(seeked);
+            }
+            around[1] = (seeked.actual_ts, at);
+        }
+        unreachable!("le dernier essai part du début")
+    }
+}
+
+/// Endroit estimé de l'échantillon `ts` entre deux repères, un peu avant : arriver après obligerait à revenir en arrière.
+fn flac_guess([lo, hi]: [(u64, u64); 2], ts: u64) -> u64 {
+    let (bytes, samples) = (hi.1.saturating_sub(lo.1), hi.0.saturating_sub(lo.0).max(1));
+    let inside = (u128::from(bytes) * u128::from(ts.saturating_sub(lo.0).min(samples)) / u128::from(samples)) as u64;
+    lo.1 + inside.saturating_sub((bytes / 12).max(16 * 1024))
 }
 
 /// Saute l'étiquette ID3v2 en tête de flux. Les aperçus Deezer commencent par une étiquette vide
@@ -752,6 +799,8 @@ struct SkipId3 {
     /// Octets déjà lus mais à rejouer (flux non seekable sans étiquette).
     prefix: Vec<u8>,
     prefix_pos: usize,
+    /// FLAC avec repères : (taille de l'en-tête, octet du prochain saut après lui).
+    flac: Option<(u64, Arc<AtomicU64>)>,
 }
 
 impl SkipId3 {
@@ -773,7 +822,7 @@ impl SkipId3 {
             0
         };
 
-        let mut me = Self { inner, offset, prefix: Vec::new(), prefix_pos: 0 };
+        let mut me = Self { inner, offset, prefix: Vec::new(), prefix_pos: 0, flac: None };
         if me.inner.is_seekable() {
             me.inner.seek(SeekFrom::Start(offset))?;
         } else if is_tag {
@@ -799,6 +848,78 @@ impl SkipId3 {
         self.inner.seek(SeekFrom::Start(self.offset))?;
         Ok(!head.windows(4).any(|w| w == b"Xing" || w == b"VBRI"))
     }
+
+    /// Repères d'un FLAC, s'il en a. L'en-tête déjà lu est rejoué sans eux ; pas de repères : le flux revient à son début.
+    fn flac_table(&mut self) -> io::Result<Option<FlacTable>> {
+        if !self.is_seekable() {
+            return Ok(None);
+        }
+        let Some((head, points, rate)) = read_flac_head(self.inner.as_mut())? else {
+            self.inner.seek(SeekFrom::Start(self.offset))?;
+            return Ok(None);
+        };
+        let first = head.len() as u64;
+        self.inner.seek(SeekFrom::Start(self.offset + first))?;
+        let jump = Arc::new(AtomicU64::new(0));
+        self.flac = Some((first, jump.clone()));
+        self.prefix = head;
+        Ok(Some(FlacTable { points, rate, jump }))
+    }
+}
+
+/// En-tête d'un FLAC, sa table de repères remplacée par du remplissage, les repères et la fréquence. `None` : autre format,
+/// pas de repères, ou en-tête inhabituel (grosse image…) : lu comme avant.
+fn read_flac_head(src: &mut dyn MediaSource) -> io::Result<Option<(Vec<u8>, Vec<(u64, u64)>, u64)>> {
+    const MAX: u64 = 64 * 1024;
+    let Some(total) = src.byte_len() else { return Ok(None) };
+    let mut head = Vec::new();
+    let mut add = |head: &mut Vec<u8>, n: u64| -> io::Result<bool> {
+        Ok(n + head.len() as u64 <= MAX && (&mut *src).take(n).read_to_end(head)? as u64 == n)
+    };
+    if !add(&mut head, 4)? || head != b"fLaC" {
+        return Ok(None);
+    }
+    let (mut points, mut rate, mut samples) = (vec![(0, 0)], 0, 0);
+    loop {
+        let at = head.len();
+        if !add(&mut head, 4)? {
+            return Ok(None);
+        }
+        let (kind, last) = (head[at] & 0x7f, head[at] & 0x80 != 0);
+        let len = u32::from_be_bytes([0, head[at + 1], head[at + 2], head[at + 3]]);
+        if !add(&mut head, u64::from(len))? {
+            return Ok(None);
+        }
+        let body = &head[at + 4..];
+        let be = |b: &[u8]| b.iter().fold(0u64, |v, x| v << 8 | u64::from(*x));
+        if kind == 0 && body.len() >= 18 {
+            let v = be(&body[10..18]);
+            (rate, samples) = (v >> 44, v & 0xf_ffff_ffff);
+        } else if kind == 3 {
+            for p in body.chunks_exact(18) {
+                let (ts, off) = (be(&p[..8]), be(&p[8..16]));
+                // Repères dans l'ordre seulement (les places vides sont à la fin, avec un numéro énorme).
+                let prev = points[points.len() - 1];
+                if ts > prev.0 && off > prev.1 && ts != u64::MAX {
+                    points.push((ts, off));
+                }
+            }
+            head[at] = head[at] & 0x80 | 1;
+        }
+        if last {
+            break;
+        }
+    }
+    let (first, end) = (head.len() as u64, points[points.len() - 1]);
+    // Le son commence bien juste après l'en-tête, et les repères tiennent dans le titre.
+    let mut sync = Vec::new();
+    (&mut *src).take(2).read_to_end(&mut sync)?;
+    let framed = sync.len() == 2 && sync[0] == 0xff && sync[1] & 0xfe == 0xf8;
+    if !framed || rate == 0 || points.len() < 2 || samples <= end.0 || total.saturating_sub(first) <= end.1 {
+        return Ok(None);
+    }
+    points.push((samples, total - first));
+    Ok(Some((head, points, rate)))
 }
 
 impl Read for SkipId3 {
@@ -816,6 +937,15 @@ impl Read for SkipId3 {
 impl Seek for SkipId3 {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
         let abs = match to {
+            // FLAC avec repères : l'analyseur croit revenir au premier son, il reprend à l'endroit calculé.
+            SeekFrom::Start(n) if self.flac.is_some() => {
+                let (first, jump) = self.flac.as_ref().expect("flac");
+                self.inner.seek(SeekFrom::Start(self.offset + first + jump.load(Ordering::Relaxed)))?;
+                // Un octet neutre avant le son : arrivé pile sur une trame, l'analyseur gardait l'état d'avant le saut et le
+                // son qui suit était abîmé.
+                (self.prefix, self.prefix_pos) = (vec![0], 0);
+                return Ok(n);
+            }
             SeekFrom::Start(n) => self.inner.seek(SeekFrom::Start(n + self.offset))?,
             other => self.inner.seek(other)?,
         };
@@ -825,9 +955,13 @@ impl Seek for SkipId3 {
 
 impl MediaSource for SkipId3 {
     fn is_seekable(&self) -> bool {
-        self.prefix.is_empty() && self.inner.is_seekable()
+        (self.prefix.is_empty() || self.flac.is_some()) && self.inner.is_seekable()
     }
     fn byte_len(&self) -> Option<u64> {
+        // FLAC avec repères : fenêtre de recherche trop petite pour être coupée en deux par l'analyseur.
+        if let Some((first, _)) = &self.flac {
+            return Some(first + 8 * 1024);
+        }
         self.inner.byte_len().map(|l| l.saturating_sub(self.offset))
     }
 }
@@ -846,6 +980,7 @@ fn open_track(p: Pending, out_rate: u32, out_ch: usize) -> Result<Track, AudioEr
     }
     let mut src = SkipId3::new(p.src).map_err(|e| AudioError::Decode(format!("lecture du flux: {e}")))?;
     let constant = src.constant_bitrate().map_err(|e| AudioError::Decode(format!("lecture du flux: {e}")))?;
+    let table = src.flac_table().map_err(|e| AudioError::Decode(format!("lecture du flux: {e}")))?;
     let mss = MediaSourceStream::new(Box::new(src), Default::default());
     let probed = symphonia::default::get_probe()
         .format(
@@ -881,7 +1016,7 @@ fn open_track(p: Pending, out_rate: u32, out_ch: usize) -> Result<Track, AudioEr
         None
     };
     let direct_seek = constant && params.codec == CODEC_TYPE_MP3 && duration_ms >= DIRECT_SEEK_MS;
-    Ok(Track { id: p.id, direct_seek, format, decoder, track_id, src_ch, rs, src_rate, duration_ms, sbuf: None, pending: Vec::new(), delivered: 0, out_rate, eof: false, norm: p.norm })
+    Ok(Track { id: p.id, direct_seek, table, format, decoder, track_id, src_ch, rs, src_rate, duration_ms, sbuf: None, pending: Vec::new(), delivered: 0, out_rate, eof: false, norm: p.norm })
 }
 
 /// Remappe des échantillons entrelacés `src_ch` -> `dst_ch` (mono<->stéréo, sinon troncature/zéros).
@@ -1006,10 +1141,11 @@ impl Track {
         // épisode à 45 min attendait 43 Mo. Débit constant : l'octet visé se calcule (écart mesuré sur une trentaine : moins
         // de 0,5 s). Retour au début : exact, il ne coûte rien.
         let mode = if self.direct_seek && ms > 0 { SeekMode::Coarse } else { SeekMode::Accurate };
-        let seeked = self
-            .format
-            .seek(mode, to)
-            .map_err(|e| AudioError::Decode(format!("seek: {e}")))?;
+        let seeked = match &self.table {
+            Some(table) => table.seek(self.format.as_mut(), self.track_id, ms * table.rate / 1000),
+            None => self.format.seek(mode, to),
+        }
+        .map_err(|e| AudioError::Decode(format!("seek: {e}")))?;
         self.decoder.reset();
         if let Some(rs) = &mut self.rs {
             rs.reset();
@@ -1949,6 +2085,103 @@ mod tests {
     }
 
     /// Petit fichier WAV (silence) ouvert comme un vrai titre.
+    /// FLAC de 2 min à débit très inégal : le son de chaque trame est son numéro. Un repère toutes les 10 s environ.
+    fn flac(table: bool) -> Vec<u8> {
+        let crc = |d: &[u8], poly: u16, top: u16| d.iter().fold(0u16, |c, b| {
+            (0..8).fold(c ^ if top == 0x80 { u16::from(*b) } else { u16::from(*b) << 8 }, |c, _| if c & top != 0 { c << 1 ^ poly } else { c << 1 })
+        });
+        let frames = 120 * 44_100 / 4096u64;
+        let (mut sound, mut points) = (Vec::new(), Vec::new());
+        for i in 0..frames {
+            if i % 108 == 0 {
+                points.extend([&(i * 4096).to_be_bytes()[..], &(sound.len() as u64).to_be_bytes()[..], &[0x10, 0]].concat());
+            }
+            let mut f = vec![0xFF, 0xF8, 0xC9, 0x18];
+            match i {
+                0..=0x7F => f.push(i as u8),
+                _ => f.extend([0xC0 | (i >> 6) as u8, 0x80 | (i & 0x3F) as u8]),
+            }
+            f.push(crc(&f, 0x07, 0x80) as u8);
+            for _ in 0..2 {
+                // Trame muette toute petite, ou 8 Ko par canal.
+                let (kind, n) = if i % 50 < 20 { (2, 4096) } else { (0, 1) };
+                f.push(kind);
+                (0..n).for_each(|_| f.extend((i as u16).to_be_bytes()));
+            }
+            f.extend(crc(&f, 0x8005, 0x8000).to_be_bytes());
+            sound.extend(f);
+        }
+        points.extend([&[0xFF; 8][..], &[0; 10]].concat()); // place vide
+        let mut info = vec![0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0];
+        info.extend((44_100u64 << 44 | 1 << 41 | 15 << 36 | frames * 4096).to_be_bytes());
+        info.resize(34, 0);
+        let mut out = b"fLaC".to_vec();
+        let blocks = [(0, info), (3, points), (1, vec![0; 8192])];
+        for (kind, body) in blocks.iter().filter(|b| table || b.0 != 3) {
+            out.push(if *kind == 1 { 0x81 } else { *kind });
+            out.extend(&(body.len() as u32).to_be_bytes()[1..]);
+            out.extend(body);
+        }
+        out.extend(sound);
+        out
+    }
+
+    /// Un saut dans un FLAC avec repères tombe sur la bonne trame, presque toujours du premier coup : une requête à Deezer
+    /// par place demandée quand le titre n'est pas encore reçu.
+    #[test]
+    fn flac_seeks_go_straight_to_the_right_place() {
+        struct Places(Cursor<Vec<u8>>, Arc<Mutex<Vec<u64>>>);
+        impl Read for Places {
+            fn read(&mut self, b: &mut [u8]) -> io::Result<usize> { self.0.read(b) }
+        }
+        impl Seek for Places {
+            fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+                let at = self.0.seek(to)?;
+                self.1.lock().unwrap().push(at);
+                Ok(at)
+            }
+        }
+        impl MediaSource for Places {
+            fn is_seekable(&self) -> bool { true }
+            fn byte_len(&self) -> Option<u64> { self.0.byte_len() }
+        }
+        for table in [true, false] {
+            let places = Arc::new(Mutex::new(Vec::new()));
+            let src = Places(Cursor::new(flac(table)), places.clone());
+            let mut t = open_track(Pending { id: 1, src: Box::new(src), ext: Some("flac".into()), norm: 1.0 }, 44_100, 2).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(t.table.is_some(), table);
+            let (mut tries, mut n) = (0, 0);
+            // Vers l'avant, vers l'arrière, début et toute fin.
+            for ms in (0..119_000).step_by(1_700).chain([118_900, 60_000, 59_999, 10_031, 1, 0]) {
+                places.lock().unwrap().clear();
+                let at = t.seek(ms).unwrap_or_else(|e| panic!("{ms} : {e}"));
+                let frame = ms * 44_100 / 1000 / 4096;
+                assert!(at.abs_diff(frame * 4096 * 1000 / 44_100) <= 1, "{ms} : arrivé à {at}");
+                // Les trames qui suivent aussi : la première peut être juste et la suite abîmée (voir `SkipId3::seek`).
+                for next in frame..(frame + 6).min(120 * 44_100 / 4096) {
+                    let mut out = Vec::new();
+                    t.step(2, &mut out).unwrap_or_else(|e| panic!("{e}"));
+                    assert_eq!((out[0] * 32_768.0) as u64, next, "son d'une autre trame à {ms}");
+                }
+                tries += places.lock().unwrap().len();
+                n += 1;
+            }
+            if table {
+                assert!(tries * 2 < n * 3, "{tries} places demandées pour {n} sauts");
+            }
+        }
+    }
+
+    /// Dernier repère hors du titre (fichier abîmé) : repères ignorés, le titre s'ouvre quand même.
+    #[test]
+    fn a_flac_with_a_broken_table_still_opens() {
+        let mut data = flac(true);
+        let last = 46 + 18 * 11 + 8;
+        data[last..last + 8].fill(0xFF);
+        let t = open_track(Pending { id: 1, src: Box::new(Cursor::new(data)), ext: Some("flac".into()), norm: 1.0 }, 44_100, 2).unwrap_or_else(|e| panic!("{e}"));
+        assert!(t.table.is_none());
+    }
+
     fn wav_track(id: i64) -> Track {
         let data_len = 4u32 * 100;
         let mut v = Vec::new();

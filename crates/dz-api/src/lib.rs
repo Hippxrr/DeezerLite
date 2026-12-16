@@ -20,8 +20,10 @@ mod recognize;
 pub use recognize::Recognized;
 pub use personal::{cut_mp3, is_mp3, read_mp3_tags, tag_mp3};
 mod cover;
+mod flow;
 mod listen;
 pub use listen::ListenContext;
+pub use flow::{FlowStyle, FlowStyles};
 /// Pour les crates qui lisent ou écrivent du JSON sans en dépendre elles-mêmes.
 pub use serde_json;
 mod stats;
@@ -283,13 +285,15 @@ pub struct DeezerClient {
     loved_gen: Arc<std::sync::atomic::AtomicU64>,
     /// Dernière ouverture de session réussie : quand, et pour quel profil (voir `init_session`).
     renewed: std::sync::Mutex<Option<(std::time::Instant, Option<u64>)>>,
+    /// Styles de chaque titre reçu du Flow (voir `flow_styles_of`).
+    flow_genres: std::sync::Mutex<std::collections::HashMap<i64, Vec<String>>>,
 }
 
 impl DeezerClient {
     pub fn new() -> Result<Self> {
         let jar = Arc::new(CookieStoreMutex::default());
         let http = std::sync::RwLock::new(Self::build_http(jar.clone())?);
-        Ok(Self { http, jar, session: RwLock::new(None), refresh_lock: Mutex::new(()), loved_cache: std::sync::Mutex::new(None), loved_fetch: Mutex::new(()), date_cache: std::sync::Mutex::new(std::collections::HashMap::new()), home_cache: std::sync::Mutex::new(None), podcasts: std::sync::atomic::AtomicBool::new(false), recent_on: std::sync::atomic::AtomicBool::new(true), lang: std::sync::RwLock::new("fr".into()), profile: std::sync::Mutex::new(None), family: std::sync::Mutex::new(None), jwt: std::sync::Mutex::new(None), cover_fixes: std::sync::Mutex::new(std::collections::HashMap::new()), cover_fixes_file: std::sync::Mutex::new(None), cover_misses: std::sync::Mutex::new(std::collections::HashMap::new()), loved_gen: Arc::default(), renewed: std::sync::Mutex::new(None) })
+        Ok(Self { http, jar, session: RwLock::new(None), refresh_lock: Mutex::new(()), loved_cache: std::sync::Mutex::new(None), loved_fetch: Mutex::new(()), date_cache: std::sync::Mutex::new(std::collections::HashMap::new()), home_cache: std::sync::Mutex::new(None), podcasts: std::sync::atomic::AtomicBool::new(false), recent_on: std::sync::atomic::AtomicBool::new(true), lang: std::sync::RwLock::new("fr".into()), profile: std::sync::Mutex::new(None), family: std::sync::Mutex::new(None), jwt: std::sync::Mutex::new(None), cover_fixes: std::sync::Mutex::new(std::collections::HashMap::new()), cover_fixes_file: std::sync::Mutex::new(None), cover_misses: std::sync::Mutex::new(std::collections::HashMap::new()), loved_gen: Arc::default(), renewed: std::sync::Mutex::new(None), flow_genres: std::sync::Mutex::default() })
     }
 
     /// Langue de l'app (« fr », « en », « es »). Changée : l'accueil gardé est oublié (relu dans cette langue).

@@ -33,22 +33,48 @@ const PIPE_ARTIST_LATEST: &str = "query ArtistLatest($artistId: String!) { artis
 
 /// « Écouté récemment » du site de Deezer : seulement le type et le numéro de chaque élément (voir `add_flow_to_recent`).
 const PIPE_RECENT: &str = "query RecentlyPlayed { me { recentlyPlayed(first: 40) { edges { node { __typename ... on Album { id } ... on Artist { id } ... on Playlist { id } ... on Podcast { id } ... on FlowConfig { id } } } } } }";
-const PIPE_LYRICS: &str = "query TrackLyrics($trackId: String!) { track(trackId: $trackId) { id lyrics { id text copyright synchronizedLines { line milliseconds } } } }";
+const PIPE_LYRICS: &str = "query TrackLyrics($trackId: String!) { track(trackId: $trackId) { id lyrics { id text copyright synchronizedLines { line milliseconds duration } } } }";
 
 /// Titres aimés coupés par le réseau en cours de route (message traduit par les apps).
 const LOVED_INCOMPLETE: &str = "titres aimés incomplets (réseau), réessaie";
+
+/// Lignes synchronisées (« ligne, durée chantée en ms ») avec une ligne vide à chaque passage sans voix : avant le premier mot
+/// (4 s au moins), et quand la ligne suivante part plus de 5 s après la fin de celle-ci. Les lignes vides de Deezer sont gardées.
+fn with_breaks(lines: Vec<(LyricLine, u64)>) -> Vec<LyricLine> {
+    let blank = |l: &LyricLine| l.text.trim().is_empty();
+    let mut out: Vec<LyricLine> = Vec::with_capacity(lines.len() + 4);
+    // Fin du chant jusqu'ici, et silence minimal pour montrer une pause. Deux voix à la fois : la fin la plus tardive (un
+    // chœur court pendant une longue ligne ne marque pas une pause).
+    let mut sung = Some((0, 4000));
+    let mut end = 0;
+    for (line, duration) in lines {
+        if let Some((end, gap)) = sung.filter(|_| !blank(&line)) {
+            if line.ms > end + gap {
+                out.push(LyricLine { ms: end, text: String::new() });
+            }
+        }
+        // Deux lignes vides de suite : un seul passage.
+        if blank(&line) && out.last().is_some_and(blank) {
+            continue;
+        }
+        end = end.max(line.ms + duration);
+        sung = (!blank(&line) && duration > 0).then_some((end, 5000));
+        out.push(line);
+    }
+    out
+}
 
 /// Réponse du service récent : `None` s'il n'a pas de paroles pour ce titre.
 fn lyrics_from_pipe(data: &Value) -> Option<Lyrics> {
     let l = data.pointer("/track/lyrics").filter(|v| !v.is_null())?;
     let copyright = vs(l, "copyright");
-    let synced: Vec<LyricLine> = l
+    let synced: Vec<(LyricLine, u64)> = l
         .get("synchronizedLines")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter(|x| x.get("milliseconds").is_some_and(|m| !m.is_null())).map(|x| LyricLine { ms: vn(x, "milliseconds"), text: vs(x, "line") }).collect())
+        .map(|a| a.iter().filter(|x| x.get("milliseconds").is_some_and(|m| !m.is_null())).map(|x| (LyricLine { ms: vn(x, "milliseconds"), text: vs(x, "line") }, vn(x, "duration"))).collect())
         .unwrap_or_default();
-    if synced.iter().any(|x| !x.text.trim().is_empty()) {
-        return Some(Lyrics { synced: true, lines: synced, copyright, source: "deezer" });
+    if synced.iter().any(|(x, _)| !x.text.trim().is_empty()) {
+        return Some(Lyrics { synced: true, lines: with_breaks(synced), copyright, source: "deezer" });
     }
     let text = vs(l, "text");
     if text.trim().is_empty() {
@@ -339,7 +365,7 @@ pub(crate) fn vs(v: &Value, k: &str) -> String {
     }
 }
 
-fn vi(v: &Value, k: &str) -> i64 {
+pub(crate) fn vi(v: &Value, k: &str) -> i64 {
     vs(v, k).parse().unwrap_or(0)
 }
 
@@ -1233,8 +1259,9 @@ impl DeezerClient {
     pub async fn flow(&self) -> Result<Vec<TrackInfo>> {
         let uid = self.user_id().await?;
         let r: Value = self.gw("radio.getUserRadio", &json!({ "user_id": uid.to_string() })).await?;
-        let items = r.get("data").and_then(Value::as_array).or_else(|| r.as_array());
-        let t = main_artist_only(tracks(items.map_or(&[][..], Vec::as_slice)));
+        let items = r.get("data").and_then(Value::as_array).or_else(|| r.as_array()).map_or(&[][..], Vec::as_slice);
+        self.note_flow_genres(items);
+        let t = main_artist_only(tracks(items));
         if t.is_empty() {
             return Err(DeezerError::EmptyResults);
         }
@@ -1541,19 +1568,19 @@ impl DeezerClient {
             Err(e) => return Err(e),
         };
         let copyright = vs(&r, "LYRICS_COPYRIGHTS");
-        let synced: Vec<LyricLine> = r
+        let synced: Vec<(LyricLine, u64)> = r
             .get("LYRICS_SYNC_JSON")
             .and_then(Value::as_array)
             .map(|a| {
                 a.iter()
                     .filter(|l| l.get("milliseconds").is_some())
-                    .map(|l| LyricLine { ms: vn(l, "milliseconds"), text: vs(l, "line") })
+                    .map(|l| (LyricLine { ms: vn(l, "milliseconds"), text: vs(l, "line") }, vn(l, "duration")))
                     .collect()
             })
             .unwrap_or_default();
         // Une ligne vide en tête ou en fin ne sert à rien ; les lignes vides au milieu marquent un silence.
-        if synced.iter().any(|l| !l.text.trim().is_empty()) {
-            return Ok(Some(Lyrics { synced: true, lines: synced, copyright, source: "deezer" }));
+        if synced.iter().any(|(l, _)| !l.text.trim().is_empty()) {
+            return Ok(Some(Lyrics { synced: true, lines: with_breaks(synced), copyright, source: "deezer" }));
         }
         let text = vs(&r, "LYRICS_TEXT");
         if text.trim().is_empty() {
@@ -1779,6 +1806,29 @@ mod tests {
         assert!(!l.synced && l.lines.iter().map(|x| x.text.as_str()).eq(["a", "b"]));
         assert!(lyrics_from_pipe(&json!({ "track": { "lyrics": null } })).is_none());
         assert!(lyrics_from_pipe(&json!({ "track": null })).is_none());
+    }
+
+    #[test]
+    fn lyrics_breaks_get_an_empty_line() {
+        let line = |ms: u64, d: u64, t: &str| json!({ "line": t, "milliseconds": ms, "duration": d });
+        let shown = |lines: Vec<Value>| -> Vec<(u64, String)> {
+            let l = lyrics_from_pipe(&json!({ "track": { "lyrics": { "synchronizedLines": lines } } })).unwrap();
+            l.lines.into_iter().map(|x| (x.ms, x.text)).collect()
+        };
+        let s = |ms: u64, t: &str| (ms, t.to_owned());
+        // Intro de 9 s, puis 8 s sans voix après « un » ; 3 s seulement après « deux ».
+        assert_eq!(shown(vec![line(9000, 2000, "un"), line(19000, 2000, "deux"), line(24000, 2000, "trois")]),
+                   [s(0, ""), s(9000, "un"), s(11000, ""), s(19000, "deux"), s(24000, "trois")]);
+        // Lignes vides de Deezer : gardées, sans doublon. Durée inconnue ou paroles dès le début : rien d'ajouté.
+        assert_eq!(shown(vec![line(1000, 2000, "un"), line(3000, 0, ""), line(6000, 0, ""), line(20000, 0, "deux"), line(60000, 0, "trois")]),
+                   [s(1000, "un"), s(3000, ""), s(20000, "deux"), s(60000, "trois")]);
+        // Chœur court pendant une longue ligne : la pause part de la fin de la longue, ou n'existe pas.
+        assert_eq!(shown(vec![line(1000, 19000, "un"), line(2000, 1000, "oh"), line(22000, 1000, "deux")]),
+                   [s(1000, "un"), s(2000, "oh"), s(22000, "deux")]);
+        assert_eq!(shown(vec![line(1000, 9000, "un"), line(2000, 1000, "oh"), line(22000, 1000, "deux")]),
+                   [s(1000, "un"), s(2000, "oh"), s(10000, ""), s(22000, "deux")]);
+        // Lignes qui se chevauchent : pas d'erreur.
+        assert_eq!(shown(vec![line(1000, 9000, "un"), line(2000, 1000, "deux")]), [s(1000, "un"), s(2000, "deux")]);
     }
 
     #[test]

@@ -1480,9 +1480,9 @@ struct NowPlayingView: View {
 
     private var trackControls: some View {
         HStack {
-            // Flow : file sans fin, répéter ou mélanger n'a pas de sens (place gardée pour ne pas décaler les boutons).
+            // Flow : file sans fin, répéter ou mélanger n'a pas de sens. « Je n'aime pas » et les styles de Flow à leur place.
             if player.isFlow {
-                Color.clear.frame(width: 44, height: 44)
+                DislikeButton()
             } else {
                 Button { player.cycleRepeat() } label: {
                     Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat").font(.system(size: 17, weight: .semibold))
@@ -1508,7 +1508,7 @@ struct NowPlayingView: View {
             .skipEnabled(player.hasNext)
             Spacer()
             if player.isFlow {
-                Color.clear.frame(width: 44, height: 44)
+                FlowStylesButton()
             } else {
                 Button { player.toggleShuffle() } label: {
                     ShuffleIcon(on: player.shuffle)
@@ -3226,7 +3226,8 @@ private struct LyricsList: UIViewRepresentable {
         private weak var view: UICollectionView?
         private var dataSource: UICollectionViewDiffableDataSource<Int, Item>!
         /// Ligne en cours (-1 : avant la première).
-        private var active = -1
+        private var active = -1 { didSet { now.line = active } }
+        private let now = LyricsNow()
         /// Ligne à centrer dès que la liste a sa taille (ouverture des paroles).
         private var pendingCenter: Int?
         /// Jusqu'à quand le texte ne suit plus la ligne en cours (l'utilisateur le fait défiler).
@@ -3270,11 +3271,20 @@ private struct LyricsList: UIViewRepresentable {
                     cell.contentView.alpha = 1
                 case .line(let i):
                     let text = lines[i].text
-                    cell.contentConfiguration = UIHostingConfiguration {
-                        Text(text.trimmingCharacters(in: .whitespaces).isEmpty ? "♪" : text)
-                            .font(.title2.weight(.bold)).foregroundStyle(.white)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }.margins(.horizontal, 0).margins(.vertical, 9)
+                    let silent = text.trimmingCharacters(in: .whitespaces).isEmpty
+                    if silent, let self, self.synced, let end = lines[i...].first(where: { $0.ms > lines[i].ms }) {
+                        // Passage sans voix : trois points jusqu'à la reprise du chant.
+                        cell.contentConfiguration = UIHostingConfiguration {
+                            BreakDots(line: i, start: lines[i].ms, end: end.ms, now: self.now)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.margins(.horizontal, 0).margins(.vertical, 9)
+                    } else {
+                        cell.contentConfiguration = UIHostingConfiguration {
+                            Text(silent ? "♪" : text)
+                                .font(.title2.weight(.bold)).foregroundStyle(.white)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.margins(.horizontal, 0).margins(.vertical, 9)
+                    }
                     cell.contentView.alpha = self?.alpha(i) ?? 1
                     // Paroles synchronisées : un appui va à cette ligne (annoncé comme un bouton).
                     if self?.synced == true { cell.accessibilityTraits = .button }
@@ -3371,6 +3381,37 @@ private struct LyricsList: UIViewRepresentable {
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
             readingUntil = Date().addingTimeInterval(4)
+        }
+    }
+}
+
+/// Ligne en cours des paroles, pour les points des passages sans voix (leurs cases ne sont pas refaites à chaque ligne).
+@Observable
+private final class LyricsNow {
+    var line = -1
+}
+
+/// Passage sans voix dans les paroles : trois points qui s'allument un à un jusqu'à la reprise du chant. Suivis 4 fois par
+/// seconde, seulement pendant ce passage, en lecture et lecteur ouvert.
+private struct BreakDots: View {
+    let line: Int
+    let start: UInt64
+    let end: UInt64
+    let now: LyricsNow
+    private let player = Player.shared
+
+    var body: some View {
+        let on = now.line == line
+        TimelineView(.animation(minimumInterval: 0.25, paused: !on || !player.status.playing || !player.showFullPlayer)) { ctx in
+            let part = (player.position(at: ctx.date) * 1000 - Double(start)) / Double(end - start)
+            let lit = on ? Int(min(max(part, 0), 0.99) * 3) + 1 : 3
+            HStack(spacing: 8) {
+                ForEach(0..<3, id: \.self) { i in
+                    Circle().fill(.white).frame(width: 10, height: 10).opacity(i < lit ? 1 : 0.3)
+                }
+            }
+            .frame(height: 28) // hauteur d'une ligne de paroles
+            .animation(.easeInOut(duration: 0.5), value: lit)
         }
     }
 }

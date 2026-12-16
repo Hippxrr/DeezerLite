@@ -136,6 +136,30 @@ pub struct MonthStats {
     pub months: Vec<StatMonth>,
 }
 
+/// Un style du Flow (voir `dz_api::FlowStyle`).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FlowStyle {
+    pub id: String,
+    pub title: String,
+    pub artists: Vec<String>,
+    pub pictures: Vec<String>,
+    pub enabled: bool,
+    pub edited: bool,
+}
+
+impl From<dz_api::FlowStyle> for FlowStyle {
+    fn from(s: dz_api::FlowStyle) -> Self {
+        Self { id: s.id, title: s.title, artists: s.artists, pictures: s.pictures, enabled: s.enabled, edited: s.edited }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FlowStyles {
+    pub included: Vec<FlowStyle>,
+    pub others: Vec<FlowStyle>,
+    pub more: bool,
+}
+
 /// Pochette à remplacer dans une page (voir `check_covers`).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct CoverFix {
@@ -1913,6 +1937,45 @@ impl Core {
         }
         self.mark_play();
         self.send(PlayerCmd::PlayQueue { tracks: vec![info], index: 0, context: None })
+    }
+
+    /// Styles de « Personnaliser Flow » : `all` pour tous ceux proposés (« Tout voir »).
+    pub async fn flow_styles(&self, all: bool) -> Result<FlowStyles, CoreError> {
+        let api = self.api.clone();
+        let s = self.run(async move { api.flow_styles(all).await }).await??;
+        let to_ffi = |l: Vec<dz_api::FlowStyle>| l.into_iter().map(FlowStyle::from).collect();
+        Ok(FlowStyles { included: to_ffi(s.included), others: to_ffi(s.others), more: s.more })
+    }
+
+    /// Styles d'un titre reçu du Flow (leurs identifiants) ; vide si Deezer ne les a pas dits.
+    pub fn flow_styles_of(&self, id: i64) -> Vec<String> {
+        self.api.flow_styles_of(id)
+    }
+
+    /// Enregistre les styles du Flow sur le compte Deezer ; `None` : ceux choisis par Deezer reviennent.
+    pub async fn set_flow_styles(&self, styles: Option<Vec<FlowStyle>>) -> Result<(), CoreError> {
+        let api = self.api.clone();
+        self.run(async move {
+            match styles {
+                Some(list) => api.set_flow_styles(list.into_iter().map(|s| (s.id, s.enabled, s.edited)).collect()).await,
+                None => api.reset_flow_styles().await,
+            }
+        }).await??;
+        Ok(())
+    }
+
+    /// Suite du Flow redemandée après un changement de styles (le titre en cours continue).
+    pub async fn renew_flow(&self) -> Result<(), CoreError> {
+        let api = self.api.clone();
+        let tracks = self.run(async move { api.flow().await }).await??;
+        self.send(PlayerCmd::FlowRenew { tracks })
+    }
+
+    /// « Je n'aime pas » : Deezer ne recommande plus ce titre (`banned`), ou de nouveau.
+    pub async fn ban_track(&self, id: i64, banned: bool) -> Result<(), CoreError> {
+        let api = self.api.clone();
+        self.run(async move { api.ban_track(id, banned).await }).await??;
+        Ok(())
     }
 
     pub async fn play_flow(&self) -> Result<(), CoreError> {
