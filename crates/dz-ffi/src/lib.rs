@@ -214,7 +214,6 @@ pub struct StatGenre {
 pub struct ExportState {
     pub requested: bool,
     pub available: bool,
-    pub needs_code: bool,
 }
 
 /// Stats « depuis le début », une année ou toutes (voir `dz_api::HistoryStats`).
@@ -1169,7 +1168,13 @@ impl Core {
     pub async fn export_state(&self) -> Result<ExportState, CoreError> {
         let api = self.api.clone();
         let s = self.run(async move { api.export_state().await }).await??;
-        Ok(ExportState { requested: s.requested, available: s.available, needs_code: s.needs_code })
+        Ok(ExportState { requested: s.requested, available: s.available })
+    }
+
+    /// Deezer veut un code reçu par mail avant de donner ou de préparer le fichier.
+    pub async fn export_needs_code(&self) -> Result<bool, CoreError> {
+        let api = self.api.clone();
+        Ok(self.run(async move { api.export_needs_code().await }).await??)
     }
 
     /// Fait envoyer par Deezer, par mail, le code à donner à `verify_export_code`.
@@ -1639,13 +1644,19 @@ impl Core {
         Ok(self.run(async move { api.card(&kind, id).await }).await??.into())
     }
 
-    /// Playlist téléchargée en entier et inchangée chez Deezer : sa synchro ne ferait rien (voir `playlist_unchanged`).
-    /// Au moindre doute (titre manquant, réponse en échec…) : `false`, elle est relue en entier.
-    pub async fn downloaded_playlist_unchanged(&self, id: u64) -> bool {
+    /// Playlist ou album téléchargé en entier et inchangé chez Deezer : sa synchro ne ferait rien (voir `playlist_unchanged`
+    /// et `album_unchanged`). Au moindre doute (titre manquant, réponse en échec…) : `false`, il est relu en entier.
+    pub async fn downloaded_unchanged(&self, kind: String, id: u64) -> bool {
         let (api, store) = (self.api.clone(), self.offline.clone());
         self.run(async move {
-            let Some(c) = store.complete_collection("playlist", id) else { return false };
-            api.playlist_unchanged(id, c.owned, &c.title, &c.subtitle, c.cover_url.as_deref(), &c.track_ids).await.unwrap_or(false)
+            let Some(c) = store.complete_collection(&kind, id) else { return false };
+            let cover = c.cover_url.as_deref();
+            match kind.as_str() {
+                "playlist" => api.playlist_unchanged(id, c.owned, &c.title, &c.subtitle, cover, &c.track_ids).await,
+                "album" => api.album_unchanged(id, &c.title, &c.subtitle, cover, c.track_ids.len()).await,
+                _ => Ok(false),
+            }
+            .unwrap_or(false)
         })
         .await
         .unwrap_or(false)
@@ -1995,18 +2006,19 @@ impl Core {
             from_genius: false,
         };
         let stored = self.offline.lyrics(id);
-        if let Some(Some(l)) = &stored {
-            if l.synced {
-                return Ok(Some(to_ffi(l.clone())));
+        // Sans paroles synchronisées : redemandées une fois par jour au plus. Avant, à la première ouverture des paroles après
+        // chaque lancement, même demandées quelques minutes plus tôt au téléchargement.
+        if let Some(kept) = &stored {
+            if kept.as_ref().is_some_and(|l| l.synced) || self.offline.lyrics_checked_today(id) {
+                return Ok(kept.clone().map(to_ffi));
             }
         }
         let api = self.api.clone();
         match self.run(async move { api.lyrics(id).await }).await? {
             Ok(found) => {
                 let found = found.map(dz_offline::stored_lyrics);
-                if self.offline.contains(id) && stored.as_ref() != Some(&found) {
-                    let _ = self.offline.save_lyrics(id, found.clone());
-                }
+                // Même inchangées : le jour de la demande est noté avec elles. Rien si le titre n'est pas téléchargé.
+                let _ = self.offline.save_lyrics(id, found.clone());
                 Ok(found.map(to_ffi))
             }
             Err(e) => match stored {
@@ -2306,11 +2318,6 @@ impl Core {
 
     pub fn set_volume(&self, volume: f32) {
         self.player.set_volume(volume);
-    }
-
-    /// Normalisation du volume (Réglages, désactivée par défaut) : chaque titre ramené au même niveau d'écoute.
-    pub fn set_normalize(&self, on: bool) {
-        self.player.set_normalize(on);
     }
 
     /// Épisode de podcast écouté plus vite que la normale : le moteur prépare le son plus souvent (voir `dz_audio::set_fast`).
@@ -2718,7 +2725,6 @@ mod tests {
             album_id: 2,
             artists: vec![],
             full_artists: false,
-            gain: None,
             disk: 0,
         }
     }

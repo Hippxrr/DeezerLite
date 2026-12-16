@@ -25,8 +25,6 @@ const NOT_AN_EXPORT: DeezerError = DeezerError::Export("Ce fichier n'est pas un 
 pub struct ExportState {
     pub requested: bool,
     pub available: bool,
-    /// Deezer veut d'abord un code, envoyé par mail.
-    pub needs_code: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -101,13 +99,17 @@ pub struct HistoryLink {
 impl DeezerClient {
     pub async fn export_state(&self) -> Result<ExportState> {
         let me = json!({ "USER_ID": self.ensure_session().await?.user_id.to_string() });
-        let (status, secured) = tokio::join!(
-            self.gw::<Value>("user.getDataExportStatus", &me),
-            self.gw::<Value>("user.isSecuredSessionRequired", &me)
-        );
-        let (status, secured) = (status?, secured?);
-        let on = |v: &Value, k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
-        Ok(ExportState { requested: on(&status, "requested"), available: on(&status, "available"), needs_code: on(&secured, "data_request") })
+        let status: Value = self.gw("user.getDataExportStatus", &me).await?;
+        let on = |k: &str| status.get(k).and_then(Value::as_bool).unwrap_or(false);
+        Ok(ExportState { requested: on("requested"), available: on("available") })
+    }
+
+    /// Deezer veut d'abord un code, envoyé par mail. À demander seulement quand on s'en sert : avant, la question partait
+    /// aussi à chaque ouverture de la page, avec l'état.
+    pub async fn export_needs_code(&self) -> Result<bool> {
+        let me = json!({ "USER_ID": self.ensure_session().await?.user_id.to_string() });
+        let secured: Value = self.gw("user.isSecuredSessionRequired", &me).await?;
+        Ok(secured.get("data_request").and_then(Value::as_bool).unwrap_or(false))
     }
 
     /// Fait envoyer le code par mail. Déjà envoyé : celui d'avant est encore bon.
@@ -140,7 +142,9 @@ impl DeezerClient {
         let v: Value = self.gw("user.getDataExportLink", &json!({})).await.map_err(refused)?;
         let link = v.get("link").and_then(Value::as_str).filter(|l| l.starts_with("https://"));
         let link = link.ok_or(DeezerError::Export("Deezer n'a pas donné le fichier. Réessaie plus tard."))?;
-        let resp = self.http().get(link).timeout(std::time::Duration::from_secs(120)).send().await?.error_for_status()?;
+        // Pas de durée maximale : réseau bloqué, le client abandonne au bout de 20 s sans rien recevoir. Avant, tout était
+        // coupé à 2 min, et à refaire depuis le début : un gros fichier n'arrivait jamais sur un réseau lent.
+        let resp = self.http().get(link).send().await?.error_for_status()?;
         Ok(resp.bytes().await?.to_vec())
     }
 

@@ -64,6 +64,15 @@ fn with_breaks(lines: Vec<(LyricLine, u64)>) -> Vec<LyricLine> {
     out
 }
 
+/// Réponse finale quand le service récent n'a rien donné (`failed` : son erreur). Injoignable, et rien non plus chez l'ancien,
+/// qui n'a pas toutes les paroles : on ne sait pas. Avant, une coupure d'un instant passait pour « pas de paroles ».
+fn either_lyrics(failed: Option<DeezerError>, old: Option<Lyrics>) -> Result<Option<Lyrics>> {
+    match failed {
+        Some(e @ DeezerError::Http(_)) if old.is_none() => Err(e),
+        _ => Ok(old),
+    }
+}
+
 /// Réponse du service récent : `None` s'il n'a pas de paroles pour ce titre.
 fn lyrics_from_pipe(data: &Value) -> Option<Lyrics> {
     let l = data.pointer("/track/lyrics").filter(|v| !v.is_null())?;
@@ -472,6 +481,14 @@ fn same_playlist(d: &Value, id: u64, title: &str, subtitle: &str, cover: Option<
         && vs(d, "TITLE") == title
         && format!("Playlist · {}", vs(d, "PARENT_USERNAME")) == subtitle
         && image(&kind, &vs(d, "PLAYLIST_PICTURE"), 1000).as_deref() == cover
+}
+
+/// Même nombre de titres, même nom, même artiste, même pochette. La fiche d'un album n'a pas d'empreinte de ses titres.
+fn same_album(d: &Value, title: &str, subtitle: &str, cover: Option<&str>, count: usize) -> bool {
+    vn(d, "NUMBER_TRACK") == count as u64
+        && vs(d, "ALB_TITLE") == title
+        && format!("Album · {}", vs(d, "ART_NAME")) == subtitle
+        && image("cover", &vs(d, "ALB_PICTURE"), 1000).as_deref() == cover
 }
 
 fn playlist_cards(items: &[Value], uid: u64) -> Vec<Card> {
@@ -1548,17 +1565,27 @@ impl DeezerClient {
         Ok((uid != 0 && vn(&d, "PARENT_USER_ID") == uid) == owned && same_playlist(&d, id, title, subtitle, cover, ids))
     }
 
+    /// Album inchangé chez Deezer depuis sa dernière lecture (voir `same_album`) : sa fiche (0,4 Ko) au lieu de tous ses titres
+    /// (8 à 13 Ko).
+    pub async fn album_unchanged(&self, id: u64, title: &str, subtitle: &str, cover: Option<&str>, count: usize) -> Result<bool> {
+        let d: Value = self.gw("album.getData", &json!({ "alb_id": id.to_string() })).await?;
+        Ok(same_album(&d, title, subtitle, cover, count))
+    }
+
     /// Paroles d'un titre. `None` : pas de paroles pour ce titre (cas courant, ce n'est pas une erreur).
     /// Paroles d'un titre. Service récent de Deezer (pipe) d'abord : les paroles ajoutées ces dernières années ne sont
     /// que là (l'ancienne méthode répondait « pas de paroles », par exemple pour « Cinéma » de No Limit, Leto et Timar).
     /// L'ancienne méthode reste en secours : service récent injoignable, ou rien chez lui.
     pub async fn lyrics(&self, id: i64) -> Result<Option<Lyrics>> {
-        if let Ok(data) = self.pipe("TrackLyrics", PIPE_LYRICS, json!({ "trackId": id.to_string() })).await {
-            if let Some(found) = lyrics_from_pipe(&data) {
-                return Ok(Some(found));
-            }
+        // MP3 importé (numéro négatif) ou épisode de podcast : Deezer n'a jamais leurs paroles. Avant, deux demandes partaient.
+        if id <= 0 || crate::is_episode(id) {
+            return Ok(None);
         }
-        self.lyrics_gw(id).await
+        let recent = self.pipe("TrackLyrics", PIPE_LYRICS, json!({ "trackId": id.to_string() })).await;
+        if let Some(found) = recent.as_ref().ok().and_then(lyrics_from_pipe) {
+            return Ok(Some(found));
+        }
+        either_lyrics(recent.err(), self.lyrics_gw(id).await?)
     }
 
     async fn lyrics_gw(&self, id: i64) -> Result<Option<Lyrics>> {
@@ -1724,6 +1751,16 @@ mod status_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_network_cut_is_not_a_missing_lyrics_answer() {
+        let cut = || crate::DeezerError::Http(reqwest::Client::new().get("pas une adresse").build().unwrap_err());
+        assert!(super::either_lyrics(Some(cut()), None).is_err());
+        assert!(matches!(super::either_lyrics(Some(cut()), Some(super::Lyrics::default())), Ok(Some(_))));
+        // Deezer a répondu (« ce titre n'a pas de paroles ») : réponse sûre.
+        assert!(matches!(super::either_lyrics(Some(crate::DeezerError::Gateway("Lyrics does not exists".into())), None), Ok(None)));
+        assert!(matches!(super::either_lyrics(None, None), Ok(None)));
+    }
+
     use super::lyrics_from_pipe;
     use serde_json::json;
 
@@ -1792,6 +1829,28 @@ mod tests {
         assert!(!same("summer", cover.as_deref(), &IDS[..1]), "titre ajouté");
         assert!(!same("été", cover.as_deref(), &IDS), "renommée");
         assert!(!same("summer", None, &IDS), "pochette changée");
+    }
+
+    /// Client sans compte : la moindre demande à Deezer donnerait une erreur, pas « pas de paroles ».
+    #[tokio::test]
+    async fn no_lyrics_request_for_an_imported_mp3_or_an_episode() {
+        let c = DeezerClient::new().unwrap();
+        for id in [0, -12, crate::podcast::EPISODE_BASE + 7] {
+            assert!(matches!(c.lyrics(id).await, Ok(None)));
+        }
+    }
+
+    /// Fiche relevée chez Deezer (album public).
+    #[test]
+    fn an_unchanged_album_is_recognised() {
+        let d = json!({ "ALB_TITLE": "Discovery", "ART_NAME": "Daft Punk", "ALB_PICTURE": "5718f7c81c27e0b2417e2a4c45224f8a", "NUMBER_TRACK": "14" });
+        let cover = super::image("cover", "5718f7c81c27e0b2417e2a4c45224f8a", 1000);
+        let same = |title: &str, cover: Option<&str>, count: usize| super::same_album(&d, title, "Album · Daft Punk", cover, count);
+        assert!(same("Discovery", cover.as_deref(), 14));
+        assert!(!same("Discovery", cover.as_deref(), 13), "titre ajouté");
+        assert!(!same("Homework", cover.as_deref(), 14), "renommé");
+        assert!(!same("Discovery", None, 14), "pochette changée");
+        assert!(!super::same_album(&json!({}), "", "Album · ", None, 14), "réponse vide");
     }
 
     #[test]

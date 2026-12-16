@@ -739,9 +739,6 @@ struct SettingsView: View {
                 }
             }
             .padding(14)
-            divider
-            toggle("speaker.wave.2", tr("Volume égal entre les titres"),
-                   Binding(get: { player.normalizeVolume }, set: { player.setNormalizeVolume($0) }))
         }
         group(tr("Égaliseur")) { EqualizerPanel() }
     }

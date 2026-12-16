@@ -9,6 +9,9 @@ struct RecentListensPage: View {
     @State private var loading = false
     /// Profil de l'historique affiché.
     @State private var epoch = -1
+    /// Profil et nombre d'écoutes au dernier chargement réussi.
+    @State private var loadedKey = ""
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         ScrollView {
@@ -54,9 +57,14 @@ struct RecentListensPage: View {
                 .accessibilityLabel(tr("Actualiser"))
         }
         // Rechargé aussi au changement de profil (chaque profil a son historique), et quand Deezer reçoit une écoute
-        // (avant, la page ouverte restait sans elle jusqu'à l'actualisation à la main).
-        .task(id: player.profileEpoch) { await load() }
-        .onChange(of: player.listenEpoch) { Task { await load() } }
+        // (avant, la page ouverte restait sans elle jusqu'à l'actualisation à la main). Seulement à l'écran : avant, la page
+        // laissée ouverte était relue à chaque titre écouté, même iPhone verrouillé ou dans un autre onglet.
+        .task(id: "\(player.profileEpoch)-\(player.listenEpoch)-\(phase == .background)") {
+            let key = "\(player.profileEpoch)-\(player.listenEpoch)"
+            guard phase != .background, key != loadedKey else { return }
+            await load()
+            if failure == nil { loadedKey = key }
+        }
     }
 
     private func load() async {

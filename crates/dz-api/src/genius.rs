@@ -32,6 +32,10 @@ struct Hit {
 impl DeezerClient {
     /// Paroles d'un morceau sur Genius. `Ok(None)` : morceau introuvable, instrumental ou sans paroles.
     pub async fn lyrics_genius(&self, q: &LyricsQuery) -> Result<Option<Lyrics>> {
+        // Titre fait seulement de signes : `pick` refuserait tous les résultats. Avant, la recherche partait quand même.
+        if norm(&clean_title(&q.title)).is_empty() {
+            return Ok(None);
+        }
         let query = format!("{} {}", clean_title(&q.title), main_artist(&q.artist));
         let found: Value = self
             .genius(&format!("{SITE}api/search/song"))

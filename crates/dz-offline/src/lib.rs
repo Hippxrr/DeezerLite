@@ -153,7 +153,7 @@ struct LyricsFile {
 }
 
 /// Jours entre deux demandes pour un titre téléchargé sans paroles synchronisées.
-const LYRICS_RECHECK_DAYS: u64 = 30; // ouvrir les paroles d'un titre les redemande de toute façon
+const LYRICS_RECHECK_DAYS: u64 = 30; // ouvrir les paroles d'un titre les redemande aussi (une fois par jour)
 /// Titres revérifiés au plus à chaque ouverture de session (le reste à la suivante) : pas de rafale de requêtes.
 const LYRICS_RECHECK_MAX: usize = 300;
 
@@ -668,6 +668,12 @@ impl OfflineStore {
         let Ok(bytes) = std::fs::read(lyrics_path(&self.root, id)) else { return true };
         let Ok(file) = serde_json::from_slice::<LyricsFile>(&bytes) else { return true };
         !file.lyrics.is_some_and(|l| l.synced) && file.checked + LYRICS_RECHECK_DAYS <= today()
+    }
+
+    /// Paroles d'un titre téléchargé déjà demandées à Deezer aujourd'hui.
+    pub fn lyrics_checked_today(&self, id: i64) -> bool {
+        let file = std::fs::read(lyrics_path(&self.root, id)).ok().and_then(|b| serde_json::from_slice::<LyricsFile>(&b).ok());
+        file.is_some_and(|f| f.checked == today())
     }
 
     /// Garde les paroles reçues pour un titre téléchargé (rien s'il ne l'est pas, ou plus).
@@ -1972,7 +1978,6 @@ mod tests {
             album_id: 2,
             artists: vec![],
             full_artists: false,
-            gain: None,
             disk: 0,
         }
     }
@@ -3122,6 +3127,7 @@ mod tests {
         // Fichier d'avant cette version (sans date) : absence redemandée.
         std::fs::write(lyrics_path(&root, 3), br#"{"lyrics":null}"#).unwrap();
         assert!(!store.lyrics_due(1) && !store.lyrics_due(2) && store.lyrics_due(3) && store.lyrics_due(4));
+        assert!(store.lyrics_checked_today(2) && !store.lyrics_checked_today(3) && !store.lyrics_checked_today(4));
         assert_eq!(store.lyrics(3), Some(None), "l'ancien fichier se lit toujours");
         // Paroles arrivées : gardées, et lues sans réseau.
         store.save_lyrics(3, Some(sample_lyrics())).unwrap();

@@ -417,7 +417,6 @@ enum Translations {
         "Recherche à part": ("Search apart", "Búsqueda aparte"),
         "CD %@": ("Disc %@", "Disco %@"),
         "Pas mieux chez Deezer pour ce titre.": ("Deezer has nothing better for this track.", "Deezer no tiene nada mejor para esta canción."),
-        "Volume égal entre les titres": ("Even volume across tracks", "Volumen igual entre canciones"),
         "Télécharger en Wi-Fi seulement": ("Download on Wi-Fi only", "Descargar solo con Wi-Fi"),
         "Téléchargement au retour du Wi-Fi (réglage « Wi-Fi seulement »).": ("Will download once back on Wi-Fi (\"Wi-Fi only\" setting).", "Se descargará al volver al Wi-Fi (ajuste «Solo Wi-Fi»)."),
         "Effacer": ("Erase", "Borrar"),

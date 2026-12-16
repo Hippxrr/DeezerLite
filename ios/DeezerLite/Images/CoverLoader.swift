@@ -20,6 +20,10 @@ final class CoverLoader: @unchecked Sendable {
     /// Image vide du CDN (md5 d'un texte vide) : celle vers laquelle il redirige quand il n'a pas la taille demandée.
     private static let emptyPicture = "d41d8cd98f00b204e9800998ecf8427e"
 
+    /// Envoyée (avec l'adresse) quand Deezer n'a plus une pochette demandée : seul moment où elle est réparée (voir
+    /// `Player.repairCover`).
+    static let missing = Notification.Name("CoverLoader.missing")
+
     private let cache = NSCache<NSString, UIImage>()
     private let session: URLSession
     private let lock = NSLock()
@@ -134,6 +138,8 @@ final class CoverLoader: @unchecked Sendable {
                     // réduite ici à la taille voulue.
                     if let final = answer?.1.url?.absoluteString, final.contains(Self.emptyPicture), !url.contains(Self.emptyPicture),
                        let big = URL(string: Self.sized(url, side > 1000 ? 1000 : 500)) {
+                        // Sauf en 1500 : la taille du grand lecteur seul, 1000 la remplace.
+                        if side <= 1000 { DispatchQueue.main.async { NotificationCenter.default.post(name: Self.missing, object: url) } }
                         let second = try? await session.data(from: big)
                         data = second?.0
                         // Vide aussi en grand : la pochette n'existe plus du tout chez Deezer. Retenu pour qu'un titre

@@ -60,8 +60,6 @@ pub enum PlayerCmd {
     Enrich { info: TrackInfo },
     /// (interne) Fiches des titres suivants reçues en une seule demande (voir `enrich_ahead`), en un seul message.
     EnrichMany { infos: Vec<TrackInfo> },
-    /// (interne) Pochette d'un titre remplacée : celle donnée par Deezer n'existait plus (voir `check_cover`).
-    CoverFixed { id: i64, cover: String },
     /// Ajoute à la fin de la file, ou juste après le titre en cours (`next`).
     QueueAdd { tracks: Vec<TrackInfo>, next: bool },
     /// « Lire à partir de » : le titre en cours continue, puis `tracks` dans l'ordre (la suite de la file est remplacée),
@@ -107,7 +105,7 @@ pub enum PlayerCmd {
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
     Track(TrackInfo),
-    /// Fiche du titre affiché complétée (artistes, pochette réparée) ou titre d'avant remis après un échec : à afficher,
+    /// Fiche du titre affiché complétée (artistes) ou titre d'avant remis après un échec : à afficher,
     /// mais ce n'est pas l'annonce d'un titre lancé (l'interface compte celles-ci pour savoir quand le son démarre).
     TrackUpdated(TrackInfo),
     Error(String),
@@ -131,7 +129,7 @@ pub enum QueueEdit {
     Insert { at: usize, tracks: Vec<TrackInfo>, index: usize },
     Remove { at: usize, index: usize },
     Move { from: usize, to: usize, index: usize },
-    /// Un titre de la file a changé (artistes complétés, pochette réparée) : seul lui voyage, pas toute la file.
+    /// Un titre de la file a changé (artistes complétés) : seul lui voyage, pas toute la file.
     Update { track: TrackInfo, index: usize },
 }
 
@@ -192,11 +190,6 @@ impl PlayerHandle {
         self.shared.volume.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
-    /// Normalisation du volume (réglage, désactivée par défaut) : voir `normalize_factor`.
-    pub fn set_normalize(&self, on: bool) {
-        self.shared.normalize.store(on, Ordering::Relaxed);
-    }
-
     /// Durée du fondu enchaîné (0 = désactivé) ; effet dès la prochaine transition.
     pub fn set_crossfade(&self, ms: u64) {
         self.shared.crossfade_ms.store(ms.min(12_000), Ordering::Relaxed);
@@ -244,15 +237,6 @@ impl PlayerHandle {
     }
 }
 
-/// Normalisation du volume (réglage, désactivée par défaut) : facteur qui amène un titre à environ -14 LUFS, le niveau
-/// courant des services de streaming, d'après le volume moyen mesuré par Deezer (`TrackInfo::gain`, -(gain + 18,4) dB en
-/// ReplayGain). Les titres forts sont baissés (15 dB au plus), les calmes remontés de 5 dB au plus : le limiteur de la sortie
-/// évite la saturation. Volume inconnu : rien ne change.
-fn normalize_factor(gain: Option<f32>) -> f32 {
-    const TARGET_LUFS: f32 = -14.0;
-    gain.filter(|g| g.is_finite() && *g < 0.0).map_or(1.0, |loudness| 10f32.powf((TARGET_LUFS - loudness).clamp(-15.0, 5.0) / 20.0))
-}
-
 /// À appeler depuis un contexte tokio.
 pub fn spawn_player(
     api: Arc<DeezerClient>,
@@ -271,7 +255,7 @@ pub fn spawn_player(
     let actor = Actor {
         cmd_tx, flow: false, flow_fetching: false,
         api, decryptors, offline, engine, events, changed, snap: snapshot,
-        quality: Quality::Flac, shuffle: false, repeat: RepeatMode::Off, original: Vec::new(), rng: seed(), prefetched_idx: None, retries: 0, recover_at: None, queue: Vec::new(), index: 0, infos: HashMap::new(), prefetched: None, enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(), covers_checked: std::collections::HashSet::new(),
+        quality: Quality::Flac, shuffle: false, repeat: RepeatMode::Off, original: Vec::new(), rng: seed(), prefetched_idx: None, retries: 0, recover_at: None, queue: Vec::new(), index: 0, infos: HashMap::new(), prefetched: None, enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(),
         skipped: 0,
         formats: HashMap::new(), listen: None, restart: false, reload_id: None, loading: None, opening: None, resume_at: HashMap::new(), end_listen: false, no_listen_for: None, streams: Vec::new(),
         context: None, added: std::collections::HashSet::new(),
@@ -311,8 +295,6 @@ struct Actor {
     enriched: std::collections::HashSet<i64>,
     /// Titres déjà demandés par `enrich_ahead` (une seule fois chacun).
     ahead_asked: std::collections::HashSet<i64>,
-    /// Titres dont la pochette a déjà été vérifiée (une seule fois par session, voir `check_cover`).
-    covers_checked: std::collections::HashSet<i64>,
     /// Format reçu de Deezer pour chaque titre lu en streaming (le rapport d'écoute le donne).
     formats: HashMap<i64, String>,
     /// Écoute en cours, signalée à Deezer quand elle se termine (voir `track_listen`).
@@ -657,7 +639,7 @@ impl Actor {
                     // Préparation du titre suivant (réseau, parfois lente) : une commande qui arrive pendant ce temps
                     // (suivant, saut, pause…) passe avant. La préparation est abandonnée et refaite au tour suivant.
                     // Avant, les commandes attendaient la fin de la préparation (jusqu'à une minute sur réseau faible).
-                    // Commandes internes (artistes complétés, pochette réparée, suite du Flow) : gardées
+                    // Commandes internes (artistes complétés, suite du Flow) : gardées
                     // pour après, sans abandonner la préparation (sur réseau lent, elle pouvait ne jamais aboutir).
                     let mut later = Vec::new();
                     // Événement du moteur (coupure réseau, sortie perdue, fin de titre) : la préparation est abandonnée pour le
@@ -670,7 +652,7 @@ impl Actor {
                             tokio::select! {
                                 _ = &mut prefetch => break None,
                                 cmd = rx.recv() => match cmd {
-                                    Some(c @ (PlayerCmd::Enrich { .. } | PlayerCmd::EnrichMany { .. } | PlayerCmd::CoverFixed { .. } | PlayerCmd::FlowMore { .. })) => later.push(c),
+                                    Some(c @ (PlayerCmd::Enrich { .. } | PlayerCmd::EnrichMany { .. } | PlayerCmd::FlowMore { .. })) => later.push(c),
                                     other => break Some(other),
                                 },
                                 Some(ev) = erx.recv() => {
@@ -921,19 +903,6 @@ impl Actor {
                         self.apply_enrich(info);
                     }
                 }
-            }
-            PlayerCmd::CoverFixed { id, cover } => {
-                let Some(info) = self.infos.get_mut(&id) else { return };
-                info.cover_url = Some(cover);
-                let now = info.clone();
-                // Titre affiché en ce moment : grand lecteur, mini-lecteur et écran verrouillé prennent la bonne pochette.
-                if self.engine.shared.current_id.load(Ordering::Relaxed) == id || self.queue.get(self.index) == Some(&id) {
-                    if let Ok(mut s) = self.snap.lock() {
-                        s.current = Some(now.clone());
-                    }
-                    let _ = self.events.send(CoreEvent::TrackUpdated(now.clone()));
-                }
-                self.emit_edit(QueueEdit::Update { track: now, index: self.index });
             }
             PlayerCmd::FlowMore { tracks } => {
                 self.flow_fetching = false;
@@ -1249,38 +1218,6 @@ impl Actor {
         }
     }
 
-    /// Certaines listes de Deezer (Flow, mixes, accueil…) ne donnent que l'artiste principal d'un titre. Quand un titre lancé
-    /// n'a qu'un artiste connu, on redemande sa fiche complète en arrière-plan (une fois par session) : un feat apparaît alors
-    /// dans le lecteur sans retarder la lecture.
-    /// Vérifie, une fois par titre, que sa pochette existe encore chez Deezer ; sinon la remplace par celle de l'album.
-    fn check_cover(&mut self, id: i64) {
-        // Épisode : sa pochette est celle du podcast (rien à réparer depuis un album).
-        if id <= 0 || id == LOCAL_ID || dz_api::is_episode(id) || self.covers_checked.contains(&id) {
-            return;
-        }
-        let Some((url, album)) = self.infos.get(&id).and_then(|i| Some((i.cover_url.clone()?, i.album_id))) else { return };
-        // Titre téléchargé : sa pochette est un fichier du téléphone, rien à vérifier chez Deezer (avant, ses essais
-        // attendaient ~2 min pour rien). Pas retenu comme vérifié : joué plus tard depuis Deezer, il le sera.
-        if !url.starts_with("http") {
-            return;
-        }
-        self.covers_checked.insert(id);
-        let (api, tx) = (self.api.clone(), self.cmd_tx.clone());
-        tokio::spawn(async move {
-            // Refaite après 10 s, 30 s puis 90 s si rien n'a été trouvé : un réseau faible au mauvais moment laissait sinon
-            // l'image vide (carré gris) jusqu'au relancement de l'app, le titre étant déjà marqué vérifié. Une pochette
-            // bonne ou déjà cherchée sans succès est retenue par `repaired_track_cover` : ces essais-là ne coûtent rien
-            // (ou une petite requête).
-            for wait in [0, 10, 30, 90] {
-                tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-                if let Some(cover) = api.repaired_track_cover(&url, album, id).await {
-                    let _ = tx.send(PlayerCmd::CoverFixed { id, cover }).await;
-                    return;
-                }
-            }
-        });
-    }
-
     /// Fiche plus complète d'un titre (artistes en feat) : gardée, puis envoyée à la file et, s'il est affiché, au lecteur.
     fn apply_enrich(&mut self, info: TrackInfo) {
         let id = info.id;
@@ -1358,6 +1295,9 @@ impl Actor {
         });
     }
 
+    /// Certaines listes de Deezer (Flow, mixes, accueil…) ne donnent que l'artiste principal d'un titre. Quand un titre lancé
+    /// n'a qu'un artiste connu, on redemande sa fiche complète en arrière-plan (une fois par session) : un feat apparaît alors
+    /// dans le lecteur sans retarder la lecture.
     fn maybe_enrich(&mut self, id: i64) {
         // Épisode : sa fiche est déjà complète (pas d'artistes à compléter).
         if id <= 0 || id == LOCAL_ID || dz_api::is_episode(id) || self.enriched.contains(&id)
@@ -1534,12 +1474,12 @@ impl Actor {
         self.prefetched = None;
         let info = TrackInfo {
             id: LOCAL_ID, title, artist: "Source locale".into(), album: String::new(),
-            duration_s: 0, cover_url: None, track_token: None, quality: None, added_at: None, release_date: None, fallback_id: None, restricted: false, artist_id: 0, album_id: 0, artists: Vec::new(), full_artists: true, gain: None, disk: 0,
+            duration_s: 0, cover_url: None, track_token: None, quality: None, added_at: None, release_date: None, fallback_id: None, restricted: false, artist_id: 0, album_id: 0, artists: Vec::new(), full_artists: true, disk: 0,
         };
         self.infos.insert(LOCAL_ID, info);
         self.cancel_streams();
         self.loading = Some(LOCAL_ID);
-        self.engine.load(LOCAL_ID, src, ext, 1.0);
+        self.engine.load(LOCAL_ID, src, ext);
     }
 
     /// Annule tous les flux réseau confiés au moteur (voir `streams`).
@@ -1623,7 +1563,6 @@ impl Actor {
                 if r.preview {
                     self.error("Lecture complète indisponible : aperçu de 30 s (flux Deezer chiffré).");
                 }
-                let norm = normalize_factor(r.info.gain);
                 let _ = self.events.send(CoreEvent::Track(r.info));
                 self.maybe_enrich(id);
                 // Annulés seulement maintenant que le nouveau titre est prêt : si sa résolution échoue, l'ancien continue.
@@ -1631,7 +1570,7 @@ impl Actor {
                 self.streams.extend(r.cancel.map(|c| (id, c)));
                 self.loading = Some(id);
                 self.opening = Some(id);
-                self.engine.load(id, r.src, r.ext, norm);
+                self.engine.load(id, r.src, r.ext);
                 // Épisode commencé : il reprend où il en était.
                 if let Some(ms) = self.resume_at.remove(&id).filter(|&ms| ms > 0) {
                     self.engine.seek(ms);
@@ -1816,7 +1755,6 @@ impl Actor {
                 self.emit_index();
                 self.top_up_flow();
                 self.maybe_enrich(id); // enchaînement automatique : même vérification des artistes
-                self.check_cover(id);
                 if let Some(info) = self.infos.get(&id) {
                     if let Ok(mut s) = self.snap.lock() {
                         s.current = Some(info.clone());
@@ -1962,14 +1900,12 @@ impl Actor {
                     }
                     keep
                 });
-                let norm = normalize_factor(r.info.gain);
                 self.streams.extend(r.cancel.map(|c| (next, c)));
-                self.engine.queue_next(next, r.src, r.ext, norm);
-                // Fiche complète (artistes) et vérification de la pochette du titre suivant : faites maintenant, pendant
+                self.engine.queue_next(next, r.src, r.ext);
+                // Fiche complète (artistes) du titre suivant : demandée maintenant, pendant
                 // son téléchargement, plutôt qu'au changement de titre. Les échanges réseau sont regroupés, la radio se
                 // réveille moins souvent.
                 self.maybe_enrich(next);
-                self.check_cover(next);
             }
             Err(e) => self.error(format!("préchargement: {e}")),
         }
@@ -2159,7 +2095,6 @@ mod tests {
             infos: HashMap::new(),
             prefetched: None,
             enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(),
-            covers_checked: std::collections::HashSet::new(),
             formats: HashMap::new(),
             listen: None,
             restart: false,
@@ -2356,7 +2291,7 @@ mod tests {
     fn track(id: i64) -> TrackInfo {
         TrackInfo {
             id, title: format!("t{id}"), artist: String::new(), album: String::new(), duration_s: 1, cover_url: None, track_token: None,
-            quality: None, added_at: None, release_date: None, fallback_id: None, restricted: false, artist_id: 0, album_id: 0, artists: Vec::new(), full_artists: false, gain: None, disk: 0,
+            quality: None, added_at: None, release_date: None, fallback_id: None, restricted: false, artist_id: 0, album_id: 0, artists: Vec::new(), full_artists: false, disk: 0,
         }
     }
 
@@ -2507,18 +2442,6 @@ mod tests {
         let mut b = actor(vec![7], 0);
         b.repeat = RepeatMode::All;
         assert!(b.sync_loop(), "file d'un seul titre en « Répéter tout »");
-    }
-
-    #[test]
-    fn normalization_brings_tracks_to_the_same_level() {
-        let db = |g| 20.0 * normalize_factor(g).log10();
-        assert!((db(Some(-8.0)) + 6.0).abs() < 0.01, "titre fort : baissé de 6 dB");
-        assert!(db(Some(-14.0)).abs() < 0.01, "déjà au bon niveau");
-        assert!((db(Some(-17.0)) - 3.0).abs() < 0.01, "titre calme : remonté");
-        assert!((db(Some(-40.0)) - 5.0).abs() < 0.01, "remonté de 5 dB au plus");
-        assert!((db(Some(-0.5)) + 13.5).abs() < 0.01);
-        assert_eq!(normalize_factor(None), 1.0, "volume inconnu : rien ne change");
-        assert_eq!(normalize_factor(Some(3.0)), 1.0, "valeur impossible : ignorée");
     }
 
     #[tokio::test]

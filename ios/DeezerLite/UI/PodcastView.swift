@@ -14,6 +14,7 @@ struct PodcastView: View {
     @State private var descriptionOpen = false
     /// Profil pour lequel la page a été chargée.
     @State private var loadedEpoch: Int?
+    @State private var loadedAt = Date.distantPast
 
     private static let pageSize: UInt32 = 50
 
@@ -49,9 +50,11 @@ struct PodcastView: View {
         .refreshable { await load() }
         .toolbar { pageToolbar }
         // Relancée par iOS à chaque retour sur la page : « Plus d'épisodes » déjà appuyé, la liste reste telle quelle. Avant,
-        // elle revenait aux 50 premiers et la position dans la page était perdue.
+        // elle revenait aux 50 premiers et la position dans la page était perdue. Sinon, relue après 5 min (avant : à chaque
+        // retour).
         .task(id: player.profileEpoch) {
-            if loadedEpoch != player.profileEpoch || episodes.count <= Int(Self.pageSize) { await load() }
+            let old = episodes.count <= Int(Self.pageSize) && Date().timeIntervalSince(loadedAt) > 300
+            if loadedEpoch != player.profileEpoch || old { await load() }
         }
     }
 
@@ -117,6 +120,7 @@ struct PodcastView: View {
             episodes = p.episodes
             following = p.favorite
             loadedEpoch = epoch
+            loadedAt = Date()
         } catch {
             if page == nil, epoch == player.profileEpoch { failed = true }
         }
@@ -150,6 +154,7 @@ struct PodcastView: View {
         Task {
             do {
                 try await core.setPodcastFavorite(id: card.id, on: on)
+                player.podcastFollows += 1
                 player.showToast(on ? tr("Podcast suivi") : tr("Podcast retiré"))
             } catch {
                 following = !on
@@ -277,6 +282,8 @@ struct PodcastsLibraryView: View {
     @State private var ongoing: [Track] = []
     @State private var latest: [Track] = []
     @State private var failed = false
+    /// Ce qui était affiché au dernier chargement réussi, et son heure.
+    @State private var loaded: (key: String, at: Date)?
 
     var body: some View {
         ScrollView {
@@ -303,8 +310,12 @@ struct PodcastsLibraryView: View {
             .padding(.vertical, 8)
         }
         .refreshable { await load() }
-        // Relu à chaque retour sur la page : un podcast suivi ou retiré depuis sa page y apparaît tout de suite.
-        .task(id: player.profileEpoch) { await load() }
+        // Au retour sur la page : relu si un podcast a été suivi ou retiré, si les épisodes en cours ont changé, ou après 5 min.
+        // Avant, 3 requêtes à chaque retour, même sans rien de nouveau.
+        .task(id: player.profileEpoch) {
+            if let loaded, loaded.key == contentKey, Date().timeIntervalSince(loaded.at) < 300 { return }
+            await load()
+        }
     }
 
     @ViewBuilder
@@ -317,10 +328,13 @@ struct PodcastsLibraryView: View {
         }
     }
 
+    private var contentKey: String { "\(player.profileEpoch)|\(player.podcastFollows)|\(player.ongoingEpisodeIds)" }
+
     private func load() async {
         guard let core = player.core else { return }
         failed = false
         let epoch = player.profileEpoch
+        let key = contentKey
         // Les trois en même temps ; une rangée d'épisodes qui échoue garde ce qu'elle montrait.
         let ids = player.ongoingEpisodeIds
         async let mine = core.myPodcasts()
@@ -334,5 +348,6 @@ struct PodcastsLibraryView: View {
         if let startedList { ongoing = startedList.filter { (player.episodeProgress[$0.id] ?? 0) >= 10_000 } }
         if let newsList { latest = Array(newsList.prefix(10)) }
         if let mineList { podcasts = mineList } else if podcasts == nil { failed = true }
+        if startedList != nil, newsList != nil, mineList != nil { loaded = (key, Date()) }
     }
 }

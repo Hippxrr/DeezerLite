@@ -19,7 +19,7 @@ struct HistoryView: View {
     /// Classement affiché : artistes, titres ou albums.
     @State private var ranking = 0
     @State private var rows = HistoryView.firstRows
-    /// Change après un import ou une suppression : les chiffres sont recalculés.
+    /// Change après une suppression : les chiffres sont recalculés (comme après un import, voir `Player.historyImports`).
     @State private var changes = 0
     /// Profil des chiffres affichés : un autre ne voit pas ceux du précédent.
     @State private var epoch = -1
@@ -33,12 +33,13 @@ struct HistoryView: View {
             if let stats {
                 content(stats)
             } else if loaded {
-                HistoryExport(first: true, refresh: refresh) { changes += 1 }
+                HistoryExport(first: true, refresh: refresh)
             } else {
                 ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
             }
         }
-        .task(id: "\(player.profileEpoch)-\(refresh)-\(year)-\(byTime)-\(changes)") { await load() }
+        .task(id: "\(player.profileEpoch)-\(refresh)-\(year)-\(byTime)-\(changes)-\(player.historyImports)") { await load() }
+        .onChange(of: player.historyImports) { updating = false }
     }
 
     private func load() async {
@@ -101,15 +102,13 @@ struct HistoryView: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         if updating {
-            HistoryExport(first: false, refresh: refresh) {
-                updating = false
-                changes += 1
-            }
+            HistoryExport(first: false, refresh: refresh)
         } else {
             Button(tr("Mettre à jour mes données")) { updating = true }.font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity)
         }
         Button(tr("Supprimer ces données"), role: .destructive) { confirmDelete = true }
             .font(.subheadline).frame(maxWidth: .infinity)
+            .disabled(player.historyBusy) // un import en cours les remettrait juste après
             .confirmationDialog(tr("Supprimer ces données ?"), isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button(tr("Supprimer"), role: .destructive) {
                     player.core?.deleteHistory()
@@ -321,13 +320,21 @@ private struct HistoryRow: View {
 
     private func find() async {
         if let found = Self.known[key] { link = found; return }
-        // Réseau absent ou trop de demandes : pas retenu, redemandé au prochain affichage.
         guard let core = player.core else { return }
-        do {
-            let found = try await core.historyLink(kind: kind, title: item.title, artist: item.artist, isrc: item.isrc)
-            Self.known.updateValue(found, forKey: key)
-            link = found
-        } catch {}
+        // Réseau absent ou trop de demandes : pas retenu, un second essai si la ligne est encore à l'écran. Avant, elle restait
+        // sans image et sans page jusqu'à ce qu'on la fasse sortir de l'écran puis revenir.
+        for wait in [0, 5] {
+            if wait > 0 {
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled else { return }
+            }
+            do {
+                let found = try await core.historyLink(kind: kind, title: item.title, artist: item.artist, isrc: item.isrc)
+                Self.known.updateValue(found, forKey: key)
+                link = found
+                return
+            } catch {}
+        }
     }
 }
 
@@ -337,15 +344,17 @@ private struct HistoryExport: View {
     /// Rien d'importé encore : l'explication complète.
     let first: Bool
     let refresh: Int
-    let onImport: () -> Void
     @State private var state: ExportState?
+    /// Profil et actualisation de cet état, et son heure.
+    @State private var checked: (key: String, at: Date)?
     @State private var failure: String?
-    @State private var busy = false
     @State private var picking = false
     /// Code reçu par mail, puis ce qu'il débloque : récupérer le fichier, ou le demander.
     @State private var askingCode = false
     @State private var code = ""
     @State private var download = false
+
+    private var busy: Bool { player.historyBusy }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -379,7 +388,13 @@ private struct HistoryExport: View {
         .padding(16)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay { if busy { ProgressView() } }
-        .task(id: "\(player.profileEpoch)-\(refresh)") { await check() }
+        // iOS relance la tâche à chaque retour sur l'onglet : redemandé après 5 min seulement (le fichier prend des jours).
+        .task(id: "\(player.profileEpoch)-\(refresh)") {
+            let key = "\(player.profileEpoch)-\(refresh)"
+            if let checked, checked.key == key, Date().timeIntervalSince(checked.at) < 300 { return }
+            await check()
+            if failure == nil, !Task.isCancelled { checked = (key, Date()) }
+        }
         .sheet(isPresented: $picking) {
             Mp3FilePicker(types: [UTType(filenameExtension: "xlsx") ?? .data]) { url in
                 run {
@@ -424,10 +439,8 @@ private struct HistoryExport: View {
     private func start(download: Bool) {
         self.download = download
         run { core in
-            // Relu : un code déjà donné (téléchargement coupé juste après) n'est pas redemandé.
-            let now = try await core.exportState()
-            state = now
-            guard now.needsCode else { return try await finish(core) }
+            // Un code déjà donné (téléchargement coupé juste après) n'est pas redemandé.
+            guard try await core.exportNeedsCode() else { return try await finish(core) }
             try await core.sendExportCode()
             code = ""
             askingCode = true
@@ -445,22 +458,23 @@ private struct HistoryExport: View {
     private func finish(_ core: Core) async throws {
         if download { return try await importFile(core, path: nil) }
         try await core.requestExport()
-        state = try await core.exportState()
+        // Demande reçue : notée même si l'état ne se relit pas. Avant, le bouton restait, pour une seule demande par mois.
+        state = (try? await core.exportState()) ?? ExportState(requested: true, available: false)
     }
 
     private func importFile(_ core: Core, path: String?) async throws {
         let added = try await core.importHistory(path: path)
         player.message = tr("%@ écoutes ajoutées", number(added))
-        onImport()
+        player.historyImports += 1
     }
 
     private func run(_ work: @escaping (Core) async throws -> Void) {
         guard let core = player.core, !busy else { return }
-        busy = true
+        player.historyBusy = true
         failure = nil
         Task {
             do { try await work(core) } catch { failure = player.describe(error) }
-            busy = false
+            player.historyBusy = false
         }
     }
 }

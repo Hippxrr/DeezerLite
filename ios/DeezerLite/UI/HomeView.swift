@@ -75,7 +75,10 @@ struct HomeView: View {
             HomeOrderView().environment(player).presentationDetents([.medium, .large])
         }
         .refreshable { await player.loadHome(force: true) }
-        .task { await player.loadHome(force: false) }
+        .onAppear { player.homePages += 1 }
+        .onDisappear { player.homePages -= 1 }
+        // Accueil déjà là, relu après une écoute : un échec ne s'affiche pas (rien n'a été demandé).
+        .task { await player.loadHome(force: false, quiet: player.home != nil) }
     }
 
     /// `tile` : côté du carré en grille ; `nil` : en ligne.

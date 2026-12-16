@@ -106,7 +106,10 @@ final class Player {
         didSet { syncDownloadRows() }
     }
     var showFullPlayer = false {
-        didSet { syncCurrentId() }
+        didSet {
+            syncCurrentId()
+            if !showFullPlayer { refreshStaleHome() }
+        }
     }
     /// Grand lecteur présenté par-dessus l'app : ce qui s'ouvre depuis lui doit s'ouvrir sur lui.
     var coverShown: Bool { showFullPlayer }
@@ -152,6 +155,11 @@ final class Player {
     @ObservationIgnored private var detailOrder: [Route] = []
     private let maxDetails = 12
     var message: String?
+    /// Stats › Tout : import ou demande à Deezer en cours, et nombre d'imports faits. Ici et pas dans la page : elle peut être
+    /// quittée puis rouverte pendant le téléchargement. Avant, elle proposait alors de le relancer, et restait sans les
+    /// écoutes une fois fini.
+    var historyBusy = false
+    var historyImports = 0
     /// Qualité audio en Wi-Fi et en données mobiles (Réglages, gardées sur le téléphone).
     private(set) var quality: AudioQuality = Player.savedQuality("quality")
     private(set) var cellularQuality: AudioQuality = Player.savedQuality("cellularQuality")
@@ -395,9 +403,9 @@ final class Player {
         guard let core, downloadedCollection(kind: kind, id: id) != nil else { return }
         let gen = profileGeneration
         let edits = collectionEdits
-        // Playlist inchangée et complète sur le téléphone : une petite requête (0,5 Ko) suffit à le savoir. Avant, tous ses
-        // titres étaient relus à chaque lancement.
-        if kind == "playlist", await core.downloadedPlaylistUnchanged(id: id) { return }
+        // Playlist ou album inchangé et complet sur le téléphone : une petite requête (0,5 Ko) suffit à le savoir. Avant, tous
+        // ses titres étaient relus à chaque lancement.
+        if kind != "loved", await core.downloadedUnchanged(kind: kind, id: id) { return }
         let fresh: Detail
         do {
             fresh = kind == "loved"
@@ -1095,8 +1103,13 @@ final class Player {
     /// Genius en secours : texte simple, en ligne seulement, jamais gardé avec les titres téléchargés. `nil` : pas de
     /// paroles. Erreur si Deezer ne répond pas (réseau) : avant, elle passait pour « pas de paroles ».
     func lyrics(_ track: Track) async throws -> Lyrics? {
+        // Épisode de podcast : jamais de paroles. Avant, panneau resté ouvert, il partait quand même chez Deezer puis Genius.
+        guard !track.isEpisode else { return nil }
         let key = LyricsKey(id: track.id, source: chosenLyrics[track.id])
         if let hit = lyricsCache[key] { return hit }
+        // Rafale de suivant / précédent : comme pour le son (voir `skip`), seul le titre où l'on s'arrête est demandé ;
+        // l'attente s'interrompt avec le titre. Avant, chaque titre survolé partait chez Deezer, puis Genius.
+        if skipTarget != sentTarget { try await Task.sleep(for: .milliseconds(180)) }
         // Déjà demandées (dès l'appui sur Paroles, voir `NowPlayingView.show`) : la même demande est attendue, pas refaite.
         if let running = lyricsLoading[key] { return try await running.value }
         let request = Task { try await loadLyrics(track, key) }
@@ -1117,6 +1130,8 @@ final class Player {
             found = try await core.lyrics(id: key.id)
             // En secours, Genius injoignable compte comme « pas de paroles » : Deezer, lui, a répondu.
             if found == nil, key.source == nil, geniusLyrics {
+                // Titre passé entre-temps : Genius n'est pas cherché pour lui, et rien n'est noté.
+                guard current?.id == track.id else { throw CancellationError() }
                 found = try? await core.geniusLyrics(title: track.title, artist: track.artist)
             }
         }
@@ -1329,15 +1344,6 @@ final class Player {
         core?.setCrossfade(seconds: UInt32(crossfade))
     }
 
-    /// Réglages › Son : volume égal entre les titres (d'après le volume mesuré par Deezer). Désactivé par défaut.
-    private(set) var normalizeVolume = UserDefaults.standard.bool(forKey: "normalizeVolume")
-
-    func setNormalizeVolume(_ on: Bool) {
-        normalizeVolume = on
-        if on { UserDefaults.standard.set(true, forKey: "normalizeVolume") } else { UserDefaults.standard.removeObject(forKey: "normalizeVolume") }
-        core?.setNormalize(on: on)
-    }
-
     /// Envoyé au moteur ; il l'applique aussitôt, sans couper le son.
     private func applyEq() {
         core?.setEq(gains: eqGains.map { Float($0) })
@@ -1408,7 +1414,6 @@ final class Player {
         core?.setVolume(volume: 1.0)
         applyEq()
         core?.setCrossfade(seconds: UInt32(crossfade))
-        core?.setNormalize(on: normalizeVolume)
         // Créé ici, au lancement : une relance en arrière-plan pour livrer des téléchargements trouve le cœur prêt.
         if let core { BackgroundDownloadManager.shared.configure(core: core, player: self) }
         // Qualité choisie lors d'une session précédente (le cœur démarre en FLAC).
@@ -1435,13 +1440,17 @@ final class Player {
                 MainActor.assumeIsolated { self?.saveLastSession() }
             }
         }
+        NotificationCenter.default.addObserver(forName: CoverLoader.missing, object: nil, queue: .main) { [weak self] note in
+            guard let url = note.object as? String else { return }
+            MainActor.assumeIsolated { self?.repairCover(url) }
+        }
         // Verrouillage, Centre de contrôle, passage en arrière-plan : l'écran verrouillé repart de l'état réel du moteur.
         // Retour dans l'app (sélecteur d'apps, écran verrouillé) : position et lecture relues tout de suite.
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 // Ouverture de session ratée plus tôt (Wi-Fi lent, portail…) : retentée au retour dans l'app.
                 self?.retrySessionIfNeeded()
-                if let self, self.homeStale { Task { await self.loadHome(force: false, quiet: true) } }
+                self?.refreshStaleHome()
                 // Téléchargements arrêtés faute de place : repris (de la place a pu être libérée dans Réglages).
                 BackgroundDownloadManager.shared.resumeAfterStorageFull()
             }
@@ -2141,6 +2150,16 @@ final class Player {
 
     /// Écoute reçue pendant que personne ne voyait l'accueil : relu à la prochaine occasion (voir `listened`).
     @ObservationIgnored private var homeStale = false
+    /// Change à chaque podcast suivi ou retiré : la page Podcasts se relit (voir `PodcastsLibraryView`).
+    @ObservationIgnored var podcastFollows = 0
+    /// Page d'accueil affichée (autre onglet, ou page ouverte par-dessus : 0). Compté, pas vrai / faux : quand la pile de
+    /// pages est reconstruite, la nouvelle page apparaît avant que l'ancienne disparaisse.
+    @ObservationIgnored var homePages = 0
+
+    private func refreshStaleHome() {
+        guard homeStale, homePages > 0, !showFullPlayer else { return }
+        Task { await loadHome(force: false, quiet: true) }
+    }
 
     /// `quiet` : relu de lui-même (écoute reçue), un échec ne s'affiche pas ; avant, un message d'erreur apparaissait alors
     /// que rien n'avait été demandé. L'accueil affiché reste.
@@ -2174,14 +2193,15 @@ final class Player {
     /// Écoutes reçues par Deezer depuis le lancement : la page des dernières écoutes se relit à chaque changement.
     private(set) var listenEpoch = 0
 
-    /// Deezer a reçu une écoute : « Écouté récemment » a changé, l'accueil est relu. iPhone verrouillé ou autre app à
-    /// l'écran, sans CarPlay : une seule fois, au retour dans l'app (avant, tout l'accueil était retéléchargé à chaque titre
-    /// écouté, même dans la poche). `force` : sans passer par la copie gardée 5 min par le cœur, où l'écoute n'est pas.
+    /// Deezer a reçu une écoute : « Écouté récemment » a changé, l'accueil est relu. Accueil pas à l'écran (iPhone
+    /// verrouillé, autre app, grand lecteur, autre page), sans CarPlay : une seule fois, quand il revient. Avant, tout
+    /// l'accueil était retéléchargé à chaque titre écouté, même dans la poche, puis même sous le grand lecteur. `force` :
+    /// sans passer par la copie gardée 5 min par le cœur, où l'écoute n'est pas.
     private func listened() {
         listenEpoch &+= 1
         guard reco.showsRecent else { return }
         // Scène autre qu'une fenêtre : CarPlay, qui montre l'accueil.
-        if UIApplication.shared.applicationState == .background,
+        if UIApplication.shared.applicationState == .background || homePages <= 0 || showFullPlayer,
            UIApplication.shared.connectedScenes.allSatisfy({ $0 is UIWindowScene }) {
             homeStale = true
             return
@@ -2401,12 +2421,25 @@ final class Player {
     /// Pochettes remplacées dans les listes, par titre (l'image d'origine n'existe plus chez Deezer).
     private(set) var coverFixes: [Int64: String] = [:]
 
-    /// Vérifie les pochettes d'une page une fois affichée ; chaque image n'est vérifiée qu'une fois (le cœur s'en souvient).
-    func checkCovers(_ tracks: [Track]) async {
-        // Hors ligne : rien à vérifier (chaque requête échouerait), la page sera vérifiée à sa prochaine ouverture.
-        guard let core, sessionReady, networkSignature != "none", !tracks.isEmpty else { return }
-        guard let fixes = try? await core.checkCovers(tracks: tracks), !fixes.isEmpty else { return }
-        for fix in fixes { coverFixes[fix.id] = fix.coverUrl }
+    /// Réparations en cours, par adresse.
+    @ObservationIgnored private var coverRepairs: Set<String> = []
+
+    /// Deezer n'a plus cette pochette (voir `CoverLoader.missing`) : les titres qui la montrent en reçoivent une autre.
+    /// Avant, toutes les pochettes étaient vérifiées d'avance, 3 requêtes par image (jusqu'à 450 à l'ouverture d'une page,
+    /// puis 3 par album écouté), presque toujours pour rien.
+    private func repairCover(_ url: String) {
+        guard let core, !coverRepairs.contains(url) else { return }
+        var seen: Set<Int64> = []
+        let shown = details.values.flatMap(\.tracks) + queue + [current].compactMap { $0 }
+        let tracks = shown.filter { $0.coverUrl == url && coverFixes[$0.id] == nil && seen.insert($0.id).inserted }
+        guard !tracks.isEmpty else { return }
+        coverRepairs.insert(url)
+        Task {
+            let fixes = (try? await core.checkCovers(tracks: tracks)) ?? []
+            coverRepairs.remove(url)
+            for fix in fixes { coverFixes[fix.id] = fix.coverUrl }
+            if fixes.contains(where: { $0.id == current?.id }) { showOnLockScreen(lockScreenStatus) }
+        }
     }
 
     /// Dernier envoi « j'aime » de chaque titre (voir `setLiked`).

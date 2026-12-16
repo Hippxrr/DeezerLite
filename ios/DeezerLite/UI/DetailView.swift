@@ -428,10 +428,6 @@ struct DetailView: View {
         .modifier(ListSearch(active: searching, text: $query, presented: $searching).concat(selectionBar))
         .toolbar { pageToolbar }
         .onChange(of: "\(sortRaw)|\(sortReversed)") { if toolsOpen { withAnimation(.snappy) { toolsOpen = false } } }
-        // Pochettes supprimées chez Deezer : vérifiées en arrière-plan, sans retarder l'affichage de la page.
-        .task(id: detail?.tracks.count ?? 0) {
-            if let d = detail, !d.offline { await player.checkCovers(d.tracks) }
-        }
         .confirmationDialog(tr("Télécharger « %@ » ?", pageTitle), isPresented: $confirmDownload, titleVisibility: .visible) {
             Button(tr("Télécharger")) { if let d = detail { player.download(d) } }
         } message: {
