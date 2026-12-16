@@ -70,8 +70,7 @@ struct ProfileBadge: View {
 /// ouvert, qui ouvre les Réglages.
 struct PageTitleBar: View {
     let title: String
-    /// Un peu plus petit que le grand titre d'iOS (34 pt), et suit la taille du texte choisie dans iOS comme lui. En SF
-    /// arrondie (police de l'iPhone).
+    /// Un peu plus petit que le grand titre d'iOS (34 pt), et suit la taille du texte choisie dans iOS comme lui.
     @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 30
 
     var body: some View {
@@ -79,7 +78,7 @@ struct PageTitleBar: View {
         VStack(alignment: .trailing, spacing: 0) {
             HStack(alignment: .center, spacing: 12) {
                 Text(title)
-                    .font(.system(size: size, weight: .bold, design: .rounded))
+                    .font(.system(size: size, weight: .bold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .accessibilityAddTraits(.isHeader)

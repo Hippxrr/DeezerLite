@@ -62,10 +62,9 @@ struct SlideOffset: ViewModifier {
 }
 
 /// Ressort doux qui part à la vitesse du doigt (`distance` = chemin restant jusqu'à l'arrivée).
-/// `bounce: false` : amorti juste ce qu'il faut pour s'arrêter pile, sans dépasser (mini-lecteur).
-func softSpring(distance: CGFloat, velocity: CGFloat, bounce: Bool = true, headStart: TimeInterval = 0) -> Animation {
+func softSpring(distance: CGFloat, velocity: CGFloat, headStart: TimeInterval = 0) -> Animation {
     let relative = abs(distance) > 1 ? velocity / distance : 0
-    let damping: Double = bounce ? 25 : 28
+    let damping: Double = 25
     guard headStart > 0 else { return .interpolatingSpring(mass: 1, stiffness: 190, damping: damping, initialVelocity: relative) }
     return Animation(HeadStartSpring(stiffness: 190, damping: damping, initialVelocity: relative, skip: headStart))
 }
@@ -213,50 +212,151 @@ private struct MiniCarousel: View {
     /// Titres d'avance pris par le carrousel (gardés par le mini-lecteur, voir `MiniPlayer.steps`).
     let steps: CarouselSteps
     @State private var slide = SlideState()
-    /// Doigt posé : revient à `false` même si le système annule le geste, sans `onEnded`.
-    @GestureState private var swiping = false
 
     var body: some View {
+        let index = steps.base(player)
+        let count = player.queue.count
         GeometryReader { geo in
-            let width = geo.size.width
-            MiniStrip(width: width, steps: steps, cover: cover)
+            MiniStrip(width: geo.size.width, steps: steps, cover: cover)
                 .modifier(SlideOffset(state: slide))
-                .frame(width: width, height: geo.size.height, alignment: .leading)
-                .contentShape(Rectangle())
-                .gesture(swipe(width: width))
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
+                .overlay {
+                    MiniPager(index: index, count: count, coverPixels: Int(cover * UIScreen.main.scale),
+                              steps: steps, slide: slide, player: player)
+                }
         }
-        .onChange(of: swiping) { _, on in if !on { slide.recover { steps.settle(slide: slide, player: player) } } }
+    }
+}
+
+/// Geste du mini-lecteur : un défilement par pages d'iOS, vide et invisible, posé sur les titres, qui suivent sa position.
+/// L'élan, le freinage et l'élastique en bout de file sont ceux du système. Avant, un geste et un ressort de l'app : au
+/// lâcher, la fin du trajet traînait, et un glissement vif dépassait la place du titre puis revenait.
+private struct MiniPager: UIViewRepresentable {
+    /// Titre au centre et longueur de la file : leur changement replace le défilement (voir `MiniPagerView.place`).
+    let index: Int
+    let count: Int
+    let coverPixels: Int
+    let steps: CarouselSteps
+    let slide: SlideState
+    let player: Player
+
+    func makeUIView(context: Context) -> MiniPagerView { MiniPagerView(steps: steps, slide: slide, player: player) }
+
+    func updateUIView(_ view: MiniPagerView, context: Context) {
+        view.coverPixels = coverPixels
+        view.place()
     }
 
-    private func swipe(width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 12, coordinateSpace: .global)
-            .updating($swiping) { _, state, _ in state = true }
-            .onChanged { v in
-                if slide.axis == nil {
-                    steps.interrupt(slide: slide)
-                    slide.axis = abs(v.translation.width) > abs(v.translation.height) ? .horizontal : .vertical
-                }
-                guard slide.axis == .horizontal else { return }
-                let base = steps.base(player)
-                let blocked = (v.translation.width < 0 && !player.queue.indices.contains(base + 1))
-                    || (v.translation.width > 0 && !player.queue.indices.contains(base - 1))
-                slide.dx = blocked ? v.translation.width * 0.25 : v.translation.width
-                slide.track(slide.dx)
-            }
-            .onEnded { v in
-                let horizontal = slide.axis == .horizontal
-                slide.axis = nil
-                guard horizontal else { steps.settle(slide: slide, player: player); return }
-                let base = steps.base(player)
-                let fling = v.predictedEndTranslation.width
-                let forward = fling < -width * 0.35 && player.queue.indices.contains(base + 1)
-                let backward = fling > width * 0.35 && player.queue.indices.contains(base - 1)
-                steps.land(delta: forward ? 1 : backward ? -1 : 0, distance: width + MiniStrip.gap,
-                           velocity: slide.fingerVelocity(fallback: v.velocity.width),
-                           bounce: false, headStart: releaseHeadStart, waitFullStop: true,
-                           coverPixels: Int(cover * UIScreen.main.scale), slide: slide, player: player)
-            }
+    /// Mini-lecteur retiré juste après un glissement : le titre déjà arrivé n'est pas perdu.
+    static func dismantleUIView(_ view: MiniPagerView, coordinator: ()) { view.finish() }
+}
+
+private final class MiniPagerView: UIView, UIScrollViewDelegate {
+    /// Une page par titre de la file, vides. Plus large que cette vue du vide entre deux titres : ce qui dépasse à droite ne
+    /// prend pas les appuis sur lecture / pause.
+    private let scroll = UIScrollView()
+    private let steps: CarouselSteps
+    private let slide: SlideState
+    private let player: Player
+    var coverPixels = 0
+    /// Page du titre affiché au centre.
+    private var shown = 0
+    /// Défilement replacé par l'app : les titres ne bougent pas.
+    private var placing = false
+
+    private var page: CGFloat { scroll.bounds.width }
+
+    init(steps: CarouselSteps, slide: SlideState, player: Player) {
+        self.steps = steps
+        self.slide = slide
+        self.player = player
+        super.init(frame: .zero)
+        scroll.isPagingEnabled = true
+        scroll.alwaysBounceHorizontal = true
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.scrollsToTop = false // l'appui en haut de l'écran reste à la liste de la page
+        scroll.delegate = self
+        addSubview(scroll)
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
     }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) non utilisé") }
+
+    @objc private func tapped() { player.showFullPlayer = true }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let size = CGSize(width: bounds.width + MiniStrip.gap, height: bounds.height)
+        guard scroll.bounds.size != size else { return }
+        // Largeur changée en plein glissement (barre réduite, cœur caché pour un épisode) : geste arrêté et titre posé sur
+        // l'ancienne largeur. Continué, il serait relu avec la nouvelle : des dizaines de titres d'écart dans une longue file.
+        if scroll.isTracking || scroll.isDragging || scroll.isDecelerating || slide.dx != 0 {
+            scroll.panGestureRecognizer.isEnabled = false
+            scroll.panGestureRecognizer.isEnabled = true
+            finish()
+        }
+        placing = true
+        scroll.frame = CGRect(origin: .zero, size: size)
+        placing = false
+        place(force: true) // un élan en cours, calculé pour l'ancienne largeur, est arrêté
+    }
+
+    /// Défilement mis sur le titre affiché (titre suivant, autre liste), jamais pendant un glissement : sa fin s'en charge.
+    func place(force: Bool = false) {
+        guard page > MiniStrip.gap, force || !(scroll.isTracking || scroll.isDragging || scroll.isDecelerating) else { return }
+        placing = true
+        shown = steps.base(player)
+        let size = CGSize(width: page * CGFloat(max(player.queue.count, 1)), height: scroll.bounds.height)
+        if scroll.contentSize != size { scroll.contentSize = size }
+        let offset = CGPoint(x: page * CGFloat(shown), y: 0)
+        if force || scroll.contentOffset != offset { scroll.setContentOffset(offset, animated: false) }
+        placing = false
+    }
+
+    /// Titre le plus proche : il devient le titre affiché, sans que rien ne bouge à l'écran.
+    private func land() {
+        guard page > MiniStrip.gap else { return }
+        let last = Int((scroll.contentSize.width / page).rounded()) - 1
+        let nearest = min(max(Int((scroll.contentOffset.x / page).rounded()), 0), max(last, 0))
+        let delta = nearest - shown
+        shown = nearest
+        steps.take(delta, dx: page * CGFloat(shown) - scroll.contentOffset.x, slide: slide, player: player)
+    }
+
+    /// Titres arrêtés : le lecteur est prévenu.
+    func finish() {
+        land()
+        if slide.dx != 0 { slide.dx = 0 }
+        steps.notify(slide: slide, player: player)
+        place()
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        steps.hold(player)
+        land() // repris en pleine course : compté depuis le titre le plus proche
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard !placing, page > MiniStrip.gap else { return }
+        let dx = page * CGFloat(shown) - scroll.contentOffset.x
+        // Plus loin que le titre voisin : après lui, rien n'est dessiné.
+        if abs(dx) > page { return land() }
+        if slide.dx != dx { slide.dx = dx }
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        steps.hold(player)
+        // Pochette qui deviendra voisine, préparée dès le lâcher : le lecteur n'est prévenu qu'à l'arrivée.
+        if let url = player.cover(steps.neighbor(player, slide.dx < 0 ? 2 : -2)) {
+            CoverLoader.shared.prefetch([url], pixels: coverPixels)
+        }
+        if !decelerate { finish() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { finish() }
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { finish() }
 }
 
 #if compiler(>=6.2.1)
@@ -309,12 +409,12 @@ final class CarouselSteps {
     /// Les titres affichés ne changent qu'une fois arrivé, d'un coup et sans animation (à cet instant, l'image est
     /// identique). Avant, ils changeaient au lâcher, pendant le ressort : la pochette du titre suivant prenait un autre
     /// trajet que son texte et passait dessous.
-    /// `waitFullStop` : échange des titres une fois le ressort tout à fait arrêté (mini-lecteur : à « presque fini », la fin
+    /// `waitFullStop` : échange des titres une fois le ressort tout à fait arrêté (à « presque fini », la fin
     /// du trajet sautait de 2 à 3 points) ; sinon dès qu'il est presque arrivé, et le son suit aussitôt (grand lecteur, où
     /// l'attente avant le son se sentait).
     /// `coverPixels` : la pochette qui deviendra voisine après ce pas est préparée tout de suite. Pendant une série de
     /// glissements, le lecteur n'est pas prévenu et ne la préparait pas : elle arrivait vide, puis apparaissait.
-    @MainActor func land(delta: Int, distance: CGFloat, velocity: CGFloat, bounce: Bool = true, headStart: TimeInterval = 0,
+    @MainActor func land(delta: Int, distance: CGFloat, velocity: CGFloat, headStart: TimeInterval = 0,
                          waitFullStop: Bool = false, coverPixels: Int, slide: SlideState, player: Player) {
         // Premier pas d'une série : la file à laquelle les pas s'appliquent (voir `schedule`).
         if pending == 0, landing == 0 {
@@ -328,7 +428,7 @@ final class CarouselSteps {
         let id = landingID
         landing = delta
         let target: CGFloat = delta == 0 ? 0 : delta > 0 ? -distance : distance
-        withAnimation(softSpring(distance: target - slide.dx, velocity: velocity, bounce: bounce, headStart: headStart),
+        withAnimation(softSpring(distance: target - slide.dx, velocity: velocity, headStart: headStart),
                       completionCriteria: waitFullStop ? .removed : .logicallyComplete) {
             slide.dx = target
         } completion: { [weak self] in
@@ -351,6 +451,29 @@ final class CarouselSteps {
                 self.schedule(slide: slide, player: player, after: .zero)
             }
         }
+    }
+
+    /// Mini-lecteur (voir `MiniPagerView`) : doigt posé ou lâché, aucun changement de titre ne tombe pendant le trajet.
+    @MainActor func hold(_ player: Player) {
+        flush?.cancel()
+        guard pending == 0 else { return }
+        pendingQueue = player.queueGeneration
+        pendingStart = player.shownIndex
+    }
+
+    /// Mini-lecteur : le titre à `delta` places devient le titre affiché, décalé de `dx` (même image à l'écran).
+    @MainActor func take(_ delta: Int, dx: CGFloat, slide: SlideState, player: Player) {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) {
+            if delta != 0, player.queue.indices.contains(base(player) + delta) { pending += delta }
+            if slide.dx != dx { slide.dx = dx }
+        }
+    }
+
+    /// Mini-lecteur arrêté : le lecteur est prévenu juste après.
+    @MainActor func notify(slide: SlideState, player: Player) {
+        schedule(slide: slide, player: player, after: .milliseconds(80))
     }
 
     /// Nouveau glissement commencé pendant une arrivée : celle-ci est validée tout de suite.
