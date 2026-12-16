@@ -28,7 +28,8 @@ struct FlowStylesButton: View {
 
     var body: some View {
         Button { open = true } label: {
-            Image(systemName: "slider.horizontal.3").font(.system(size: 17, weight: .semibold))
+            // Pas les curseurs : c'est déjà le bouton des réglages du son, juste en dessous.
+            Image(systemName: "wand.and.stars").font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(Color.white.opacity(0.5))
                 .frame(width: 44, height: 44)
         }

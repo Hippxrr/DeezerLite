@@ -169,6 +169,10 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
   My Deezer Year (listening time, #1 artist, rankings, rhythm, genres), and the latest listens from Deezer's history.
   A bubble under your profile photo announces a new monthly recap until you open it (one small request a day at
   most, from the 1st to the 10th, until it's out).
+- **Stats since the beginning**: every listen Deezer has kept, not just this year. The app requests your data file
+  from Deezer, fetches it once it is ready (several days) or imports the one received by email, then works everything
+  out on the iPhone: listening time, rankings of artists, tracks and albums (by listens or by time), one year or all,
+  by month, day, hour and weekday, record day and longest streak. The IP addresses in the file are never kept.
 - **Family accounts**: profile picker at launch ("Who's listening?") and profile switching in settings, where
   the family and the subscription are shown.
 

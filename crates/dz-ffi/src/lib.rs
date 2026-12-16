@@ -209,6 +209,99 @@ pub struct StatGenre {
     pub minutes: u32,
 }
 
+/// Export des données du compte chez Deezer (voir `dz_api::ExportState`).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ExportState {
+    pub requested: bool,
+    pub available: bool,
+    pub needs_code: bool,
+}
+
+/// Stats « depuis le début », une année ou toutes (voir `dz_api::HistoryStats`).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct HistoryStats {
+    /// Dernier import d'un fichier (secondes Unix).
+    pub imported: u64,
+    pub years: Vec<u32>,
+    pub by_year: Vec<u32>,
+    pub by_month: Vec<u32>,
+    pub by_weekday: Vec<u32>,
+    pub by_hour: Vec<u32>,
+    /// 0 sans écoute, 1 à 4 du moins au plus écouté, 5 hors du fichier. Vide sans année choisie.
+    pub days: Vec<u8>,
+    /// Dates : l'heure affichée, comptée comme en UTC.
+    pub first: u64,
+    pub last: u64,
+    pub plays: u32,
+    pub minutes: u32,
+    pub untimed: u32,
+    pub tracks: u32,
+    pub artists: u32,
+    pub albums: u32,
+    pub discovered: u32,
+    pub listened_days: u32,
+    pub streak: u32,
+    pub best_day: u64,
+    pub best_day_value: u32,
+    pub top_artists: Vec<HistoryTop>,
+    pub top_tracks: Vec<HistoryTop>,
+    pub top_albums: Vec<HistoryTop>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct HistoryTop {
+    pub title: String,
+    pub artist: String,
+    pub isrc: String,
+    pub plays: u32,
+    pub minutes: u32,
+    pub since: u64,
+}
+
+/// Image et page d'une ligne (`id` : album, ou artiste).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct HistoryLink {
+    pub id: u64,
+    pub picture_url: Option<String>,
+}
+
+impl From<dz_api::HistoryTop> for HistoryTop {
+    fn from(t: dz_api::HistoryTop) -> Self {
+        Self { title: t.title, artist: t.artist, isrc: t.isrc, plays: t.plays, minutes: t.minutes, since: t.since }
+    }
+}
+
+impl From<dz_api::HistoryStats> for HistoryStats {
+    fn from(s: dz_api::HistoryStats) -> Self {
+        let tops = |list: Vec<dz_api::HistoryTop>| list.into_iter().map(HistoryTop::from).collect();
+        Self {
+            imported: 0, // lu sur le fichier, voir `Core::history_stats`
+            years: s.years,
+            by_year: s.by_year,
+            by_month: s.by_month,
+            by_weekday: s.by_weekday,
+            by_hour: s.by_hour,
+            days: s.days,
+            first: s.first,
+            last: s.last,
+            plays: s.plays,
+            minutes: s.minutes,
+            untimed: s.untimed,
+            tracks: s.tracks,
+            artists: s.artists,
+            albums: s.albums,
+            discovered: s.discovered,
+            listened_days: s.listened_days,
+            streak: s.streak,
+            best_day: s.best_day,
+            best_day_value: s.best_day_value,
+            top_artists: tops(s.top_artists),
+            top_tracks: tops(s.top_tracks),
+            top_albums: tops(s.top_albums),
+        }
+    }
+}
+
 /// Offre du compte et famille à laquelle il est rattaché (Réglages › Compte Deezer).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct AccountInfo {
@@ -717,6 +810,8 @@ pub struct Core {
     force_state: Arc<AtomicBool>,
     /// Dossier Caches de l'app : dernière copie de l'accueil et de la bibliothèque, affichée dès le lancement.
     cache_dir: PathBuf,
+    /// Écoutes importées (un fichier par profil), à côté des téléchargements.
+    history_dir: PathBuf,
     offline: OfflineStore,
     download_quality: Arc<RwLock<Quality>>,
     /// Pour prévenir Swift en dehors des événements du lecteur (pochettes réparées après l'ouverture de la session).
@@ -731,6 +826,16 @@ pub struct Core {
 
 type LatestCell = Arc<tokio::sync::OnceCell<Option<ApiCard>>>;
 type LatestSlot = Arc<Mutex<Option<(u64, Instant, LatestCell)>>>;
+
+/// Écoutes importées pour ce profil. Lancée sans réseau, l'app ne connaît pas encore un compte sans profils (0) : son
+/// fichier est alors le seul.
+fn history_file(dir: &std::path::Path, user: u64) -> Option<PathBuf> {
+    if user != 0 {
+        return Some(dir.join(format!("{user}.json")));
+    }
+    let mut files = std::fs::read_dir(dir).ok()?.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "json"));
+    files.next().filter(|_| files.next().is_none())
+}
 
 /// La demande de cet artiste, en route ou arrivée : partagée, donc envoyée une seule fois tant que le même artiste est
 /// cherché (10 min au plus). Avant, chaque lettre ajoutée à son nom la refaisait.
@@ -759,7 +864,9 @@ impl Core {
     pub fn new(listener: Box<dyn Listener>, cache_dir: String, download_dir: String) -> Result<Arc<Self>, CoreError> {
         let cache_dir = PathBuf::from(cache_dir);
         let _ = std::fs::create_dir_all(&cache_dir);
-        let offline = OfflineStore::open(PathBuf::from(download_dir)).map_err(|e| CoreError::Api(e.to_string()))?;
+        let download_dir = PathBuf::from(download_dir);
+        let history_dir = download_dir.with_file_name("history");
+        let offline = OfflineStore::open(download_dir).map_err(|e| CoreError::Api(e.to_string()))?;
         // Peu de threads : 2 pour le réseau et le lecteur, 4 au maximum pour les tâches bloquantes (512 par défaut).
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -899,7 +1006,7 @@ impl Core {
         });
 
         Ok(Arc::new(Self {
-            rt, api, player, known, start, force_state, cache_dir, offline, download_quality, listener: kept_listener,
+            rt, api, player, known, start, force_state, cache_dir, history_dir, offline, download_quality, listener: kept_listener,
             last_user: AtomicU64::new(0),
             play_gen: AtomicU64::new(0),
             latest: LatestSlot::default(),
@@ -1011,6 +1118,7 @@ impl Core {
                 }
             }
         }
+        let _ = std::fs::remove_dir_all(&self.history_dir);
         let api = self.api.clone();
         if let Err(e) = self.run(async move { api.clear_session().await }).await {
             first_error.get_or_insert(e);
@@ -1054,6 +1162,98 @@ impl Core {
         let api = self.api.clone();
         let s = self.run(async move { api.year_stats(&lang).await }).await??;
         Ok(s.map(YearStats::from))
+    }
+
+    // --- Stats « depuis le début » (export des données du compte)
+
+    pub async fn export_state(&self) -> Result<ExportState, CoreError> {
+        let api = self.api.clone();
+        let s = self.run(async move { api.export_state().await }).await??;
+        Ok(ExportState { requested: s.requested, available: s.available, needs_code: s.needs_code })
+    }
+
+    /// Fait envoyer par Deezer, par mail, le code à donner à `verify_export_code`.
+    pub async fn send_export_code(&self) -> Result<(), CoreError> {
+        let api = self.api.clone();
+        Ok(self.run(async move { api.send_export_code().await }).await??)
+    }
+
+    pub async fn verify_export_code(&self, code: u32) -> Result<(), CoreError> {
+        let api = self.api.clone();
+        Ok(self.run(async move { api.verify_export_code(code).await }).await??)
+    }
+
+    /// Demande à Deezer de préparer le fichier (plusieurs jours).
+    pub async fn request_export(&self) -> Result<(), CoreError> {
+        let api = self.api.clone();
+        Ok(self.run(async move { api.request_export().await }).await??)
+    }
+
+    /// Ajoute les écoutes du fichier à celles déjà gardées, et renvoie le nombre de nouvelles. `path` : fichier choisi à la
+    /// main ; `None` : celui que Deezer a préparé, téléchargé ici.
+    pub async fn import_history(&self, path: Option<String>) -> Result<u32, CoreError> {
+        let copies = COPIES_GEN.load(Ordering::Acquire);
+        let (api, dir) = (self.api.clone(), self.history_dir.clone());
+        self.run(async move {
+            let user = api.ensure_session().await?.user_id;
+            let bytes = match path {
+                Some(path) => tokio::fs::read(path).await.map_err(|e| CoreError::Api(e.to_string()))?,
+                None => api.download_export().await?,
+            };
+            tokio::task::spawn_blocking(move || {
+                let file = dir.join(format!("{user}.json"));
+                let mut history = match std::fs::read(&file) {
+                    Ok(b) => dz_api::History::from_json(&b).unwrap_or_default(),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => dz_api::History::default(),
+                    // Illisible pour l'instant : rien n'est écrit par-dessus les écoutes déjà gardées.
+                    Err(e) => return Err(CoreError::Api(e.to_string())),
+                };
+                let added = history.import(&bytes)?;
+                let json = history.to_json()?;
+                // Compte fermé ou profil changé entre-temps : rien n'est écrit.
+                if copies != COPIES_GEN.load(Ordering::Acquire) {
+                    return Err(CoreError::Api("Profil changé : recommence.".into()));
+                }
+                let tmp = file.with_extension("tmp");
+                std::fs::create_dir_all(&dir)
+                    .and_then(|()| std::fs::write(&tmp, json))
+                    .and_then(|()| std::fs::rename(&tmp, &file))
+                    .map_err(|e| CoreError::Api(e.to_string()))?;
+                Ok(added)
+            })
+            .await
+            .map_err(|e| CoreError::Api(e.to_string()))?
+        })
+        .await?
+    }
+
+    /// Stats de l'année `year` (0 : toutes), en minutes ou en écoutes. `None` : aucun fichier importé pour ce profil.
+    /// Lu et calculé sur l'iPhone, sans réseau.
+    pub async fn history_stats(&self, year: u32, by_time: bool) -> Option<HistoryStats> {
+        let (dir, user) = (self.history_dir.clone(), self.loved_owner());
+        let read = self.rt.spawn_blocking(move || {
+            let file = history_file(&dir, user)?;
+            let stats = dz_api::History::from_json(&std::fs::read(&file).ok()?)?.stats(year, by_time)?;
+            // Réécrit à chaque import, jamais autrement : sa date est celle du dernier.
+            let written = std::fs::metadata(&file).and_then(|m| m.modified()).ok()?;
+            let imported = written.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            Some(HistoryStats { imported, ..stats.into() })
+        });
+        read.await.ok().flatten()
+    }
+
+    /// Supprime les écoutes importées pour ce profil.
+    pub fn delete_history(&self) {
+        if let Some(file) = history_file(&self.history_dir, self.loved_owner()) {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
+    /// Image et page d'une ligne de classement (« artist », « track » ou « album »). `None` : rien de sûr chez Deezer.
+    pub async fn history_link(&self, kind: String, title: String, artist: String, isrc: String) -> Result<Option<HistoryLink>, CoreError> {
+        let api = self.api.clone();
+        let l = self.run(async move { api.history_link(&kind, &title, &artist, &isrc).await }).await??;
+        Ok(l.map(|l| HistoryLink { id: l.id, picture_url: l.picture }))
     }
 
     /// Vérifie les pochettes d'une page, après son affichage : renvoie celles à remplacer.
@@ -2484,6 +2684,21 @@ fn friendly_error(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Profil pas encore connu (lancement sans réseau) : le seul fichier, jamais un choix entre deux.
+    #[test]
+    fn unknown_profile_only_gets_the_single_history() {
+        let dir = std::env::temp_dir().join(format!("dz-history-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(history_file(&dir, 0), None);
+        std::fs::write(dir.join("7.json"), "").unwrap();
+        std::fs::write(dir.join("7.tmp"), "").unwrap();
+        assert_eq!(history_file(&dir, 0), Some(dir.join("7.json")));
+        assert_eq!(history_file(&dir, 8), Some(dir.join("8.json")));
+        std::fs::write(dir.join("8.json"), "").unwrap();
+        assert_eq!(history_file(&dir, 0), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn info(id: i64) -> TrackInfo {
         TrackInfo {

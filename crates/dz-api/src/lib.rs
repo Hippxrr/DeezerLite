@@ -21,6 +21,8 @@ pub use recognize::Recognized;
 pub use personal::{cut_mp3, is_mp3, read_mp3_tags, tag_mp3};
 mod cover;
 mod flow;
+mod history;
+pub use history::{ExportState, History, HistoryLink, HistoryStats, HistoryTop};
 mod listen;
 pub use listen::ListenContext;
 pub use flow::{FlowStyle, FlowStyles};
@@ -109,6 +111,9 @@ pub enum DeezerError {
     /// Reconnaissance de musique : trop de demandes à la suite, refusées pendant un moment.
     #[error("trop de demandes à la suite")]
     Busy,
+    /// Export de l'historique d'écoute : message prêt à afficher.
+    #[error("{0}")]
+    Export(&'static str),
 }
 pub type Result<T> = std::result::Result<T, DeezerError>;
 
@@ -703,7 +708,7 @@ impl DeezerClient {
     }
 
     /// Session courante, ou ouverte une seule fois si plusieurs chargements la demandent en même temps (démarrage).
-    async fn ensure_session(&self) -> Result<Session> {
+    pub async fn ensure_session(&self) -> Result<Session> {
         if let Some(s) = self.session.read().await.as_ref() {
             return Ok(s.clone());
         }
@@ -806,7 +811,7 @@ impl DeezerClient {
     /// Méthode gw-light qui modifie quelque chose chez Deezer (à ne pas envoyer deux fois).
 fn is_write(method: &str) -> bool {
     let verb = method.rsplit('.').next().unwrap_or(method).to_ascii_lowercase();
-    method.starts_with("log.") || ["add", "create", "delete", "remove", "update", "set", "edit", "upload"].iter().any(|v| verb.starts_with(v))
+    method.starts_with("log.") || ["add", "create", "delete", "remove", "update", "set", "edit", "upload", "request", "verify"].iter().any(|v| verb.starts_with(v))
 }
 
 /// Résout l'URL de flux d'un titre via `media.deezer.com/v1/get_url`.

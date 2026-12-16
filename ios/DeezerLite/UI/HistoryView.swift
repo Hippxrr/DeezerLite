@@ -1,0 +1,456 @@
+import Charts
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Stats › Tout : les écoutes depuis le début, lues dans l'export de données du compte. Deezer ne donne autrement que les
+/// 100 dernières écoutes et les récaps. Tout est calculé sur l'iPhone ; seules les images viennent de Deezer.
+struct HistoryView: View {
+    @Environment(Player.self) private var player
+    /// Change à chaque « tirer pour actualiser » de la Bibliothèque.
+    var refresh = 0
+    @State private var stats: HistoryStats?
+    @State private var loaded = false
+    /// Année choisie ; 0 : toutes.
+    @State private var year: UInt32 = 0
+    /// Classements et graphiques en temps d'écoute, sinon en nombre d'écoutes.
+    @State private var byTime = false
+    /// Choix auxquels correspondent les chiffres affichés : ceux d'avant ne sont jamais lus avec la nouvelle unité.
+    @State private var shown: (year: UInt32, byTime: Bool) = (0, false)
+    /// Classement affiché : artistes, titres ou albums.
+    @State private var ranking = 0
+    @State private var rows = HistoryView.firstRows
+    /// Change après un import ou une suppression : les chiffres sont recalculés.
+    @State private var changes = 0
+    /// Profil des chiffres affichés : un autre ne voit pas ceux du précédent.
+    @State private var epoch = -1
+    @State private var updating = false
+    @State private var confirmDelete = false
+
+    private static let firstRows = 10
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            if let stats {
+                content(stats)
+            } else if loaded {
+                HistoryExport(first: true, refresh: refresh) { changes += 1 }
+            } else {
+                ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
+            }
+        }
+        .task(id: "\(player.profileEpoch)-\(refresh)-\(year)-\(byTime)-\(changes)") { await load() }
+    }
+
+    private func load() async {
+        guard let core = player.core else { return }
+        if epoch != player.profileEpoch {
+            epoch = player.profileEpoch
+            stats = nil
+            loaded = false
+            updating = false
+            if year != 0 { year = 0; return } // la tâche repart avec toutes les années
+        }
+        let asked = (year: year, byTime: byTime)
+        let s = await core.historyStats(year: asked.year, byTime: asked.byTime)
+        // Réponse d'une demande remplacée (autre année, autre profil) : ignorée.
+        guard !Task.isCancelled else { return }
+        stats = s
+        shown = asked
+        loaded = true
+    }
+
+    @ViewBuilder
+    private func content(_ s: HistoryStats) -> some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text(shown.year == 0 ? tr("Depuis le début") : String(shown.year)).font(.title2.weight(.bold))
+                Spacer()
+                Picker(tr("Année"), selection: $year) {
+                    Text(tr("Toutes les années")).tag(UInt32(0))
+                    ForEach(s.years.reversed(), id: \.self) { Text(String($0)).tag($0) }
+                }
+                .pickerStyle(.menu)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(tr("Stats au %@", Self.day(s.imported, zone: .current))).font(.subheadline.weight(.semibold))
+                // Ce que le fichier contient vraiment : un vieux fichier importé aujourd'hui s'arrête bien avant.
+                if s.plays > 0 {
+                    Text(tr("Écoutes du %@ au %@", Self.day(s.first), Self.day(s.last))).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Picker(tr("Compter"), selection: $byTime) {
+                Text(tr("Écoutes")).tag(false)
+                Text(tr("Temps")).tag(true)
+            }
+            .pickerStyle(.segmented)
+        }
+        .onChange(of: year) { rows = Self.firstRows }
+
+        if s.plays == 0 {
+            Text(tr("Aucune écoute cette année-là.")).font(.subheadline).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity).padding(.vertical, 30)
+        } else {
+            numbers(s)
+            charts(s)
+            rankings(s)
+        }
+
+        if s.untimed > 0 {
+            Text(tr("Deezer n'a pas noté le temps de %@ écoutes : le vrai temps est plus long.", number(s.untimed)))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if updating {
+            HistoryExport(first: false, refresh: refresh) {
+                updating = false
+                changes += 1
+            }
+        } else {
+            Button(tr("Mettre à jour mes données")) { updating = true }.font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity)
+        }
+        Button(tr("Supprimer ces données"), role: .destructive) { confirmDelete = true }
+            .font(.subheadline).frame(maxWidth: .infinity)
+            .confirmationDialog(tr("Supprimer ces données ?"), isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button(tr("Supprimer"), role: .destructive) {
+                    player.core?.deleteHistory()
+                    year = 0
+                    updating = false
+                    changes += 1
+                }
+            } message: {
+                Text(tr("Les écoutes sont effacées de l'iPhone, pas de Deezer."))
+            }
+        Text(tr("Calculé sur l'iPhone à partir de tes données Deezer. Une écoute compte à partir de 30 secondes."))
+            .font(.caption).foregroundStyle(.tertiary)
+    }
+
+    private func numbers(_ s: HistoryStats) -> some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+            StatTile(MonthView.duration(s.minutes), tr("d'écoute"))
+            StatTile(number(s.plays), tr("écoutes"), note: tr("%@ par jour d'écoute", number(s.plays / max(1, s.listenedDays))))
+            StatTile(number(s.artists), tr("artistes"), note: shown.year == 0 ? nil : tr("dont %@ découverts", number(s.discovered)))
+            StatTile(number(s.tracks), tr("titres différents"), note: tr("%@ albums", number(s.albums)))
+            StatTile(number(s.listenedDays), tr("jours d'écoute"), note: tr("%@ d'affilée au plus", number(s.streak)))
+            StatTile(value(s.bestDayValue), tr("Jour record"), note: Self.day(s.bestDay))
+        }
+    }
+
+    @ViewBuilder
+    private func charts(_ s: HistoryStats) -> some View {
+        let formatter = Self.formatter
+        if shown.year == 0 {
+            if s.years.count > 1 {
+                let short = s.years.count > 7 // « 19 » au lieu de « 2019 » : tous les noms tiennent
+                StatSection(tr("Par année")) {
+                    StatBars(values: s.byYear, names: s.years.map { String($0) }, byTime: shown.byTime) { short ? String(String(s.years[$0]).suffix(2)) : String(s.years[$0]) }
+                }
+            }
+        } else {
+            StatSection(tr("Par mois")) {
+                StatBars(values: s.byMonth, names: formatter.standaloneMonthSymbols, byTime: shown.byTime) { formatter.veryShortStandaloneMonthSymbols[$0] }
+            }
+            StatSection(tr("Jour par jour")) { calendar([UInt8](s.days)) }
+        }
+        StatSection(tr("Par heure")) {
+            StatBars(values: s.byHour, names: (0..<24).map { "\($0) h" }, byTime: shown.byTime) { $0 % 6 == 0 ? "\($0) h" : nil }
+        }
+        // iOS compte à partir du dimanche, le cœur à partir du lundi.
+        StatSection(tr("Par jour de la semaine")) {
+            StatBars(values: s.byWeekday, names: (0..<7).map { formatter.standaloneWeekdaySymbols[($0 + 1) % 7] }, byTime: shown.byTime) { formatter.shortStandaloneWeekdaySymbols[($0 + 1) % 7] }
+        }
+    }
+
+    /// Un carré par jour, une ligne par mois (comme le récap de l'année) : plus la couleur est forte, plus le jour a été écouté.
+    private func calendar(_ days: [UInt8]) -> some View {
+        let accent = Theme.accent // lue ici, pas dans le dessin : suit un changement de thème
+        let names = Self.formatter.shortStandaloneMonthSymbols ?? []
+        return VStack(alignment: .leading, spacing: 4) {
+            ForEach(YearView.months(of: shown.year, count: days.count), id: \.month) { m in
+                HStack(spacing: 6) {
+                    Text(names[m.month - 1]).font(.caption2).foregroundStyle(.secondary).frame(width: 34, alignment: .leading).lineLimit(1)
+                    Canvas { ctx, _ in
+                        for i in 0..<m.length {
+                            let rect = CGRect(x: 2 + CGFloat(i) * YearView.step, y: 2, width: YearView.square, height: YearView.square)
+                            let color: Color = switch days[m.start + i] {
+                            case 0: .primary.opacity(0.12)
+                            case 5: .primary.opacity(0.04)
+                            case let level: accent.opacity(Double(level) * 0.25)
+                            }
+                            ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(color))
+                        }
+                    }
+                    .frame(width: 31 * YearView.step + 4, height: YearView.square + 4)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func rankings(_ s: HistoryStats) -> some View {
+        let lists: [(String, String, [HistoryTop])] = [("artist", tr("Artistes"), s.topArtists), ("track", tr("Titres"), s.topTracks),
+                                                       ("album", tr("Albums"), s.topAlbums)]
+        let (kind, _, list) = lists[ranking]
+        return StatSection(tr("Tes classements")) {
+            VStack(spacing: 10) {
+                Picker(tr("Tes classements"), selection: $ranking) {
+                    ForEach(lists.indices, id: \.self) { Text(lists[$0].1).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                LazyVStack(spacing: 4) {
+                    ForEach(Array(list.prefix(rows).enumerated()), id: \.element.row) { i, item in
+                        HistoryRow(rank: i + 1, kind: kind, item: item, value: value(shown.byTime ? item.minutes : item.plays, unit: true))
+                    }
+                }
+                if list.count > rows {
+                    Button(tr("Voir plus")) { rows = list.count }.font(.subheadline.weight(.semibold)).padding(.top, 4)
+                }
+            }
+        }
+    }
+
+    /// Valeur choisie en haut : « 12 h » ou « 340 » (« 340 écoutes » avec l'unité).
+    private func value(_ n: UInt32, unit: Bool = false) -> String {
+        if shown.byTime { return MonthView.duration(n) }
+        return unit ? (n > 1 ? tr("%@ écoutes", number(n)) : tr("%@ écoute", number(n))) : number(n)
+    }
+
+    fileprivate static var formatter: DateFormatter {
+        let f = DateFormatter()
+        f.locale = LanguageStore.shared.locale
+        return f
+    }
+
+    /// « 4 mars 2024 » ; sans jour : « mars 2024 ». Les dates du cœur sont l'heure affichée, comptée comme en UTC.
+    fileprivate static func day(_ at: UInt64, withDay: Bool = true, zone: TimeZone = .gmt) -> String {
+        let style = Date.FormatStyle(locale: LanguageStore.shared.locale, timeZone: zone).month(.wide).year()
+        return Date(timeIntervalSince1970: Double(at)).formatted(withDay ? style.day() : style)
+    }
+}
+
+/// Barres d'un graphique ; un appui sur une barre affiche son nom et sa valeur.
+private struct StatBars: View {
+    let values: [UInt32]
+    /// Nom complet de chaque barre.
+    let names: [String]
+    let byTime: Bool
+    /// Nom sous la barre ; `nil` : rien.
+    let axis: (Int) -> String?
+    @State private var picked: String?
+
+    var body: some View {
+        let chosen = picked.flatMap { Int($0) }.flatMap { values.indices.contains($0) ? $0 : nil }
+        VStack(alignment: .leading, spacing: 8) {
+            // Place toujours gardée : le graphique ne bouge pas à l'appui.
+            Text(chosen.map { "\(names[$0]) · \(byTime ? MonthView.duration(values[$0]) : number(values[$0]))" } ?? " ")
+                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Chart(Array(values.enumerated()), id: \.offset) { i, v in
+                BarMark(x: .value("", String(i)), y: .value("", byTime ? Double(v) / 60 : Double(v)))
+                    .foregroundStyle(Theme.accent)
+                    .opacity(chosen == nil || chosen == i ? 1 : 0.4)
+                    .cornerRadius(3)
+            }
+            .chartXSelection(value: $picked)
+            .chartXAxis {
+                AxisMarks(values: values.indices.filter { axis($0) != nil }.map { String($0) }) { mark in
+                    AxisValueLabel(collisionResolution: .disabled) { Text(mark.as(String.self).flatMap { Int($0) }.flatMap { axis($0) } ?? "") }
+                }
+            }
+            .chartYAxis { AxisMarks(values: .automatic(desiredCount: 3)) }
+            .frame(height: 150)
+        }
+        .padding(14)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+private extension HistoryTop {
+    /// Sa ligne : un autre à la même place en a une neuve, sans l'image d'avant.
+    var row: String { "\(title)|\(artist)" }
+}
+
+/// Ligne d'un classement. Son image et sa page sont demandées quand elle s'affiche, une seule fois par lancement.
+private struct HistoryRow: View {
+    @Environment(Player.self) private var player
+    @Environment(\.openRoute) private var openRoute
+    let rank: Int
+    let kind: String
+    let item: HistoryTop
+    let value: String
+    @State private var link: HistoryLink?
+
+    /// Déjà cherchées ; `nil` gardé : rien de sûr chez Deezer.
+    @MainActor private static var known: [String: HistoryLink?] = [:]
+
+    private var key: String { "\(kind)|\(item.row)" }
+
+    var body: some View {
+        Button {
+            guard let link else { return }
+            openRoute(.detail(kind: kind == "artist" ? "artist" : "album", id: link.id, title: item.title))
+        } label: {
+            HStack(spacing: 12) {
+                Text("\(rank)").font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
+                CoverView(url: link?.pictureUrl, side: 48, radius: 8, round: kind == "artist")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(kind == "artist" ? tr("Depuis %@", HistoryView.day(item.since, withDay: false)) : item.artist)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Text(value).font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.pressable)
+        .disabled(link == nil)
+        .task(id: key) { await find() }
+    }
+
+    private func find() async {
+        if let found = Self.known[key] { link = found; return }
+        // Réseau absent ou trop de demandes : pas retenu, redemandé au prochain affichage.
+        guard let core = player.core else { return }
+        do {
+            let found = try await core.historyLink(kind: kind, title: item.title, artist: item.artist, isrc: item.isrc)
+            Self.known.updateValue(found, forKey: key)
+            link = found
+        } catch {}
+    }
+}
+
+/// Demande des données à Deezer, récupération du fichier quand il est prêt, ou import d'un fichier déjà reçu.
+private struct HistoryExport: View {
+    @Environment(Player.self) private var player
+    /// Rien d'importé encore : l'explication complète.
+    let first: Bool
+    let refresh: Int
+    let onImport: () -> Void
+    @State private var state: ExportState?
+    @State private var failure: String?
+    @State private var busy = false
+    @State private var picking = false
+    /// Code reçu par mail, puis ce qu'il débloque : récupérer le fichier, ou le demander.
+    @State private var askingCode = false
+    @State private var code = ""
+    @State private var download = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if first {
+                Text(tr("Tes stats depuis le début")).font(.title3.weight(.bold))
+                Text(tr("Deezer garde tout ton historique, mais ne le donne que dans un fichier de tes données. Demande-le ici : l'app le récupère quand il est prêt et calcule tes stats sur l'iPhone."))
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            if let state {
+                if state.available {
+                    Text(tr("Ton fichier est prêt.")).font(.subheadline.weight(.semibold))
+                    action(tr("Récupérer mon historique")) { start(download: true) }
+                } else if state.requested {
+                    Text(tr("Deezer prépare ton fichier : ça prend souvent plusieurs jours. Reviens ici plus tard.")).font(.subheadline.weight(.semibold))
+                }
+                if !state.requested {
+                    action(tr("Demander mes données à Deezer")) { start(download: false) }
+                    Text(tr("Deezer peut t'envoyer un code par mail, et n'accepte qu'une demande tous les 30 jours."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else if failure == nil {
+                ProgressView().frame(maxWidth: .infinity)
+            }
+            if let failure {
+                Text(failure).font(.subheadline).foregroundStyle(.red)
+                if state == nil { Button(tr("Réessayer")) { Task { await check() } } }
+            }
+            Button(tr("Importer le fichier reçu par mail")) { picking = true }.font(.subheadline.weight(.semibold)).disabled(busy)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay { if busy { ProgressView() } }
+        .task(id: "\(player.profileEpoch)-\(refresh)") { await check() }
+        .sheet(isPresented: $picking) {
+            Mp3FilePicker(types: [UTType(filenameExtension: "xlsx") ?? .data]) { url in
+                run {
+                    defer { try? FileManager.default.removeItem(at: url) } // copie faite pour l'app
+                    try await importFile($0, path: url.path)
+                }
+            }
+            .ignoresSafeArea()
+        }
+        .alert(tr("Code reçu par mail"), isPresented: $askingCode) {
+            TextField(tr("Code"), text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode)
+            Button(tr("Annuler"), role: .cancel) {}
+            Button(tr("Valider")) { confirm() }
+        } message: {
+            Text(tr("Deezer vient de t'envoyer un code pour vérifier que c'est bien toi."))
+        }
+    }
+
+    private func action(_ title: String, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            Text(title).font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 12)
+                .foregroundStyle(Theme.onAccent)
+                .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.pressable)
+        .disabled(busy)
+    }
+
+    private func check() async {
+        guard let core = player.core else { return }
+        failure = nil
+        do {
+            let s = try await core.exportState()
+            guard !Task.isCancelled else { return }
+            state = s
+        } catch {
+            guard !Task.isCancelled else { return }
+            failure = player.describe(error)
+        }
+    }
+
+    private func start(download: Bool) {
+        self.download = download
+        run { core in
+            // Relu : un code déjà donné (téléchargement coupé juste après) n'est pas redemandé.
+            let now = try await core.exportState()
+            state = now
+            guard now.needsCode else { return try await finish(core) }
+            try await core.sendExportCode()
+            code = ""
+            askingCode = true
+        }
+    }
+
+    private func confirm() {
+        guard let number = UInt32(code.filter(\.isNumber)) else { failure = tr("Code incorrect."); return }
+        run { core in
+            try await core.verifyExportCode(code: number)
+            try await finish(core)
+        }
+    }
+
+    private func finish(_ core: Core) async throws {
+        if download { return try await importFile(core, path: nil) }
+        try await core.requestExport()
+        state = try await core.exportState()
+    }
+
+    private func importFile(_ core: Core, path: String?) async throws {
+        let added = try await core.importHistory(path: path)
+        player.message = tr("%@ écoutes ajoutées", number(added))
+        onImport()
+    }
+
+    private func run(_ work: @escaping (Core) async throws -> Void) {
+        guard let core = player.core, !busy else { return }
+        busy = true
+        failure = nil
+        Task {
+            do { try await work(core) } catch { failure = player.describe(error) }
+            busy = false
+        }
+    }
+}

@@ -3,15 +3,17 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Choix d'un MP3 en mode copie : le fichier est copié pour l'app au lieu d'être ouvert sur place. Ouvert sur place
-/// (`fileImporter`), « Ouvrir » ne répondait pas dans une app installée hors App Store (LiveContainer…).
+/// Choix d'un MP3 (ou de l'export Deezer, voir `HistoryExport`) en mode copie : le fichier est copié pour l'app au lieu
+/// d'être ouvert sur place. Ouvert sur place (`fileImporter`), « Ouvrir » ne répondait pas dans une app installée hors
+/// App Store (LiveContainer…).
 struct Mp3FilePicker: UIViewControllerRepresentable {
+    var types: [UTType] = [.mp3]
     let onPick: (URL) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.mp3], asCopy: true)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
         picker.allowsMultipleSelection = false
         picker.delegate = context.coordinator
         return picker

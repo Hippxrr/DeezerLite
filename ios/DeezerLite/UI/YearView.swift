@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Stats de la Bibliothèque : le récap du mois ou celui de l'année, au choix (le dernier choix est gardé).
+/// Stats de la Bibliothèque : le récap du mois, celui de l'année ou tout depuis le début, au choix (le dernier choix est gardé).
 struct StatsView: View {
     var refresh = 0
     @AppStorage("statsPeriod") private var period = "month"
@@ -9,9 +9,14 @@ struct StatsView: View {
         Picker(tr("Période"), selection: $period) {
             Text(tr("Mois")).tag("month")
             Text(tr("Année")).tag("year")
+            Text(tr("Tout")).tag("all")
         }
         .pickerStyle(.segmented)
-        if period == "year" { YearView(refresh: refresh) } else { MonthView(refresh: refresh) }
+        switch period {
+        case "year": YearView(refresh: refresh)
+        case "all": HistoryView(refresh: refresh)
+        default: MonthView(refresh: refresh)
+        }
     }
 }
 
@@ -89,13 +94,13 @@ struct YearView: View {
         }
 
         if let top = s.topArtist {
-            section(tr("Ton artiste n°1")) { topArtist(top) }
+            StatSection(tr("Ton artiste n°1")) { topArtist(top) }
         }
 
         if !s.topArtists.isEmpty || !s.topTracks.isEmpty || !s.topAlbums.isEmpty { rankings(s) }
 
         if !s.habits.isEmpty || !s.days.isEmpty {
-            section(tr("Ton rythme")) {
+            StatSection(tr("Ton rythme")) {
                 VStack(spacing: 12) {
                     if !s.habits.isEmpty {
                         VStack(spacing: 0) {
@@ -118,7 +123,7 @@ struct YearView: View {
         }
 
         if !s.moments.isEmpty {
-            section(tr("Tes moments forts")) {
+            StatSection(tr("Tes moments forts")) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 12) {
                         ForEach(Array(s.moments.enumerated()), id: \.offset) { _, m in moment(m).frame(width: 270) }
@@ -130,7 +135,7 @@ struct YearView: View {
         }
 
         if !s.genres.isEmpty || s.topGenre != nil {
-            section(s.genresTitle ?? tr("Tes genres")) {
+            StatSection(s.genresTitle ?? tr("Tes genres")) {
                 VStack(alignment: .leading, spacing: 10) {
                     if let top = s.topGenre {
                         Text(tr("Ton genre n°1 : %@", top)).font(.subheadline.weight(.semibold))
@@ -190,7 +195,7 @@ struct YearView: View {
         let lists: [(String, [YearItem], Bool)] = [(tr("Artistes"), s.topArtists, true), (tr("Titres"), s.topTracks, false),
                                                    (tr("Albums"), s.topAlbums, false)].filter { !$0.1.isEmpty }
         let shown = min(ranking, lists.count - 1)
-        section(tr("Tes classements")) {
+        StatSection(tr("Tes classements")) {
             VStack(spacing: 10) {
                 if lists.count > 1 {
                     Picker(tr("Tes classements"), selection: $ranking) {
@@ -284,18 +289,18 @@ struct YearView: View {
     }
 
     /// Taille d'un jour et pas d'un jour au suivant : 31 jours et le nom du mois tiennent sur un iPhone de 375 points.
-    private static let square: CGFloat = 6.5
-    private static let step: CGFloat = 8.5
+    static let square: CGFloat = 6.5
+    static let step: CGFloat = 8.5
 
     /// Mois du calendrier : son numéro (1 à 12), la place de son premier jour dans l'année et son nombre de jours.
-    private struct CalendarMonth {
+    struct CalendarMonth {
         let month: Int
         let start: Int
         let length: Int
     }
 
     /// Mois couverts par les `count` premiers jours de l'année.
-    private static func months(of year: UInt32, count: Int) -> [CalendarMonth] {
+    static func months(of year: UInt32, count: Int) -> [CalendarMonth] {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC") ?? .current
         var result: [CalendarMonth] = []
@@ -363,12 +368,5 @@ struct YearView: View {
         }
         .padding(12)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.title3.weight(.bold))
-            content()
-        }
     }
 }

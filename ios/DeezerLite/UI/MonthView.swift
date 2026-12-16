@@ -147,10 +147,10 @@ struct MonthView: View {
         .sensoryFeedback(.selection, trigger: s.month)
 
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-            tile(Self.duration(s.minutes), tr("d'écoute"), note: listenNote(s))
-            tile(number(s.streams), tr("écoutes"))
-            tile(number(s.tracks), tr("titres différents"), note: s.discovered > 0 ? tr("dont %@ découverts", "\(s.discovered)") : nil)
-            tile(number(s.artists), tr("artistes"))
+            StatTile(Self.duration(s.minutes), tr("d'écoute"), note: listenNote(s))
+            StatTile(number(s.streams), tr("écoutes"))
+            StatTile(number(s.tracks), tr("titres différents"), note: s.discovered > 0 ? tr("dont %@ découverts", "\(s.discovered)") : nil)
+            StatTile(number(s.artists), tr("artistes"))
         }
 
         if let p = s.period {
@@ -158,7 +158,7 @@ struct MonthView: View {
         }
 
         if !s.topArtists.isEmpty {
-            section(tr("Tes artistes du mois")) {
+            StatSection(tr("Tes artistes du mois")) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 14) {
                         ForEach(Array(s.topArtists.enumerated()), id: \.element.id) { i, a in
@@ -178,7 +178,7 @@ struct MonthView: View {
         }
 
         if !s.topTracks.isEmpty {
-            section(tr("Tes titres du mois")) {
+            StatSection(tr("Tes titres du mois")) {
                 VStack(spacing: 4) {
                     ForEach(Array(s.topTracks.enumerated()), id: \.element.id) { i, t in
                         Button {
@@ -206,7 +206,7 @@ struct MonthView: View {
 
         if !s.topGenres.isEmpty {
             let top = Double(max(1, s.topGenres.map(\.minutes).max() ?? 1))
-            section(tr("Tes genres")) {
+            StatSection(tr("Tes genres")) {
                 VStack(spacing: 14) {
                     ForEach(s.topGenres, id: \.name) { g in
                         VStack(spacing: 6) {
@@ -255,7 +255,25 @@ struct MonthView: View {
         return parts.isEmpty ? nil : parts.joined(separator: "\n")
     }
 
-    private func tile(_ value: String, _ label: String, note: String? = nil) -> some View {
+    /// 3 660 min → « 61 h » ; moins d'une heure → « 42 min ».
+    static func duration(_ minutes: UInt32) -> String {
+        minutes >= 60 ? "\(number(Int((Double(minutes) / 60).rounded()))) h" : "\(minutes) min"
+    }
+}
+
+/// Chiffre des stats : la valeur en grand, son intitulé, une précision.
+struct StatTile: View {
+    let value: String
+    let label: String
+    let note: String?
+
+    init(_ value: String, _ label: String, note: String? = nil) {
+        self.value = value
+        self.label = label
+        self.note = note
+    }
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(value).font(.title.weight(.heavy)).foregroundStyle(Theme.accent).lineLimit(1).minimumScaleFactor(0.6)
             Text(label).font(.subheadline.weight(.semibold))
@@ -265,17 +283,23 @@ struct MonthView: View {
         .padding(14)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
+}
 
-    private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.title3.weight(.bold))
-            content()
-        }
+/// Partie des stats : son titre, puis son contenu.
+struct StatSection<Content: View>: View {
+    let title: String
+    let content: Content
+
+    init(_ title: String, @ViewBuilder _ content: () -> Content) {
+        self.title = title
+        self.content = content()
     }
 
-    /// 3 660 min → « 61 h » ; moins d'une heure → « 42 min ».
-    private static func duration(_ minutes: UInt32) -> String {
-        minutes >= 60 ? "\(number(Int((Double(minutes) / 60).rounded()))) h" : "\(minutes) min"
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.title3.weight(.bold))
+            content
+        }
     }
 }
 
@@ -354,6 +378,6 @@ private struct MonthCard: View {
 }
 
 /// Nombre écrit dans la langue de l'app (séparateur des milliers), pas celle de l'iPhone.
-private func number<T: BinaryInteger>(_ n: T) -> String {
+func number<T: BinaryInteger>(_ n: T) -> String {
     Int(n).formatted(.number.locale(LanguageStore.shared.locale))
 }

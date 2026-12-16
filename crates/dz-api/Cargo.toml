@@ -16,3 +16,5 @@ md-5.workspace = true
 # Empreinte du son pour la reconnaissance de musique : deux bibliothèques déjà dans l'app (par rubato et reqwest).
 realfft = "3.5"
 base64 = "0.22"
+# Lecture de l'export Excel de Deezer (un ZIP) : déjà dans l'app par reqwest.
+flate2 = "1"
