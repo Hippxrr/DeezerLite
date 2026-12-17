@@ -14,7 +14,7 @@ on:
 
 env:
   # Version de l'app : changée ici seulement. Le numéro de build est celui du run, toujours croissant.
-  APP_VERSION: "2.6.9"
+  APP_VERSION: "2.7.0"
 
 # Lecture seule pour le build ; seul le job `release` peut écrire.
 permissions:

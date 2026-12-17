@@ -1,6 +1,6 @@
 # 🎧 Deezer Lite · iOS
 
-![Version](https://img.shields.io/badge/version-2.6.9-a238ff)
+![Version](https://img.shields.io/badge/version-2.7.0-a238ff)
 ![iOS](https://img.shields.io/badge/iOS-17%2B-black?logo=apple)
 ![Swift](https://img.shields.io/badge/SwiftUI-native-F05138?logo=swift&logoColor=white)
 ![Rust](https://img.shields.io/badge/engine-Rust-B7410E?logo=rust&logoColor=white)
@@ -22,7 +22,7 @@ networking, the play queue and audio.
 | **Needs** | A Deezer account. FLAC requires a subscription that includes lossless |
 | **Get it** | [Latest release](https://github.com/Hippxrr/DeezerLite/releases/latest) (unsigned IPA, recommended), or [build it yourself](#-building-the-ipa) (newest code, may have bugs) |
 | **Install** | Sideloading only: no App Store, no TestFlight, no source to add |
-| **Version** | 2.6.9 |
+| **Version** | 2.7.0 |
 | **Name on the phone** | Deezer (on purpose, for a familiar home screen; not the official app) |
 | **Bundle ID** | `com.hippxrr.deezerlite` |
 | **Built with** | SwiftUI and Observation, a Rust engine (2021 edition), UniFFI 0.29 between the two, XcodeGen |
@@ -82,18 +82,18 @@ Good to know:
 
 ### Player
 
-- **Full player**: rises from the bottom of the screen and follows the finger when pulled down to close. Synced lyrics
-  (Genius as an optional plain-text fallback, online only; long press the lyrics button to switch a track between Deezer
-  and Genius) with three dots that light up one by one until the singing resumes, track credits, sharing, blurred background taken from the
-  cover. Lyrics and the queue open like Apple Music: the artwork glides into the header thumbnail and the title rises
-  with it.
+- **Full player**: rises from the bottom of the screen and follows the finger when pulled down to close; swipe the
+  artwork to change track. Synced lyrics (Genius as an optional plain-text fallback, online only; long press the lyrics
+  button to switch a track between Deezer and Genius) with three dots that light up one by one until the singing
+  resumes, track credits, sharing, blurred background taken from the cover. Lyrics and the queue open like Apple Music:
+  the artwork glides into the header thumbnail and the title rises with it.
 - **Flow your way**: "Dislike" skips the track and tells Deezer not to suggest it again, and "Customize Flow" picks the
   styles Flow plays. Both are saved on your Deezer account, so they also apply in the official app.
 - **Queue like Apple Music**: tracks already played ("History") sit above "Up Next" and show when scrolling up (can be
-  hidden: "History in the queue" setting), and the number of tracks left comes with their total length and where they come from (album, playlist, Flow, mix…). Tap a track to
-  play it, long press to move it, swipe left to remove it.
-- **Mini player**: swipe sideways to change track (the carousel follows the finger's speed and lands smoothly), tap
-  to open the full player; its progress bar can be hidden.
+  hidden: "History in the queue" setting), and the number of tracks left comes with their total length and where they
+  come from (album, playlist, Flow, mix…). Tap a track to play it, long press to move it, swipe left to remove it.
+- **Mini player**: swipe sideways to change track (iOS's own paged scrolling, like in the full player), tap to open the full
+  player; its progress bar can be hidden.
 - **Track menu like Apple Music** (long press): a row of buttons on top, then the list. Buttons, order, separators and
   hidden actions are all yours to choose (Settings → Appearance → Track menu). "Play from here" keeps the current track
   playing, then continues the album or playlist from the chosen one.
@@ -171,8 +171,9 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
   most, from the 1st to the 10th, until it's out).
 - **Stats since the beginning**: every listen Deezer has kept, not just this year. The app requests your data file
   from Deezer, fetches it once it is ready (several days) or imports the one received by email, then works everything
-  out on the iPhone: listening time, rankings of artists, tracks and albums (by listens or by time), one year or all,
-  by month, day, hour and weekday, record day and longest streak. The IP addresses in the file are never kept.
+  out on the iPhone: listening time, average per day, rankings of artists, tracks and albums (by time or by listens),
+  record day and longest streak, for one year or all, with charts by year, month, day, hour and weekday. The IP
+  addresses in the file are never kept.
 - **Family accounts**: profile picker at launch ("Who's listening?") and profile switching in settings, where
   the family and the subscription are shown.
 
@@ -206,6 +207,8 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
   reset, or chosen when creating the playlist).
 - **Renamable liked tracks** (on the phone only).
 - **Page headers**: each main page shows its name with your profile picture, which opens the settings.
+- **Update notice**: when the app opens, a window shows the new version and what changed, with a button that downloads its
+  IPA; "Later" brings it back 5 days later. The automatic check can be turned off, and "Check for updates" is in Settings.
 - **Storage in settings**: space used by downloads and by saved covers, with a limit to choose for the covers (80, 150, 250
   or 500 MB) and a confirmation before erasing them.
 
@@ -249,11 +252,11 @@ keychain, on this device only.
 ## 🔐 Privacy
 
 - **No tracking, no analytics, no ads.** The app talks to Deezer's own servers, plus genius.com only when the
-  optional Genius lyrics fallback is turned on or you pick Genius for a track, the podcast's own host when an episode is played or downloaded, and
-  shazam.com when you identify a song: the recording stays on the phone, only its acoustic fingerprint is sent (no
-  account, cookie, location, time or device details), 3 times at most per listen. The microphone is only on while that
-  window listens. The update check asks GitHub for the latest release, nothing more: once when the app
-  starts (it can be turned off in Settings), or when you tap "Check for updates" (once a minute at most).
+  optional Genius lyrics fallback is turned on or you pick Genius for a track, the podcast's own host when an episode is
+  played or downloaded, and shazam.com when you identify a song: the recording stays on the phone, only its acoustic
+  fingerprint is sent (no account, cookie, location, time or device details), 3 times at most per listen. The microphone
+  is only on while that window listens. The update check asks GitHub for the latest release, nothing more: once when the
+  app starts (it can be turned off in Settings), or when you tap "Check for updates" (once a minute at most).
 - **The only usage data sent to Deezer is listen reports** (which track, how long it was played, in which format,
   and when). They are what feeds your Deezer history and your official monthly and yearly stats.
 - **Everything else is either content or your own actions**: requests needed to show the catalog, search and your
@@ -489,7 +492,7 @@ not replace the real signature.
 
 ### Versioning
 
-The version is **2.6.9**, written in two places that must stay the same: `MARKETING_VERSION` in `ios/project.yml` (builds on
+The version is **2.7.0**, written in two places that must stay the same: `MARKETING_VERSION` in `ios/project.yml` (builds on
 a Mac) and `APP_VERSION` in `.github/workflows/ios.yml` (builds on GitHub).
 
 Pushing an annotated `vX.Y.Z` tag that matches the version builds the IPA, then publishes it as a release with the tag's message
@@ -499,7 +502,7 @@ It only changes with a new release, so an IPA built from `main` can carry the sa
 code. The line at the bottom of the app's settings tells them apart:
 
 ```
-Deezer Lite 2.6.9 (245 · bd09de9)
+Deezer Lite 2.7.0 (245 · bd09de9)
 ```
 
 - `245` is the number of the GitHub run. It starts again from 1 in a fork, and is always 1 for a build made on a Mac.
