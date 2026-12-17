@@ -266,6 +266,11 @@ private final class TrackPagerView: UIView, UIScrollViewDelegate, UIGestureRecog
             scroll.pull = cover.pull
             scroll.pullPan = pullPan
             scroll.onTouchesOver = { [weak self] in self?.settleIfLeftBetween() }
+            // Flou qu'iOS pose de lui-même sous l'heure sur toute zone qui défile : il s'ajoutait au fondu du haut de la pochette,
+            // avec une ligne visible à son bord (vidéo du 17 décembre).
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) { scroll.topEdgeEffect.isHidden = true }
+            #endif
             pullPan.addTarget(self, action: #selector(pulled))
             pullPan.maximumNumberOfTouches = 1
             pullPan.delegate = self
