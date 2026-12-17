@@ -643,7 +643,7 @@ enum Translations {
         "Écoutes": ("Listens", "Escuchas"),
         "Temps": ("Time", "Tiempo"),
         "Aucune écoute cette année-là.": ("No listens that year.", "Ninguna escucha ese año."),
-        "Deezer n'a pas noté le temps de %@ écoutes : le vrai temps est plus long.": ("Deezer didn't record the time of %@ listens: the real time is longer.", "Deezer no registró el tiempo de %@ escuchas: el tiempo real es mayor."),
+        "Deezer n'a pas donné la durée de %@ écoutes : elles sont comptées, mais pas dans le temps d'écoute.": ("Deezer didn't give the length of %@ listens: they are counted, but not in the listening time.", "Deezer no dio la duración de %@ escuchas: se cuentan, pero no en el tiempo de escucha."),
         "Mettre à jour mes données": ("Update my data", "Actualizar mis datos"),
         "Supprimer ces données": ("Delete this data", "Eliminar estos datos"),
         "Supprimer ces données ?": ("Delete this data?", "¿Eliminar estos datos?"),

@@ -130,7 +130,7 @@ struct HistoryView: View {
         data(s)
         VStack(alignment: .leading, spacing: 6) {
             if s.untimed > 0 {
-                Text(tr("Deezer n'a pas noté le temps de %@ écoutes : le vrai temps est plus long.", number(s.untimed)))
+                Text(tr("Deezer n'a pas donné la durée de %@ écoutes : elles sont comptées, mais pas dans le temps d'écoute.", number(s.untimed)))
             }
             Text(tr("Calculé sur l'iPhone à partir de tes données Deezer. Une écoute compte à partir de 30 secondes."))
         }
