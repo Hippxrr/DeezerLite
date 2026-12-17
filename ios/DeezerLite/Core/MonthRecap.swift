@@ -63,31 +63,62 @@ final class MonthRecap {
     }
 }
 
-/// Bulle du nouveau récap, sous la photo de profil, au style des messages de l'app : un appui ouvre la page Stats.
+/// Bulle du nouveau récap, sous la photo de profil et accrochée à elle par une flèche : un appui ouvre la page Stats. Avant,
+/// une simple pilule, qui paraissait détachée de la photo.
 struct RecapBubble: View {
     @Environment(Player.self) private var player
     @AppStorage(MonthRecap.autoKey) private var on = true
+    /// L'icône rebondit à chaque fois que la bulle arrive à l'écran.
+    @State private var hops = 0
 
     var body: some View {
         let month = on ? MonthRecap.shared.ready : nil
         ZStack {
             if let month {
                 Button { MonthRecap.shared.open(player) } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "chart.bar.fill").foregroundStyle(Theme.accent)
-                        Text(tr("%@ : ton récap est dispo", MonthRecap.name(month)))
+                    HStack(spacing: 10) {
+                        Image(systemName: "chart.bar.fill")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(Theme.onAccent)
+                            .symbolEffect(.bounce, value: hops)
+                            .frame(width: 34, height: 34)
+                            .background(Theme.accent.gradient, in: Circle())
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(tr("%@, c'est bouclé !", MonthRecap.name(month))).font(.subheadline.weight(.bold))
+                            Text(tr("Viens voir ce que tu as le plus écouté")).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .lineLimit(1)
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 14)
+                    .padding(.leading, 10)
+                    .padding(.trailing, 16)
                     .padding(.vertical, 9)
-                    .surface(Capsule(), material: true)
+                    .padding(.top, ArrowBubble.arrow)
+                    .surface(ArrowBubble(), material: true)
                     .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
                 }
                 .buttonStyle(.pressable)
-                .padding(.top, 6)
+                .padding(.top, 1) // la pointe touche presque la photo
+                .onAppear { hops += 1 }
                 .transition(.scale(scale: 0.4, anchor: .topTrailing).combined(with: .opacity))
             }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: month)
+    }
+}
+
+/// Rectangle arrondi avec une flèche en haut, sous le milieu de la photo de profil (22 pt du bord, voir `ProfileButton`).
+private struct ArrowBubble: Shape {
+    static let arrow: CGFloat = 8
+
+    func path(in rect: CGRect) -> Path {
+        let box = CGRect(x: rect.minX, y: rect.minY + Self.arrow, width: rect.width, height: rect.height - Self.arrow)
+        let x = rect.maxX - 22
+        var tip = Path()
+        tip.move(to: CGPoint(x: x - 11, y: box.minY + 3)) // un peu dans la bulle : aucun creux au raccord
+        tip.addLine(to: CGPoint(x: x - 2, y: rect.minY + 2))
+        tip.addQuadCurve(to: CGPoint(x: x + 2, y: rect.minY + 2), control: CGPoint(x: x, y: rect.minY))
+        tip.addLine(to: CGPoint(x: x + 11, y: box.minY + 3))
+        tip.closeSubpath()
+        return Path(roundedRect: box, cornerRadius: 18, style: .continuous).union(tip)
     }
 }
