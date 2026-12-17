@@ -372,6 +372,14 @@ struct PlayingBars: View {
     }
 }
 
+/// Liste et place du titre, pour « Lire à partir de ». Le menu n'est pas refait quand elles changent (voir `TrackMenu`) :
+/// il les lit ici au moment de l'appui. Avant, après un tri ou un titre retiré, il lançait la suite dans l'ancien ordre.
+private final class LatestList {
+    var tracks: [Track] = []
+    var index = 0
+    var from: PlayFrom?
+}
+
 /// Ligne de titre : appui = lecture de la liste à partir de ce titre ; appui long = actions.
 struct TrackRow: View {
     @Environment(Player.self) private var player
@@ -380,6 +388,7 @@ struct TrackRow: View {
     @Environment(\.openRoute) private var openRoute
     @Environment(\.playFrom) private var playFrom
     @State private var downloadStatus = TrackDownloadStatus()
+    @State private var latest = LatestList()
     let track: Track
     let list: [Track]
     let index: Int
@@ -451,8 +460,11 @@ struct TrackRow: View {
     /// lancé seul, suivi de son mix).
     private var playFromAction: (() -> Void)? {
         guard list.count > 1, !thenMix else { return nil }
-        let (owner, tracks, at, from) = (player, list, index, playFrom)
-        return { owner.continueFrom(tracks, at: at, from: from) }
+        let (owner, shown) = (player, latest)
+        shown.tracks = list
+        shown.index = index
+        shown.from = playFrom
+        return { owner.continueFrom(shown.tracks, at: shown.index, from: shown.from) }
     }
 
     private func activate() {

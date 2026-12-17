@@ -699,9 +699,10 @@ impl Read for StreamReader {
         }
         let mut st = self.inner.lock_io()?;
         loop {
-            // Annulée : rend la main tout de suite. Pas `Interrupted` (`read_exact` réessaierait sans fin).
+            // Annulée : rend la main tout de suite. Pas `Interrupted` (`read_exact` réessaierait sans fin), ni `Other` :
+            // une coupure du réseau, que le moteur relance (voir `AudioError::Cut`).
             if st.cancelled {
-                return Err(io::Error::other(CANCELLED));
+                return Err(io::Error::new(io::ErrorKind::ConnectionAborted, CANCELLED));
             }
             let avail = st.available_at(self.pos);
             if avail > 0 {
@@ -902,6 +903,11 @@ mod tests {
         let mut out = Vec::new();
         reader.read_to_end(&mut out).unwrap();
         assert_eq!(out, body);
+        // Annulé par l'app : reconnu par son message, jamais pris pour une coupure du réseau (`Other`).
+        reader.cancel_handle().cancel();
+        reader.seek(SeekFrom::Start(0)).unwrap();
+        let e = reader.read(&mut [0; 8]).unwrap_err();
+        assert_eq!((e.kind(), e.to_string().as_str()), (io::ErrorKind::ConnectionAborted, CANCELLED));
     }
 
     #[test]

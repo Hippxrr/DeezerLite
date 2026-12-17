@@ -40,7 +40,8 @@ struct Song {
 pub struct History {
     songs: Vec<Song>,
     /// Date, place dans `songs`, secondes écoutées (-1 : pas notées par Deezer).
-    // shortcut: date sans fuseau dans le fichier, prise comme l'heure affichée ; à vérifier sur un vrai export.
+    // Date en heure universelle, comme dans le fichier (vérifié sur un vrai export : au changement d'heure, tout s'y décale
+    // d'une heure) ; l'heure locale est calculée par `stats`.
     plays: Vec<(u64, u32, i32)>,
 }
 
@@ -79,6 +80,8 @@ pub struct HistoryStats {
     /// Artistes écoutés pour la première fois dans la période.
     pub discovered: u32,
     pub listened_days: u32,
+    /// Moyenne par jour, en minutes, jours sans écoute compris : de la première à la dernière date du fichier, dans la période.
+    pub minutes_per_day: u32,
     /// Plus longue suite de jours avec au moins une écoute.
     pub streak: u32,
     pub best_day: u64,
@@ -239,9 +242,11 @@ impl History {
         let (album, isrc, time) = (col("album title"), col("isrc"), col("listening time"));
 
         let mut songs: HashMap<Song, u32> = self.songs.iter().cloned().zip(0..).collect();
-        // Même titre à la même seconde : la même écoute (par son code : les noms changent parfois chez Deezer).
-        let key = |at: u64, s: &Song| (at, if s.isrc.is_empty() { s.title.clone() } else { s.isrc.clone() });
-        let mut seen: HashSet<(u64, String)> = self.plays.iter().map(|&(at, s, _)| key(at, &self.songs[s as usize])).collect();
+        // Même titre, même seconde, même durée : la même écoute (par son code : les noms changent parfois chez Deezer). Durées
+        // différentes : deux écoutes envoyées ensemble, que Deezer compte toutes les deux. Avant, une seule était gardée.
+        let key = |at: u64, secs: i32, s: &Song| (at, secs, if s.isrc.is_empty() { s.title.clone() } else { s.isrc.clone() });
+        let mut seen: HashSet<(u64, i32, String)> =
+            self.plays.iter().map(|&(at, s, secs)| key(at, secs, &self.songs[s as usize])).collect();
         let (mut added, mut read) = (0, 0);
         for row in rows {
             // Valeur absente : « None » dans le fichier.
@@ -258,10 +263,10 @@ impl History {
                 continue;
             }
             read += 1;
-            if !seen.insert(key(at, &song)) {
+            let secs = cell(time).parse::<f64>().ok().filter(|s| *s >= 0.0).map_or(-1, |s| s.min(DAY as f64) as i32);
+            if !seen.insert(key(at, secs, &song)) {
                 continue;
             }
-            let secs = cell(time).parse::<f64>().ok().filter(|s| *s >= 0.0).map_or(-1, |s| s.min(DAY as f64) as i32);
             let next = self.songs.len() as u32;
             let index = *songs.entry(song).or_insert_with_key(|song| {
                 self.songs.push(song.clone());
@@ -288,33 +293,47 @@ impl History {
     }
 
     /// Chiffres de l'année `year` (0 : toutes). `by_time` : classements et graphiques en minutes, sinon en écoutes.
-    pub fn stats(&self, year: u32, by_time: bool) -> Option<HistoryStats> {
-        let (first, last) = (self.plays.first()?.0, self.plays.last()?.0);
+    /// `zone` : décalage de l'heure locale en secondes, à partir de chaque instant (heure d'été comprise), du plus ancien au plus
+    /// récent. Avant, l'heure universelle du fichier s'affichait telle quelle : 1 ou 2 h de moins en France, et les écoutes
+    /// d'après minuit comptées la veille.
+    pub fn stats(&self, year: u32, by_time: bool, zone: &[(u64, i32)]) -> Option<HistoryStats> {
+        let local = |at: u64| {
+            let shift = zone[..zone.partition_point(|z| z.0 <= at)].last().map_or(0, |z| z.1);
+            at.saturating_add_signed(shift.into())
+        };
+        let (first, last) = (local(self.plays.first()?.0), local(self.plays.last()?.0));
         let (first_year, last_year) = (civil(first / DAY).0, civil(last / DAY).0);
         let mut s = HistoryStats { years: (first_year..=last_year).collect(), ..Default::default() };
         let (mut years, mut months, mut weekdays, mut hours) = (vec![0u64; s.years.len()], [0u64; 12], [0u64; 7], [0u64; 24]);
         // Secondes ou écoutes par jour ; seuls les jours avec une écoute comptée y sont.
         let mut days: Vec<(u64, u64)> = Vec::new();
-        let names: Vec<[String; 3]> =
-            self.songs.iter().map(|s| [s.artist.to_lowercase(), s.title.to_lowercase(), s.album.to_lowercase()]).collect();
+        let names = Names::new(&self.songs);
         let (mut artists, mut tracks, mut albums) = (Ranking::default(), Ranking::default(), Ranking::default());
+        // Écoutes de chaque artiste dans un album : le plus écouté lui donne son nom.
+        let mut on_album = vec![0u32; names.on_album.len()];
         let mut seconds = 0u64;
         for &(at, song, secs) in &self.plays {
+            let at = local(at);
             let (y, m, _) = civil(at / DAY);
             let counted = !(0..COUNTED_FROM).contains(&secs);
             let time = secs.max(0) as u64;
             let value = if by_time { time } else { counted as u64 };
-            years[(y - first_year) as usize] += value;
+            if let Some(total) = years.get_mut(y.wrapping_sub(first_year) as usize) {
+                *total += value;
+            }
             let inside = year == 0 || y == year;
             if counted {
                 // Hors de la période aussi : la première écoute y est relevée (découvertes, « depuis… »).
-                let [artist, title, album] = &names[song as usize];
-                tracks.add((title, artist), song, at, inside, time);
-                if !artist.is_empty() {
-                    artists.add((artist, ""), song, at, inside, time);
+                let n = &names.songs[song as usize];
+                tracks.add(n.track, song, at, inside, time);
+                for &artist in &n.artists {
+                    artists.add(artist, song, at, inside, time);
                 }
-                if !album.is_empty() {
-                    albums.add((album, artist), song, at, inside, time);
+                if let Some(&one) = n.on_album.first() {
+                    albums.add(names.on_album[one as usize].0, song, at, inside, time);
+                }
+                for &i in &n.on_album {
+                    on_album[i as usize] += 1;
                 }
             }
             if !inside {
@@ -335,7 +354,7 @@ impl History {
             s.plays += 1;
             s.untimed += (secs < 0) as u32;
             match days.last_mut() {
-                Some((day, total)) if *day == at / DAY => *total += value,
+                Some((day, total)) if *day >= at / DAY => *total += value,
                 _ => days.push((at / DAY, value)),
             }
         }
@@ -359,11 +378,113 @@ impl History {
         if year != 0 {
             s.days = calendar(year, &days, first / DAY, last / DAY);
         }
+        let period = if year == 0 { last / DAY - first / DAY + 1 } else { s.days.iter().filter(|d| **d != 5).count() as u64 };
+        s.minutes_per_day = minutes(seconds / period.max(1));
         s.discovered = artists.0.values().filter(|e| e.plays > 0 && e.since >= s.first).count() as u32;
-        (s.top_artists, s.artists) = artists.top(by_time, &self.songs, |s| (&s.artist, ""));
-        (s.top_tracks, s.tracks) = tracks.top(by_time, &self.songs, |s| (&s.title, &s.artist));
-        (s.top_albums, s.albums) = albums.top(by_time, &self.songs, |s| (&s.album, &s.artist));
+        let main_artist = |album: u32| {
+            let on = names.on_album.iter().zip(&on_album).filter(|((a, _), _)| *a == album);
+            on.rev().max_by_key(|(_, plays)| **plays).map_or("", |((_, artist), _)| names.artists[*artist as usize])
+        };
+        (s.top_artists, s.artists) = artists.top(by_time, &self.songs, |id, _| (names.artists[id as usize], ""));
+        (s.top_tracks, s.tracks) = tracks.top(by_time, &self.songs, |_, s| (&s.title, &s.artist));
+        (s.top_albums, s.albums) = albums.top(by_time, &self.songs, |id, s| (&s.album, main_artist(id)));
         Some(s)
+    }
+}
+
+/// Artistes dont le nom contient une virgule : pas un duo.
+// shortcut: les plus connus seulement ; un autre serait coupé en deux, à ajouter ici.
+const WITH_COMMA: [&str; 7] = [
+    "Tyler, The Creator", "Earth, Wind & Fire", "Emerson, Lake & Palmer", "Crosby, Stills, Nash & Young", "Crosby, Stills & Nash",
+    "Blood, Sweat & Tears", "Peter, Paul & Mary",
+];
+
+/// Chaque artiste de « Ana, Bo » (Deezer écrit tous ceux du titre dans la même case).
+fn artists_of(mut all: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    while !all.is_empty() {
+        let whole = WITH_COMMA.iter().map(|n| n.len()).zip(WITH_COMMA).find(|(len, name)| {
+            all.get(..*len).is_some_and(|a| a.eq_ignore_ascii_case(name)) && (all.len() == *len || all[*len..].starts_with(", "))
+        });
+        let end = whole.map(|w| w.0).or_else(|| all.find(", ")).unwrap_or(all.len());
+        let name = all[..end].trim();
+        if !name.is_empty() {
+            out.push(name);
+        }
+        all = all[end..].trim_start_matches([',', ' ']);
+    }
+    out
+}
+
+/// Ce à quoi compte chaque entrée de `History::songs`, en numéros : les noms sont comparés une seule fois, pas à chaque écoute.
+#[derive(Default)]
+struct Names<'a> {
+    songs: Vec<SongNames>,
+    /// Nom de chaque artiste, écrit comme la dernière fois.
+    artists: Vec<&'a str>,
+    /// Pour chaque artiste de chaque album : l'album, l'artiste.
+    on_album: Vec<(u32, u32)>,
+}
+
+struct SongNames {
+    track: u32,
+    artists: Vec<u32>,
+    /// Places dans `Names::on_album` (vide : pas d'album).
+    on_album: Vec<u32>,
+}
+
+impl<'a> Names<'a> {
+    fn new(songs: &'a [Song]) -> Self {
+        fn id<K: std::hash::Hash + Eq>(ids: &mut HashMap<K, u32>, key: K) -> u32 {
+            let next = ids.len() as u32;
+            *ids.entry(key).or_insert(next)
+        }
+        // Même code, noms changés depuis par Deezer (« Ana », puis « Ana, Bo ») : le même titre, sous son dernier nom.
+        let newest: HashMap<&str, &Song> = songs.iter().filter(|s| !s.isrc.is_empty()).map(|s| (s.isrc.as_str(), s)).collect();
+        let (mut artist_ids, mut track_ids, mut on_album_ids) = (HashMap::new(), HashMap::new(), HashMap::new());
+        let mut out = Self::default();
+        for song in songs {
+            let named = newest.get(song.isrc.as_str()).copied().unwrap_or(song);
+            let mut artists = Vec::new();
+            for name in artists_of(&named.artist) {
+                let artist = id(&mut artist_ids, name.to_lowercase());
+                match out.artists.get_mut(artist as usize) {
+                    Some(known) => *known = name,
+                    None => out.artists.push(name),
+                }
+                if !artists.contains(&artist) {
+                    artists.push(artist);
+                }
+            }
+            let mut any_order = artists.clone(); // « Ana, Bo » ou « Bo, Ana », selon le fichier
+            any_order.sort_unstable();
+            let title = named.title.to_lowercase();
+            // « Intro » de deux albums : deux titres. Les autres, sous deux codes (single puis album), sont le même.
+            let code = matches!(title.as_str(), "intro" | "outro" | "interlude" | "skit").then_some(named.isrc.as_str());
+            let track = id(&mut track_ids, (title, any_order, code));
+            // Un album garde tous ses titres, avec ou sans invités : ceux du même nom qui ont un artiste en commun vont ensemble
+            // (deux « Best of » d'artistes différents restent séparés). Avant, chaque duo faisait un album à part.
+            let mut on_album = Vec::new();
+            let album = song.album.to_lowercase();
+            for &artist in artists.iter().filter(|_| !album.is_empty()) {
+                let i = id(&mut on_album_ids, (album.clone(), artist));
+                if i as usize == out.on_album.len() {
+                    out.on_album.push((i, artist));
+                }
+                on_album.push(i);
+            }
+            let group = |out: &Self, i: u32| out.on_album[i as usize].0;
+            if let Some(to) = on_album.iter().map(|&i| group(&out, i)).min() {
+                for &i in &on_album {
+                    let from = group(&out, i);
+                    if from != to {
+                        out.on_album.iter_mut().filter(|a| a.0 == from).for_each(|a| a.0 = to);
+                    }
+                }
+            }
+            out.songs.push(SongNames { track, artists, on_album });
+        }
+        out
     }
 }
 
@@ -377,10 +498,10 @@ struct Entry {
 }
 
 #[derive(Default)]
-struct Ranking<'a>(HashMap<(&'a str, &'a str), Entry>);
+struct Ranking(HashMap<u32, Entry>);
 
-impl<'a> Ranking<'a> {
-    fn add(&mut self, key: (&'a str, &'a str), song: u32, at: u64, inside: bool, time: u64) {
+impl Ranking {
+    fn add(&mut self, key: u32, song: u32, at: u64, inside: bool, time: u64) {
         let e = self.0.entry(key).or_insert_with(|| Entry { since: at, ..Default::default() });
         if inside {
             e.plays += 1;
@@ -390,18 +511,18 @@ impl<'a> Ranking<'a> {
     }
 
     /// Les premiers, et leur nombre total dans la période.
-    fn top<'s>(self, by_time: bool, songs: &'s [Song], name: impl Fn(&'s Song) -> (&'s str, &'s str)) -> (Vec<HistoryTop>, u32) {
-        let mut list: Vec<Entry> = self.0.into_values().filter(|e| e.plays > 0).collect();
+    fn top<'s>(self, by_time: bool, songs: &'s [Song], name: impl Fn(u32, &'s Song) -> (&'s str, &'s str)) -> (Vec<HistoryTop>, u32) {
+        let mut list: Vec<(u32, Entry)> = self.0.into_iter().filter(|(_, e)| e.plays > 0).collect();
         let total = list.len() as u32;
         // À égalité, le plus ancien d'abord, puis sa place : l'ordre ne change pas d'un affichage à l'autre.
-        list.sort_unstable_by_key(|e| {
+        list.sort_unstable_by_key(|(id, e)| {
             let by = if by_time { (e.seconds, e.plays as u64) } else { (e.plays as u64, e.seconds) };
-            (std::cmp::Reverse(by), e.since, e.song)
+            (std::cmp::Reverse(by), e.since, *id)
         });
         list.truncate(TOP);
-        let rows = list.into_iter().map(|e| {
+        let rows = list.into_iter().map(|(id, e)| {
             let song = &songs[e.song as usize];
-            let (title, artist) = name(song);
+            let (title, artist) = name(id, song);
             HistoryTop {
                 title: title.to_owned(),
                 artist: artist.to_owned(),
@@ -652,25 +773,27 @@ mod tests {
         assert!(!String::from_utf8(h.to_json().unwrap()).unwrap().contains("203.0"));
         let h = History::from_json(&h.to_json().unwrap()).unwrap();
 
-        let all = h.stats(0, false).unwrap();
+        let all = h.stats(0, false, &[]).unwrap();
         assert_eq!((&all.years[..], &all.by_year[..]), (&[2023, 2024][..], &[1, 3][..]));
         // Moins de 30 s : pas une écoute, mais son temps compte (180 + 200 + 12 + 3600 s).
         assert_eq!((all.plays, all.minutes, all.untimed), (4, 67, 1));
         assert_eq!((all.artists, all.tracks, all.albums, all.discovered), (2, 3, 2, 2));
         assert_eq!((all.listened_days, all.streak), (4, 3));
+        assert_eq!(all.minutes_per_day, 1); // 67 min du 31 décembre au 4 mars : 65 jours
         assert!(all.days.is_empty());
         let top = &all.top_tracks[0];
         assert_eq!((top.title.as_str(), top.artist.as_str(), top.plays), ("Rouge & Bleu", "Ana", 2));
         assert_eq!((all.top_artists[0].plays, all.top_artists.len()), (3, 2)); // « Ana » et « ANA » : le même
 
-        let y = h.stats(2024, true).unwrap();
+        let y = h.stats(2024, true, &[]).unwrap();
         assert_eq!(y.top_artists[0].title, "Bo");
         assert_eq!((y.plays, y.discovered), (3, 1)); // Ana déjà écoutée en 2023
+        assert_eq!(h.stats(2023, true, &[]).unwrap().minutes_per_day, 3); // 2023 : un seul jour dans le fichier, 180 s
         assert_eq!((y.by_month[0], y.by_month[2], y.by_hour[22]), (4, 60, 60));
         assert_eq!((y.by_weekday[0], y.best_day_value), (63, 60)); // 1er janvier et 4 mars 2024 : des lundis
         assert_eq!((y.days.len(), y.days[0], y.days[2], y.days[63], y.days[64]), (366, 3, 0, 4, 5));
         // Année sans écoute : vide, mais les autres restent proposées.
-        let none = h.stats(2019, false).unwrap();
+        let none = h.stats(2019, false, &[]).unwrap();
         assert_eq!((none.plays, none.years.len()), (0, 2));
     }
 
@@ -680,11 +803,36 @@ mod tests {
         h.import(&sample()).unwrap();
         assert_eq!(h.import(&sample()).unwrap(), 0);
         let more = export(&[
-            ["Vert", "Ana", "AA2", "Couleurs (Deluxe)", "100", "2024-01-02 08:10:00"],
+            ["Vert", "Ana", "AA2", "Couleurs (Deluxe)", "-1", "2024-01-02 08:10:00"],
             ["Neuf", "Cy", "CC1", "Un", "100", "2022-05-05 10:00:00"],
         ]);
         assert_eq!(h.import(&more).unwrap(), 1);
-        assert_eq!(h.stats(0, false).unwrap().years, [2022, 2023, 2024]);
+        assert_eq!(h.stats(0, false, &[]).unwrap().years, [2022, 2023, 2024]);
+    }
+
+    /// Vu dans un vrai export : dates en heure universelle, invités dans la même case que l'artiste, noms changés depuis.
+    #[test]
+    fn history_counts_like_the_real_file() {
+        let mut h = History::default();
+        h.import(&export(&[
+            ["Un", "Ana", "AA1", "Couleurs", "100", "2024-03-30 22:30:00"],
+            ["Deux", "Ana, Bo", "AA2", "Couleurs", "100", "2024-03-31 22:30:00"],
+            ["Un", "Ana, Cy", "AA1", "Couleurs", "100", "2024-04-01 10:00:00"], // renommé depuis
+            ["Trois", "Dee", "DD1", "Couleurs", "100", "2024-04-01 11:00:00"],  // autre album du même nom
+            ["Trois", "Dee", "DD1", "Couleurs", "40", "2024-04-01 11:00:00"],   // deux écoutes envoyées ensemble
+            ["Trois", "Dee", "DD1", "Couleurs", "40", "2024-04-01 11:00:00"],   // ligne en double
+            ["Ville", "Tyler, The Creator, Bo", "TT1", "Igor", "100", "2024-04-01 12:00:00"],
+            ["Intro", "Eve", "EE1", "Premier", "100", "2024-04-02 12:00:00"],
+            ["Intro", "Eve", "EE2", "Second", "100", "2024-04-02 13:00:00"],
+        ]))
+        .unwrap();
+        // Paris : + 1 h, puis + 2 h à partir du 31 mars 2024 à 1 h (heure universelle).
+        let s = h.stats(0, false, &[(0, 3_600), (1_711_846_800, 7_200)]).unwrap();
+        assert_eq!((s.plays, s.by_hour[23], s.by_hour[0], s.by_hour[12], s.listened_days), (8, 1, 1, 1, 3));
+        let list = |tops: &[HistoryTop]| tops.iter().map(|t| format!("{} {} {}", t.title, t.artist, t.plays)).collect::<Vec<_>>();
+        assert_eq!(list(&s.top_artists), ["Ana  3", "Cy  2", "Bo  2", "Eve  2", "Dee  2", "Tyler, The Creator  1"]);
+        assert_eq!(list(&s.top_tracks), ["Un Ana, Cy 2", "Trois Dee 2", "Deux Ana, Bo 1", "Ville Tyler, The Creator, Bo 1", "Intro Eve 1", "Intro Eve 1"]);
+        assert_eq!(list(&s.top_albums), ["Couleurs Ana 3", "Couleurs Dee 2", "Igor Tyler, The Creator 1", "Premier Eve 1", "Second Eve 1"]);
     }
 
     #[test]
@@ -694,7 +842,7 @@ mod tests {
         assert!(h.import(b"").is_err() && h.import(b"pas un zip").is_err());
         assert!(h.import(&export(&[])).is_err());
         assert!(h.plays.is_empty());
-        assert!(h.stats(0, false).is_none());
+        assert!(h.stats(0, false, &[]).is_none());
         // Coupé ou abîmé n'importe où : jamais de plantage.
         for at in 0..good.len() {
             let _ = History::default().import(&good[..at]);
@@ -702,7 +850,7 @@ mod tests {
             bad[at] ^= 0xFF;
             let mut h = History::default();
             if h.import(&bad).is_ok() {
-                h.stats(0, true);
+                h.stats(0, true, &[]);
             }
         }
         assert!(History::from_json(br#"{"songs":[],"plays":[[1,0,5]]}"#).is_none());

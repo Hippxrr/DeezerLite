@@ -108,6 +108,8 @@ struct DetailView: View {
     /// Fenêtre « Réorganiser les titres » (ses playlists), et nouvel ordre envoyé à Deezer, réponse attendue.
     @State private var reordering = false
     @State private var sendingOrder = false
+    /// Titres aimés : ceux enlevés de la page en perdant leur cœur, remis à leur place s'ils le retrouvent.
+    @State private var unliked: [(at: Int, track: Track)] = []
     @AppStorage private var sortRaw: String
     @AppStorage private var sortReversed: Bool
 
@@ -232,6 +234,7 @@ struct DetailView: View {
         .onChange(of: player.renamedPlaylist) { _, renamed in
             if let renamed, let d = detail, d.kind == "playlist", d.id == renamed.id { detail?.title = renamed.title }
         }
+        .onChange(of: lovedIds) { old, new in followHearts(old, new) }
         .sheet(isPresented: $reordering) {
             PlaylistOrderView(tracks: detail?.tracks ?? [], onDone: { reorder($0) }).environment(player)
         }
@@ -729,6 +732,25 @@ struct DetailView: View {
     /// « 1 titre », « 4 titres » (sans durée : la ligne MP3 de la Bibliothèque, comme les playlists).
     static func trackCount(_ count: Int) -> String {
         count == 1 ? tr("1 titre") : tr("%@ titres", "\(count)")
+    }
+
+    /// Cœurs suivis par la page Titres aimés seulement.
+    private var lovedIds: Set<Int64> { route == .loved ? player.lovedIds : [] }
+
+    /// Titre plus aimé (menu, lecteur) : il quitte la page tout de suite, et revient si Deezer refuse ou s'il est réaimé.
+    /// Avant, il y restait et repartait en lecture avec la liste.
+    private func followHearts(_ old: Set<Int64>, _ new: Set<Int64>) {
+        guard var tracks = detail?.tracks else { return }
+        for (at, track) in unliked.reversed() where new.contains(track.id) && !tracks.contains(where: { $0.id == track.id }) {
+            tracks.insert(track, at: min(at, tracks.count))
+        }
+        unliked.removeAll { new.contains($0.track.id) }
+        // Du dernier au premier : remis dans l'ordre inverse, chacun retrouve sa place.
+        let gone = old.subtracting(new)
+        for at in tracks.indices.reversed() where gone.contains(tracks[at].id) {
+            unliked.append((at: at, track: tracks.remove(at: at)))
+        }
+        if tracks != detail?.tracks { detail?.tracks = tracks }
     }
 
     /// Retirés de l'écran tout de suite (la ligne s'efface, voir `TrackList`) ; remis à leur place si Deezer refuse. Toutes ses

@@ -2429,7 +2429,9 @@ struct ScrubBar: View {
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 0.5, paused: dragging != nil || !player.status.playing || !player.showFullPlayer)) { ctx in
-            let total = max(Double(player.status.durationMs) / 1000, 1)
+            // Titre en chargement : sa durée à lui. Avant, celle du précédent, et un saut arrivait au mauvais endroit.
+            let duration = player.loading ? Double(player.current?.durationS ?? 0) : Double(player.status.durationMs) / 1000
+            let total = max(duration, 1)
             let shown = min(dragging ?? player.position(at: ctx.date), total)
             let fraction = min(max(shown / total, 0), 1)
             VStack(spacing: 6) {
@@ -2457,7 +2459,7 @@ struct ScrubBar: View {
                     Text(formatTime(shown))
                     Spacer()
                     Text("-" + formatTime(total - shown))
-                        .opacity(player.status.durationMs == 0 ? 0 : 1) // durée pas encore connue : pas de « -0:01 »
+                        .opacity(duration == 0 ? 0 : 1) // durée pas encore connue : pas de « -0:01 »
                 }
                 .font(.caption2.monospacedDigit().weight(.semibold))
                 .foregroundStyle(.white.opacity(dragging == nil ? 0.55 : 0.9))

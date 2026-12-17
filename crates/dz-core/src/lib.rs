@@ -67,9 +67,10 @@ pub enum PlayerCmd {
     ContinueWith { tracks: Vec<TrackInfo>, context: Option<ListenContext> },
     /// Épisodes de podcast à reprendre là où ils en étaient (numéro décalé, position en ms), au départ de chacun.
     ResumeAt { positions: Vec<(i64, u64)> },
-    QueueRemove { index: usize },
-    QueueMove { from: usize, to: usize },
-    QueuePlay { index: usize },
+    /// `id` : le titre que l'interface montrait à cette place (la file a pu changer depuis, voir `Actor::place_of`).
+    QueueRemove { index: usize, id: i64 },
+    QueueMove { from: usize, to: usize, id: i64 },
+    QueuePlay { index: usize, id: i64 },
     PlayFile { path: String },
     PlayUrl { url: String },
     Pause,
@@ -1010,11 +1011,9 @@ impl Actor {
                 self.emit_queue();
                 self.enrich_ahead();
             }
-            PlayerCmd::QueueRemove { index } => {
+            PlayerCmd::QueueRemove { index, id } => {
                 // Le titre en cours ne se retire pas (on passerait au suivant avec « suivant »).
-                if index >= self.queue.len() || index == self.index {
-                    return;
-                }
+                let Some(index) = self.place_of(index, id).filter(|&i| i != self.index) else { return };
                 let id = self.queue.remove(index);
                 if index < self.index {
                     self.index -= 1;
@@ -1025,9 +1024,19 @@ impl Actor {
                 self.reset_prefetch();
                 self.emit_edit(QueueEdit::Remove { at: index, index: self.index });
             }
-            PlayerCmd::QueueMove { from, to } => {
-                let len = self.queue.len();
-                if from >= len || to >= len || from == to {
+            PlayerCmd::QueueMove { from, to, id } => {
+                let Some(at) = self.place_of(from, id) else { return };
+                let mut to = to.min(self.queue.len() - 1);
+                if at != from {
+                    // Titre décalé depuis : sa destination l'est d'autant, sans passer devant le titre en cours.
+                    to = (to + at).saturating_sub(from);
+                    if at > self.index {
+                        to = to.max(self.index + 1);
+                    }
+                    to = to.min(self.queue.len() - 1);
+                }
+                let from = at;
+                if from == to {
                     return;
                 }
                 let id = self.queue.remove(from);
@@ -1043,7 +1052,8 @@ impl Actor {
                 self.reset_prefetch();
                 self.emit_edit(QueueEdit::Move { from, to, index: self.index });
             }
-            PlayerCmd::QueuePlay { index } => {
+            PlayerCmd::QueuePlay { index, id } => {
+                let index = self.place_of(index, id).unwrap_or(index);
                 if index < self.queue.len() {
                     self.index = index;
                     self.retries = 0;
@@ -1387,6 +1397,14 @@ impl Actor {
             s.index = self.index;
         }
         let _ = self.events.send(CoreEvent::QueueIndex(self.index));
+    }
+
+    /// Place actuelle du titre `id`, que l'interface montrait à `index`. Les retraits et déplacements demandés pendant un
+    /// chargement attendent (voir `race`) : l'interface montre encore l'ancienne file. Avant, seule la place comptait, et sur
+    /// réseau lent le titre d'à côté était lancé, retiré ou déplacé. Titre présent deux fois : l'exemplaire le plus proche.
+    fn place_of(&self, index: usize, id: i64) -> Option<usize> {
+        let same = self.queue.iter().enumerate().filter(|(_, &q)| q == id);
+        same.map(|(i, _)| i).min_by_key(|i| i.abs_diff(index))
     }
 
     /// Index du titre qui suit naturellement (fin de piste), selon le mode de répétition.
@@ -2341,11 +2359,11 @@ mod tests {
         }
         let (tx, mut rx) = mpsc::unbounded_channel();
         a.events = tx;
-        a.on_cmd(PlayerCmd::QueueMove { from: 0, to: 4 }).await;
-        a.on_cmd(PlayerCmd::QueueRemove { index: 0 }).await; // avant le titre en cours : son index recule
+        a.on_cmd(PlayerCmd::QueueMove { from: 0, to: 4, id: 1 }).await;
+        a.on_cmd(PlayerCmd::QueueRemove { index: 0, id: a.queue[0] }).await; // avant le titre en cours : son index recule
         a.on_cmd(PlayerCmd::QueueAdd { tracks: vec![track(7), track(8)], next: true }).await;
         a.on_cmd(PlayerCmd::QueueAdd { tracks: vec![track(9)], next: false }).await;
-        a.on_cmd(PlayerCmd::QueueMove { from: 5, to: 0 }).await;
+        a.on_cmd(PlayerCmd::QueueMove { from: 5, to: 0, id: a.queue[5] }).await;
         a.flow = true;
         a.on_cmd(PlayerCmd::FlowMore { tracks: vec![track(10), track(2)] }).await;
         let mut edits = 0;
@@ -2567,21 +2585,37 @@ mod tests {
         assert!(not_delivered(&DeezerError::SessionExpired));
     }
 
+    /// Modifications demandées pendant un chargement lent, appliquées après : l'interface montrait encore l'ancienne file.
+    #[tokio::test]
+    async fn delayed_queue_edits_follow_the_track_not_the_place() {
+        let mut a = actor(vec![1, 2, 3, 4, 5, 6, 3], 0);
+        let edits = vec![
+            PlayerCmd::QueueRemove { index: 1, id: 2 },
+            PlayerCmd::QueueRemove { index: 3, id: 4 },       // avant : 5 partait à sa place
+            PlayerCmd::QueueMove { from: 5, to: 2, id: 6 },   // devant le premier 3
+            PlayerCmd::QueueRemove { index: 1, id: 2 },       // déjà retiré : rien
+        ];
+        a.run_later(edits, None).await;
+        assert_eq!(a.queue, vec![1, 6, 3, 5, 3]);
+        assert_eq!(a.place_of(6, 3), Some(4), "titre présent deux fois : le plus proche");
+        assert_eq!(a.place_of(2, 3), Some(2));
+    }
+
     #[tokio::test]
     async fn queue_edits_keep_the_current_track() {
         let mut a = actor(vec![1, 2, 3, 4, 5], 2); // en cours : 3
-        a.on_cmd(PlayerCmd::QueueMove { from: 0, to: 4 }).await; // 1 passe en dernier
+        a.on_cmd(PlayerCmd::QueueMove { from: 0, to: 4, id: 1 }).await; // 1 passe en dernier
         assert_eq!(a.queue, vec![2, 3, 4, 5, 1]);
         assert_eq!(a.queue[a.index], 3);
-        a.on_cmd(PlayerCmd::QueueMove { from: 4, to: 0 }).await; // 1 revient en tête
+        a.on_cmd(PlayerCmd::QueueMove { from: 4, to: 0, id: 1 }).await; // 1 revient en tête
         assert_eq!(a.queue, vec![1, 2, 3, 4, 5]);
         assert_eq!(a.queue[a.index], 3);
-        a.on_cmd(PlayerCmd::QueueMove { from: 2, to: 4 }).await; // on déplace le titre en cours
+        a.on_cmd(PlayerCmd::QueueMove { from: 2, to: 4, id: 3 }).await; // on déplace le titre en cours
         assert_eq!(a.queue[a.index], 3);
-        a.on_cmd(PlayerCmd::QueueRemove { index: a.index }).await; // impossible
+        a.on_cmd(PlayerCmd::QueueRemove { index: a.index, id: 3 }).await; // impossible
         assert_eq!(a.queue.len(), 5);
         let before = a.queue[a.index];
-        a.on_cmd(PlayerCmd::QueueRemove { index: 0 }).await;
+        a.on_cmd(PlayerCmd::QueueRemove { index: 0, id: 1 }).await;
         assert_eq!(a.queue.len(), 4);
         assert_eq!(a.queue[a.index], before, "retirer avant le titre en cours ne le change pas");
     }

@@ -40,6 +40,9 @@ pub enum AudioError {
     Device(String),
     #[error("décodage: {0}")]
     Decode(String),
+    /// Flux réseau coupé pendant un saut (et non un fichier abîmé).
+    #[error("décodage: {0}")]
+    Cut(String),
 }
 
 /// Événements remontés au `Player`.
@@ -1122,7 +1125,11 @@ impl Track {
             Some(table) => table.seek(self.format.as_mut(), self.track_id, ms * table.rate / 1000),
             None => self.format.seek(mode, to),
         }
-        .map_err(|e| AudioError::Decode(format!("seek: {e}")))?;
+        .map_err(|e| match &e {
+            // `Other` : le flux (voir `StreamReader`) ; fin de fichier et format : le fichier ; annulé : un autre titre arrive.
+            SymError::IoError(io) if io.kind() == std::io::ErrorKind::Other => AudioError::Cut(format!("seek: {e}")),
+            _ => AudioError::Decode(format!("seek: {e}")),
+        })?;
         self.decoder.reset();
         if let Some(rs) = &mut self.rs {
             rs.reset();
@@ -1751,6 +1758,19 @@ impl Worker {
                     }
                     Err(e) => {
                         let id = track.id;
+                        // Réseau coupé : arrêt à l'endroit demandé, où le lecteur recharge le titre (voir `maybe_recover` dans
+                        // dz-core). Avant, il revenait à l'ancienne position et le saut était perdu.
+                        if matches!(e, AudioError::Cut(_)) {
+                            self.cur = None;
+                            self.next = None;
+                            self.flush();
+                            self.announced = None;
+                            self.shared.idle.store(true, Ordering::Relaxed);
+                            self.shared.playing.store(false, Ordering::Relaxed);
+                            self.shared.position_ms.store(ms, Ordering::Relaxed);
+                            self.idle_stop_at = Some(Instant::now() + IDLE_STOP);
+                            let _ = self.events.send(EngineEvent::StateChanged);
+                        }
                         self.err(id, e.to_string());
                     }
                 }
@@ -1866,6 +1886,11 @@ impl Worker {
                 self.forget_unheard(id);
                 self.fail(id, e);
                 return Some(Vec::new());
+            }
+            // Titre entrant plus court que le fondu (interlude), déjà fini : le sortant va au bout du sien. Avant, il était
+            // coupé net, ses dernières secondes perdues.
+            if inc.pending.is_empty() {
+                inc.pending.resize(cur.pending.len().min(want), 0.0);
             }
             let n = cur.pending.len().min(inc.pending.len()).min(want);
             let n = n - n % ch;
@@ -2157,8 +2182,8 @@ mod tests {
         assert!(t.table.is_none());
     }
 
-    fn wav_track(id: i64) -> Track {
-        let data_len = 4u32 * 100;
+    fn wav(frames: u32) -> Vec<u8> {
+        let data_len = 4 * frames;
         let mut v = Vec::new();
         v.extend_from_slice(b"RIFF");
         v.extend_from_slice(&(36 + data_len).to_le_bytes());
@@ -2173,8 +2198,68 @@ mod tests {
         v.extend_from_slice(b"data");
         v.extend_from_slice(&data_len.to_le_bytes());
         v.resize(v.len() + data_len as usize, 0);
-        open_track(Pending { id, src: Box::new(Cursor::new(v)), ext: Some("wav".into()) }, 48_000, 2)
-            .unwrap_or_else(|e| panic!("{e}"))
+        v
+    }
+
+    fn wav_track(id: i64) -> Track {
+        wav_of(id, Box::new(Cursor::new(wav(100))))
+    }
+
+    fn wav_of(id: i64, src: Box<dyn MediaSource>) -> Track {
+        open_track(Pending { id, src, ext: Some("wav".into()) }, 48_000, 2).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Fondu de 10 000 échantillons vers un titre qui n'en a que 2 000 : le sortant est joué en entier.
+    #[test]
+    fn fade_into_a_shorter_track_keeps_the_whole_outgoing_one() {
+        let (_tx, rx) = mpsc::channel();
+        let (events, _rx_events) = tokio::sync::mpsc::unbounded_channel();
+        let mut w = Worker::new(rx, events, Arc::new(Shared::default()));
+        w.cur = Some(wav_of(1, Box::new(Cursor::new(wav(10_000)))));
+        w.incoming = Some(wav_of(2, Box::new(Cursor::new(wav(2_000)))));
+        w.fade_total = 10_000;
+        let mut played = 0;
+        while let Some(block) = w.next_block(48_000, 2) {
+            played += block.len() / 2;
+        }
+        assert_eq!(played, 10_000);
+        assert!(w.cur.is_none() && w.incoming.is_none());
+    }
+
+    /// Saut refusé par le réseau : l'endroit demandé est gardé pour la relance. Fichier abîmé, ou flux annulé par l'app : non.
+    #[test]
+    fn a_seek_cut_by_the_network_keeps_its_target() {
+        struct Breaks(Cursor<Vec<u8>>, Arc<AtomicBool>, std::io::ErrorKind);
+        impl Read for Breaks {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.1.load(Ordering::Relaxed) { Err(self.2.into()) } else { self.0.read(buf) }
+            }
+        }
+        impl Seek for Breaks {
+            fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+                if self.1.load(Ordering::Relaxed) { Err(self.2.into()) } else { self.0.seek(to) }
+            }
+        }
+        impl MediaSource for Breaks {
+            fn is_seekable(&self) -> bool { true }
+            fn byte_len(&self) -> Option<u64> { self.0.byte_len() }
+        }
+        use std::io::ErrorKind::{ConnectionAborted, Other, UnexpectedEof};
+        for (kind, kept) in [(Other, true), (UnexpectedEof, false), (ConnectionAborted, false)] {
+            let (_tx, rx) = mpsc::channel();
+            let (events, mut rx_events) = tokio::sync::mpsc::unbounded_channel();
+            let mut w = Worker::new(rx, events, Arc::new(Shared::default()));
+            let cut = Arc::new(AtomicBool::new(false));
+            w.cur = Some(wav_of(7, Box::new(Breaks(Cursor::new(wav(48_000 * 60)), cut.clone(), kind))));
+            w.segments.push_back(Segment { seq: 0, id: 7, start_sample: 0, start_ms: 0, duration_ms: 60_000 });
+            w.shared.position_ms.store(5_000, Ordering::Relaxed);
+            cut.store(true, Ordering::Relaxed);
+            w.handle(Cmd::Seek(40_000));
+            assert_eq!(w.shared.position_ms.load(Ordering::Relaxed), if kept { 40_000 } else { 5_000 });
+            assert_eq!((w.cur.is_none(), w.shared.idle.load(Ordering::Relaxed)), (kept, kept));
+            let failed = std::iter::from_fn(|| rx_events.try_recv().ok()).filter(|e| matches!(e, EngineEvent::Error { id: 7, .. })).count();
+            assert_eq!(failed, 1);
+        }
     }
 
     /// Changement de sortie : on reprend le titre réellement entendu, pas celui que le décodeur prépare.

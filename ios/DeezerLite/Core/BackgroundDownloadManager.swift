@@ -557,6 +557,13 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                     self.keepCurrentQuality(id, missing: missing)
                 } else if self.isNetworkError(error) {
                     self.waitForNetwork(id)
+                } else if case .SessionExpired? = error as? CoreError {
+                    // Le titre n'y est pour rien : il attend la reconnexion avec les autres. Avant, il restait en échec.
+                    self.deezerSessionReady = false
+                    self.requeue(id)
+                    _ = self.player?.describe(error) // retour à l'écran de connexion
+                    self.pump() // ceux déjà préparés continuent
+                    self.finishBackgroundEventsIfPossible()
                 } else {
                     self.fail(id, error: error)
                 }

@@ -1266,14 +1266,18 @@ final class Player {
     }
 
     /// Pochette ou nom changés sur Deezer (playlist communautaire qui change d'image…) : l'épinglé suit.
-    private func refreshPins(_ cards: [Card]) {
+    /// `counts` : nombre de titres des playlists aussi (la Bibliothèque seulement : ailleurs, il est écrit autrement). Avant, il
+    /// restait celui du jour où la playlist avait été épinglée.
+    private func refreshPins(_ cards: [Card], counts: Bool = false) {
         var changed = false
         for card in cards {
             guard let i = pins.firstIndex(where: { $0.matches(card) }) else { continue }
             let pin = pins[i]
             let cover = card.coverUrl ?? pin.coverUrl
-            guard cover != pin.coverUrl || card.title != pin.title else { continue }
+            let subtitle = counts && card.kind == "playlist" ? card.subtitle : pin.subtitle
+            guard cover != pin.coverUrl || card.title != pin.title || subtitle != pin.subtitle else { continue }
             pins[i].coverUrl = cover
+            pins[i].subtitle = subtitle
             if !card.title.isEmpty { pins[i].title = card.title }
             changed = true
         }
@@ -2243,7 +2247,7 @@ final class Player {
             guard gen == self.profileGeneration else { return } // profil changé entre-temps
             if let fresh {
                 if self.library[tab] != fresh { self.library[tab] = fresh }
-                self.refreshPins(fresh)
+                self.refreshPins(fresh, counts: tab == 0)
                 self.refreshed.insert(key)
             }
             self.setLoadFailed(key, fresh == nil)
@@ -2828,7 +2832,7 @@ final class Player {
         startLoading()
         showOnLockScreen(Status(playing: false, positionMs: 0, durationMs: 0), sharp: false)
         if skipWindow == nil {
-            attempt { try $0.queuePlay(index: UInt32(target)) }
+            attempt { try $0.queuePlay(index: UInt32(target), id: queue[target].id) }
             sentTarget = target
             awaiting = (target, Date())
         }
@@ -2837,8 +2841,8 @@ final class Player {
         skipWindow = Task {
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled else { return }
-            if let t = skipTarget, t != sentTarget {
-                attempt { try $0.queuePlay(index: UInt32(t)) }
+            if let t = skipTarget, t != sentTarget, queue.indices.contains(t) {
+                attempt { try $0.queuePlay(index: UInt32(t), id: queue[t].id) }
                 awaiting = (t, Date())
             }
             skipTarget = nil
@@ -2863,6 +2867,15 @@ final class Player {
     /// appui sur « suivant » part de lui, pas de l'ancien titre : avant, le 2e appui redemandait le même titre.
     /// Oublié au bout de 20 s (titre impossible à charger : le cœur ne le confirmera jamais).
     @ObservationIgnored private var awaiting: (index: Int, at: Date)?
+    /// File modifiée avant la confirmation du titre demandé : sa place suit. Sinon, il n'était plus reconnu une fois lancé.
+    private func shiftAwaited(_ shift: (Int) -> Int) {
+        guard skipTarget != nil || awaiting != nil else { return }
+        skipTarget = skipTarget.map(shift)
+        sentTarget = sentTarget.map(shift)
+        awaiting = awaiting.map { (index: shift($0.index), at: $0.at) }
+        shownIndex = shift(shownIndex)
+    }
+
     private var awaitedIndex: Int? {
         guard let a = awaiting, Date().timeIntervalSince(a.at) < 20 else { return nil }
         return a.index
@@ -3530,6 +3543,7 @@ final class Player {
             do {
                 try await core.playlistAdd(playlistId: playlist.id, trackIds: tracks.map(\.id))
                 forgetDetail(kind: "playlist", id: playlist.id) // rechargée à la prochaine visite
+                refreshed.remove("library0") // la liste aussi : avant, le nombre de titres restait l'ancien
                 showToast(tr("Ajouté à « %@ »", playlist.title))
                 // Playlist téléchargée : seul le titre ajouté est téléchargé, sans recharger toute la playlist. Plusieurs :
                 // relue une fois, au lieu d'une modification par titre.
@@ -3548,6 +3562,7 @@ final class Player {
         guard let core else { return false }
         do {
             try await core.playlistRemove(playlistId: playlistId, trackIds: Array(ids))
+            refreshed.remove("library0") // nombre de titres, voir `addToPlaylist`
             // Un par un, même s'il y en a beaucoup : la synchro prend une forte baisse pour une réponse incomplète de Deezer, et
             // les garderait sur le téléphone jusqu'au lancement suivant.
             removeDownloadedTracks(kind: "playlist", id: playlistId, trackIds: Array(ids))
@@ -3588,13 +3603,12 @@ final class Player {
         // Le titre touché devient celui attendu (le « suivant » d'après part de lui, ses annonces s'affichent).
         endSkipBurst()
         if current?.id == 0 { isFlow = beforeFlow?.isFlow ?? false } // Flow en chargement abandonné (voir `skip`)
-        if queue.indices.contains(index) {
-            current = queue[index]
-            shownIndex = index
-            awaiting = (index, Date())
-        }
+        guard queue.indices.contains(index) else { return }
+        current = queue[index]
+        shownIndex = index
+        awaiting = (index, Date())
         startLoading()
-        attempt { try $0.queuePlay(index: UInt32(index)) }
+        attempt { try $0.queuePlay(index: UInt32(index), id: queue[index].id) }
     }
 
     /// Indicateur jusqu'au signal « son lancé » du cœur ; retiré de toute façon après 20 s (réseau coupé...).
@@ -3620,7 +3634,7 @@ final class Player {
             queue.remove(at: index)
             if index < current { current -= 1 }
         }
-        if !pending { attempt { try $0.queueRemove(index: UInt32(index)) } }
+        if !pending, queue.indices.contains(index) { attempt { try $0.queueRemove(index: UInt32(index), id: queue[index].id) } }
     }
 
     /// `to` : position finale du titre (déjà corrigée du décalage de SwiftUI).
@@ -3632,7 +3646,7 @@ final class Player {
             else if from < current, to >= current { current -= 1 }
             else if from > current, to <= current { current += 1 }
         }
-        if !pending { attempt { try $0.queueMove(from: UInt32(from), to: UInt32(to)) } }
+        if !pending, queue.indices.contains(from) { attempt { try $0.queueMove(from: UInt32(from), to: UInt32(to), id: queue[from].id) } }
     }
 
     /// Dernière écoute pas encore relancée : le cœur n'a pas encore de file, la modification est faite sur la file
@@ -3821,6 +3835,9 @@ final class Player {
             skipWindow = nil
             skipTarget = nil
             sentTarget = nil
+            // Épisode fini, suivant impossible à charger (réseau coupé) : le moteur remet aussitôt sa position à zéro. Notée avant
+            // de la relire ; sinon l'épisode restait « en cours ».
+            noteEpisodeProgress()
             syncStatus()
             // Message court du cœur (en français, traduit s'il est connu) : bulle discrète, pas une alerte à fermer.
             showToast(trCore(m), seconds: 4)
@@ -3863,9 +3880,11 @@ final class Player {
         case .queueInsert(let at, let tracks, let index):
             queue.insert(contentsOf: tracks, at: min(Int(at), queue.count))
             queueIndex = Int(index)
+            shiftAwaited { $0 >= Int(at) ? $0 + tracks.count : $0 }
         case .queueRemove(let at, let index):
             if queue.indices.contains(Int(at)) { queue.remove(at: Int(at)) }
             queueIndex = Int(index)
+            shiftAwaited { $0 > Int(at) ? $0 - 1 : $0 }
         case .queueUpdate(let track):
             updateQueued(track)
         case .queueMove(let from, let to, let index):
@@ -3873,6 +3892,12 @@ final class Player {
                 queue.insert(queue.remove(at: Int(from)), at: Int(to))
             }
             queueIndex = Int(index)
+            shiftAwaited { i in
+                if i == Int(from) { return Int(to) }
+                if Int(from) < i, Int(to) >= i { return i - 1 }
+                if Int(from) > i, Int(to) <= i { return i + 1 }
+                return i
+            }
         case .downloadsChanged:
             scheduleDownloadsRefresh() // hors du fil de l'interface (un contrôle de fichier par titre téléchargé)
         case .listened:

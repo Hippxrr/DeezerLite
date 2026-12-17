@@ -221,6 +221,8 @@ pub struct ExportState {
 pub struct HistoryStats {
     /// Dernier import d'un fichier (secondes Unix).
     pub imported: u64,
+    /// Place prise sur l'iPhone, en octets.
+    pub size: u64,
     pub years: Vec<u32>,
     pub by_year: Vec<u32>,
     pub by_month: Vec<u32>,
@@ -239,12 +241,21 @@ pub struct HistoryStats {
     pub albums: u32,
     pub discovered: u32,
     pub listened_days: u32,
+    /// Moyenne par jour de la période, en minutes, jours sans écoute compris.
+    pub minutes_per_day: u32,
     pub streak: u32,
     pub best_day: u64,
     pub best_day_value: u32,
     pub top_artists: Vec<HistoryTop>,
     pub top_tracks: Vec<HistoryTop>,
     pub top_albums: Vec<HistoryTop>,
+}
+
+/// Heure locale : `offset` secondes de plus que l'heure universelle, à partir de `from` (secondes Unix).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ZoneShift {
+    pub from: u64,
+    pub offset: i32,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -274,7 +285,8 @@ impl From<dz_api::HistoryStats> for HistoryStats {
     fn from(s: dz_api::HistoryStats) -> Self {
         let tops = |list: Vec<dz_api::HistoryTop>| list.into_iter().map(HistoryTop::from).collect();
         Self {
-            imported: 0, // lu sur le fichier, voir `Core::history_stats`
+            imported: 0, // lus sur le fichier, voir `Core::history_stats`
+            size: 0,
             years: s.years,
             by_year: s.by_year,
             by_month: s.by_month,
@@ -291,6 +303,7 @@ impl From<dz_api::HistoryStats> for HistoryStats {
             albums: s.albums,
             discovered: s.discovered,
             listened_days: s.listened_days,
+            minutes_per_day: s.minutes_per_day,
             streak: s.streak,
             best_day: s.best_day,
             best_day_value: s.best_day_value,
@@ -906,8 +919,53 @@ impl Core {
         let l = listener.clone();
         let k = known.clone();
         let d = start.clone();
+        // `changed` est notifié à chaque tour du lecteur (au moins une fois par seconde) : on ne renvoie à Swift
+        // que ce qu'il ne peut pas deviner. Écran verrouillé, le thread principal n'est donc pas réveillé chaque seconde.
+        let changed = player.changed.clone();
+        let shared = player.shared.clone();
+        let force_state = Arc::new(AtomicBool::new(false));
+        let force = force_state.clone();
         rt.spawn(async move {
-            while let Some(ev) = ev_rx.recv().await {
+            let mut last: Option<(Status, i64, Instant)> = None;
+            let notified = changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable(); // inscrit avant d'attendre : aucune notification perdue entre deux tours
+            loop {
+                // Les événements d'abord, puis l'état qui les suit. Avant, deux tâches séparées : l'état du titre suivant (0:00)
+                // passait souvent avant l'annonce du changement, et un épisode de podcast fini n'était pas marqué écouté.
+                let ev = tokio::select! {
+                    biased;
+                    ev = ev_rx.recv() => match ev {
+                        Some(ev) => ev,
+                        None => return,
+                    },
+                    _ = notified.as_mut() => {
+                        notified.set(changed.notified());
+                        notified.as_mut().enable();
+                        let now = Status {
+                            playing: shared.playing.load(Ordering::Relaxed),
+                            position_ms: shared.position_ms.load(Ordering::Relaxed),
+                            duration_ms: shared.duration_ms.load(Ordering::Relaxed),
+                        };
+                        let id = shared.current_id.load(Ordering::Relaxed);
+                        let forced = force.swap(false, Ordering::AcqRel);
+                        let send = forced || match last {
+                            None => true,
+                            Some((s, last_id, at)) => {
+                                let expected = if s.playing { s.position_ms + at.elapsed().as_millis() as u64 } else { s.position_ms };
+                                s.playing != now.playing
+                                    || last_id != id
+                                    || s.duration_ms != now.duration_ms
+                                    || now.position_ms.abs_diff(expected) > DRIFT_MS
+                            }
+                        };
+                        if send {
+                            last = Some((now, id, Instant::now()));
+                            l.on_event(Event::State { status: now });
+                        }
+                        continue;
+                    }
+                };
                 let out = match ev {
                     CoreEvent::Track(t) => {
                         // Le lecteur annonce le titre deux fois : flux obtenu, puis son audible (`TrackStarted`).
@@ -964,48 +1022,8 @@ impl Core {
             }
         });
 
-        // `changed` est notifié à chaque tour du lecteur (au moins une fois par seconde) : on ne renvoie à Swift
-        // que ce qu'il ne peut pas deviner. Écran verrouillé, le thread principal n'est donc pas réveillé chaque seconde.
-        let changed = player.changed.clone();
-        let shared = player.shared.clone();
-        let force_state = Arc::new(AtomicBool::new(false));
-        let force = force_state.clone();
-        let kept_listener = listener.clone();
-        rt.spawn(async move {
-            let mut last: Option<(Status, i64, Instant)> = None;
-            let notified = changed.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable(); // inscrit avant d'attendre : aucune notification perdue entre deux tours
-            loop {
-                notified.as_mut().await;
-                notified.set(changed.notified());
-                notified.as_mut().enable();
-                let now = Status {
-                    playing: shared.playing.load(Ordering::Relaxed),
-                    position_ms: shared.position_ms.load(Ordering::Relaxed),
-                    duration_ms: shared.duration_ms.load(Ordering::Relaxed),
-                };
-                let id = shared.current_id.load(Ordering::Relaxed);
-                let forced = force.swap(false, Ordering::AcqRel);
-                let send = forced || match last {
-                    None => true,
-                    Some((s, last_id, at)) => {
-                        let expected = if s.playing { s.position_ms + at.elapsed().as_millis() as u64 } else { s.position_ms };
-                        s.playing != now.playing
-                            || last_id != id
-                            || s.duration_ms != now.duration_ms
-                            || now.position_ms.abs_diff(expected) > DRIFT_MS
-                    }
-                };
-                if send {
-                    last = Some((now, id, Instant::now()));
-                    listener.on_event(Event::State { status: now });
-                }
-            }
-        });
-
         Ok(Arc::new(Self {
-            rt, api, player, known, start, force_state, cache_dir, history_dir, offline, download_quality, listener: kept_listener,
+            rt, api, player, known, start, force_state, cache_dir, history_dir, offline, download_quality, listener,
             last_user: AtomicU64::new(0),
             play_gen: AtomicU64::new(0),
             latest: LatestSlot::default(),
@@ -1234,15 +1252,17 @@ impl Core {
 
     /// Stats de l'année `year` (0 : toutes), en minutes ou en écoutes. `None` : aucun fichier importé pour ce profil.
     /// Lu et calculé sur l'iPhone, sans réseau.
-    pub async fn history_stats(&self, year: u32, by_time: bool) -> Option<HistoryStats> {
+    /// `zone` : fuseau de l'iPhone, changements d'heure compris, du plus ancien au plus récent.
+    pub async fn history_stats(&self, year: u32, by_time: bool, zone: Vec<ZoneShift>) -> Option<HistoryStats> {
         let (dir, user) = (self.history_dir.clone(), self.loved_owner());
+        let zone: Vec<(u64, i32)> = zone.into_iter().map(|z| (z.from, z.offset)).collect();
         let read = self.rt.spawn_blocking(move || {
             let file = history_file(&dir, user)?;
-            let stats = dz_api::History::from_json(&std::fs::read(&file).ok()?)?.stats(year, by_time)?;
+            let stats = dz_api::History::from_json(&std::fs::read(&file).ok()?)?.stats(year, by_time, &zone)?;
             // Réécrit à chaque import, jamais autrement : sa date est celle du dernier.
-            let written = std::fs::metadata(&file).and_then(|m| m.modified()).ok()?;
-            let imported = written.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            Some(HistoryStats { imported, ..stats.into() })
+            let meta = std::fs::metadata(&file).ok()?;
+            let imported = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            Some(HistoryStats { imported, size: meta.len(), ..stats.into() })
         });
         read.await.ok().flatten()
     }
@@ -2258,18 +2278,19 @@ impl Core {
         self.send(PlayerCmd::ContinueWith { tracks, context: context(from) })
     }
 
-    pub fn queue_play(&self, index: u32) -> Result<(), CoreError> {
+    /// `id` : le titre montré à cette place (la file du cœur a pu changer entre-temps). De même pour retirer et déplacer.
+    pub fn queue_play(&self, index: u32, id: i64) -> Result<(), CoreError> {
         self.new_play(); // un Flow encore en attente ne remplace pas le titre choisi dans la file
         self.mark_play();
-        self.send(PlayerCmd::QueuePlay { index: index as usize })
+        self.send(PlayerCmd::QueuePlay { index: index as usize, id })
     }
 
-    pub fn queue_remove(&self, index: u32) -> Result<(), CoreError> {
-        self.send(PlayerCmd::QueueRemove { index: index as usize })
+    pub fn queue_remove(&self, index: u32, id: i64) -> Result<(), CoreError> {
+        self.send(PlayerCmd::QueueRemove { index: index as usize, id })
     }
 
-    pub fn queue_move(&self, from: u32, to: u32) -> Result<(), CoreError> {
-        self.send(PlayerCmd::QueueMove { from: from as usize, to: to as usize })
+    pub fn queue_move(&self, from: u32, to: u32, id: i64) -> Result<(), CoreError> {
+        self.send(PlayerCmd::QueueMove { from: from as usize, to: to as usize, id })
     }
 
     pub fn pause(&self) -> Result<(), CoreError> {

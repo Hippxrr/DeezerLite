@@ -12,13 +12,16 @@ struct HistoryView: View {
     @State private var loaded = false
     /// Année choisie ; 0 : toutes.
     @State private var year: UInt32 = 0
-    /// Classements et graphiques en temps d'écoute, sinon en nombre d'écoutes.
-    @State private var byTime = false
+    /// Classements et graphiques en temps d'écoute, sinon en nombre d'écoutes (le dernier choix est gardé).
+    @AppStorage("historyByTime") private var byTime = true
+    /// Graphiques affichés, sinon le résumé et les classements.
+    @State private var charting = false
     /// Choix auxquels correspondent les chiffres affichés : ceux d'avant ne sont jamais lus avec la nouvelle unité.
-    @State private var shown: (year: UInt32, byTime: Bool) = (0, false)
+    @State private var shown: (year: UInt32, byTime: Bool) = (0, true)
     /// Classement affiché : artistes, titres ou albums.
     @State private var ranking = 0
-    @State private var rows = HistoryView.firstRows
+    /// Classement en entier, sinon ses premières lignes.
+    @State private var allRows = false
     /// Change après une suppression : les chiffres sont recalculés (comme après un import, voir `Player.historyImports`).
     @State private var changes = 0
     /// Profil des chiffres affichés : un autre ne voit pas ceux du précédent.
@@ -52,7 +55,7 @@ struct HistoryView: View {
             if year != 0 { year = 0; return } // la tâche repart avec toutes les années
         }
         let asked = (year: year, byTime: byTime)
-        let s = await core.historyStats(year: asked.year, byTime: asked.byTime)
+        let s = await core.historyStats(year: asked.year, byTime: asked.byTime, zone: Self.zone)
         // Réponse d'une demande remplacée (autre année, autre profil) : ignorée.
         guard !Task.isCancelled else { return }
         stats = s
@@ -60,17 +63,43 @@ struct HistoryView: View {
         loaded = true
     }
 
+    /// Décalages de l'heure de l'iPhone depuis 2007 (année de Deezer) : les dates du fichier sont en heure universelle.
+    private static var zone: [ZoneShift] {
+        let zone = TimeZone.current
+        var at = Date(timeIntervalSince1970: 1_167_609_600)
+        var list = [ZoneShift(from: 0, offset: Int32(zone.secondsFromGMT(for: at)))]
+        while let next = zone.nextDaylightSavingTimeTransition(after: at), next > at, next < Date() {
+            list.append(ZoneShift(from: UInt64(next.timeIntervalSince1970), offset: Int32(zone.secondsFromGMT(for: next))))
+            at = next
+        }
+        return list
+    }
+
     @ViewBuilder
     private func content(_ s: HistoryStats) -> some View {
-        VStack(spacing: 12) {
-            HStack {
-                Text(shown.year == 0 ? tr("Depuis le début") : String(shown.year)).font(.title2.weight(.bold))
-                Spacer()
-                Picker(tr("Année"), selection: $year) {
-                    Text(tr("Toutes les années")).tag(UInt32(0))
-                    ForEach(s.years.reversed(), id: \.self) { Text(String($0)).tag($0) }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                // Le titre choisit l'année. Avant, un menu de plus à côté du titre, qui répétait la même chose.
+                Menu {
+                    Picker(tr("Année"), selection: $year) {
+                        Text(tr("Toutes les années")).tag(UInt32(0))
+                        ForEach(s.years.reversed(), id: \.self) { Text(String($0)).tag($0) }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(shown.year == 0 ? tr("Depuis le début") : String(shown.year)).font(.title2.weight(.bold)).lineLimit(1).minimumScaleFactor(0.7)
+                        Image(systemName: "chevron.down").font(.subheadline.weight(.bold)).foregroundStyle(Theme.accent)
+                    }
+                    .foregroundStyle(Color.primary)
+                    .contentShape(Rectangle())
                 }
-                .pickerStyle(.menu)
+                Spacer(minLength: 0)
+                Picker(tr("Compter"), selection: $byTime) {
+                    Text(tr("Temps")).tag(true)
+                    Text(tr("Écoutes")).tag(false)
+                }
+                .pickerStyle(.segmented)
+                .fixedSize()
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(tr("Stats au %@", Self.day(s.imported, zone: .current))).font(.subheadline.weight(.semibold))
@@ -79,59 +108,101 @@ struct HistoryView: View {
                     Text(tr("Écoutes du %@ au %@", Self.day(s.first), Self.day(s.last))).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Picker(tr("Compter"), selection: $byTime) {
-                Text(tr("Écoutes")).tag(false)
-                Text(tr("Temps")).tag(true)
+            if s.plays > 0 {
+                Picker(tr("Affichage"), selection: $charting) {
+                    Text(tr("Résumé")).tag(false)
+                    Text(tr("Graphiques")).tag(true)
+                }
+                .pickerStyle(.segmented)
             }
-            .pickerStyle(.segmented)
         }
-        .onChange(of: year) { rows = Self.firstRows }
+        .onChange(of: year) { allRows = false }
 
         if s.plays == 0 {
             Text(tr("Aucune écoute cette année-là.")).font(.subheadline).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity).padding(.vertical, 30)
+        } else if charting {
+            charts(s)
         } else {
             numbers(s)
-            charts(s)
             rankings(s)
         }
-
-        if s.untimed > 0 {
-            Text(tr("Deezer n'a pas noté le temps de %@ écoutes : le vrai temps est plus long.", number(s.untimed)))
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        if updating {
-            HistoryExport(first: false, refresh: refresh)
-        } else {
-            Button(tr("Mettre à jour mes données")) { updating = true }.font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity)
-        }
-        Button(tr("Supprimer ces données"), role: .destructive) { confirmDelete = true }
-            .font(.subheadline).frame(maxWidth: .infinity)
-            .disabled(player.historyBusy) // un import en cours les remettrait juste après
-            .confirmationDialog(tr("Supprimer ces données ?"), isPresented: $confirmDelete, titleVisibility: .visible) {
-                Button(tr("Supprimer"), role: .destructive) {
-                    player.core?.deleteHistory()
-                    year = 0
-                    updating = false
-                    changes += 1
-                }
-            } message: {
-                Text(tr("Les écoutes sont effacées de l'iPhone, pas de Deezer."))
+        data(s)
+        VStack(alignment: .leading, spacing: 6) {
+            if s.untimed > 0 {
+                Text(tr("Deezer n'a pas noté le temps de %@ écoutes : le vrai temps est plus long.", number(s.untimed)))
             }
-        Text(tr("Calculé sur l'iPhone à partir de tes données Deezer. Une écoute compte à partir de 30 secondes."))
-            .font(.caption).foregroundStyle(.tertiary)
+            Text(tr("Calculé sur l'iPhone à partir de tes données Deezer. Une écoute compte à partir de 30 secondes."))
+        }
+        .font(.caption).foregroundStyle(.secondary)
+    }
+
+    /// Mise à jour (dépliée ou repliée au même endroit) et suppression du fichier importé.
+    private func data(_ s: HistoryStats) -> some View {
+        StatSection(tr("Tes données")) {
+            VStack(spacing: 0) {
+                Button { withAnimation(.snappy) { updating.toggle() } } label: {
+                    HStack {
+                        Label(tr("Mettre à jour mes données"), systemImage: "arrow.clockwise")
+                        Spacer()
+                        Image(systemName: "chevron.down").foregroundStyle(.secondary).rotationEffect(.degrees(updating ? 180 : 0))
+                    }
+                    .padding(14)
+                    .contentShape(Rectangle())
+                }
+                .disabled(updating && player.historyBusy) // repliée pendant l'envoi du code, elle ne le demandait plus
+                Divider()
+                Button { confirmDelete = true } label: {
+                    HStack {
+                        Label(tr("Supprimer ces données"), systemImage: "trash").foregroundStyle(.red)
+                        Spacer()
+                        Text(Self.size(s.size)).foregroundStyle(.secondary)
+                    }
+                    .padding(14)
+                    .contentShape(Rectangle())
+                }
+                .disabled(player.historyBusy) // un import en cours les remettrait juste après
+            }
+            .font(.subheadline.weight(.semibold))
+            .buttonStyle(.plain)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            if updating { HistoryExport(first: false, refresh: refresh) }
+        }
+        // Alerte au milieu de l'écran : le fichier met des jours à revenir de chez Deezer.
+        .alert(tr("Supprimer ces données ?"), isPresented: $confirmDelete) {
+            Button(tr("Annuler"), role: .cancel) {}
+            Button(tr("Supprimer"), role: .destructive) {
+                player.core?.deleteHistory()
+                year = 0
+                updating = false
+                changes += 1
+            }
+        } message: {
+            Text(tr("Les écoutes sont effacées de l'iPhone, pas de Deezer."))
+        }
+    }
+
+    private static func size(_ bytes: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 
     private func numbers(_ s: HistoryStats) -> some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-            StatTile(MonthView.duration(s.minutes), tr("d'écoute"))
-            StatTile(number(s.plays), tr("écoutes"), note: tr("%@ par jour d'écoute", number(s.plays / max(1, s.listenedDays))))
-            StatTile(number(s.artists), tr("artistes"), note: shown.year == 0 ? nil : tr("dont %@ découverts", number(s.discovered)))
-            StatTile(number(s.tracks), tr("titres différents"), note: tr("%@ albums", number(s.albums)))
-            StatTile(number(s.listenedDays), tr("jours d'écoute"), note: tr("%@ d'affilée au plus", number(s.streak)))
-            StatTile(value(s.bestDayValue), tr("Jour record"), note: Self.day(s.bestDay))
+        VStack(spacing: 12) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                StatTile(MonthView.duration(s.minutes), tr("d'écoute"))
+                StatTile(Self.precise(s.minutesPerDay), tr("par jour en moyenne"), note: tr("%@ les jours d'écoute", Self.precise(s.minutes / max(1, s.listenedDays))))
+                StatTile(number(s.plays), tr("écoutes"), note: tr("%@ par jour d'écoute", number(s.plays / max(1, s.listenedDays))))
+                StatTile(number(s.artists), tr("artistes"), note: shown.year == 0 ? nil : tr("dont %@ découverts", number(s.discovered)))
+                StatTile(number(s.tracks), tr("titres différents"), note: tr("%@ albums", number(s.albums)))
+                StatTile(number(s.listenedDays), tr("jours d'écoute"), note: tr("%@ d'affilée au plus", number(s.streak)))
+            }
+            StatTile(value(s.bestDayValue), tr("Jour record"), note: Self.day(s.bestDay)) // seule sur sa ligne : toute la largeur
         }
+    }
+
+    /// « 1 h 08 » : arrondie à l'heure, une moyenne par jour ne dirait plus rien.
+    private static func precise(_ minutes: UInt32) -> String {
+        minutes >= 60 ? "\(minutes / 60) h " + String(format: "%02d", Int(minutes % 60)) : "\(minutes) min"
     }
 
     @ViewBuilder
@@ -139,7 +210,7 @@ struct HistoryView: View {
         let formatter = Self.formatter
         if shown.year == 0 {
             if s.years.count > 1 {
-                let short = s.years.count > 7 // « 19 » au lieu de « 2019 » : tous les noms tiennent
+                let short = s.years.count > 9 // « 19 » au lieu de « 2019 » : tous les noms tiennent
                 StatSection(tr("Par année")) {
                     StatBars(values: s.byYear, names: s.years.map { String($0) }, byTime: shown.byTime) { short ? String(String(s.years[$0]).suffix(2)) : String(s.years[$0]) }
                 }
@@ -151,7 +222,7 @@ struct HistoryView: View {
             StatSection(tr("Jour par jour")) { calendar([UInt8](s.days)) }
         }
         StatSection(tr("Par heure")) {
-            StatBars(values: s.byHour, names: (0..<24).map { "\($0) h" }, byTime: shown.byTime) { $0 % 6 == 0 ? "\($0) h" : nil }
+            StatBars(values: s.byHour, names: (0..<24).map { "\($0) h – \($0 + 1) h" }, byTime: shown.byTime) { $0 % 4 == 0 ? "\($0) h" : nil }
         }
         // iOS compte à partir du dimanche, le cœur à partir du lundi.
         StatSection(tr("Par jour de la semaine")) {
@@ -181,6 +252,15 @@ struct HistoryView: View {
                     .frame(width: 31 * YearView.step + 4, height: YearView.square + 4)
                 }
             }
+            HStack(spacing: 4) {
+                Text(tr("Moins"))
+                ForEach(0..<5, id: \.self) { level in
+                    RoundedRectangle(cornerRadius: 2).fill(level == 0 ? Color.primary.opacity(0.12) : accent.opacity(Double(level) * 0.25))
+                        .frame(width: YearView.square, height: YearView.square)
+                }
+                Text(tr("Plus"))
+            }
+            .font(.caption2).foregroundStyle(.secondary).padding(.top, 8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
@@ -191,19 +271,21 @@ struct HistoryView: View {
         let lists: [(String, String, [HistoryTop])] = [("artist", tr("Artistes"), s.topArtists), ("track", tr("Titres"), s.topTracks),
                                                        ("album", tr("Albums"), s.topAlbums)]
         let (kind, _, list) = lists[ranking]
+        let lines = list.prefix(allRows ? list.count : Self.firstRows).enumerated().map { (rank: $0 + 1, item: $1, key: $1.key(kind)) }
         return StatSection(tr("Tes classements")) {
             VStack(spacing: 10) {
                 Picker(tr("Tes classements"), selection: $ranking) {
                     ForEach(lists.indices, id: \.self) { Text(lists[$0].1).tag($0) }
                 }
                 .pickerStyle(.segmented)
+                .onChange(of: ranking) { allRows = false }
                 LazyVStack(spacing: 4) {
-                    ForEach(Array(list.prefix(rows).enumerated()), id: \.element.row) { i, item in
-                        HistoryRow(rank: i + 1, kind: kind, item: item, values: both(item))
+                    ForEach(lines, id: \.key) { line in
+                        HistoryRow(rank: line.rank, kind: kind, key: line.key, item: line.item, values: both(line.item))
                     }
                 }
-                if list.count > rows {
-                    Button(tr("Voir plus")) { rows = list.count }.font(.subheadline.weight(.semibold)).padding(.top, 4)
+                if list.count > Self.firstRows {
+                    Button(allRows ? tr("Voir moins") : tr("Voir plus")) { allRows.toggle() }.font(.subheadline.weight(.semibold)).padding(.top, 4)
                 }
             }
         }
@@ -235,7 +317,7 @@ struct HistoryView: View {
     }
 }
 
-/// Barres d'un graphique ; un appui sur une barre affiche son nom et sa valeur.
+/// Barres d'un graphique. Au-dessus, la plus haute en toutes lettres ; un appui sur une autre affiche la sienne.
 private struct StatBars: View {
     let values: [UInt32]
     /// Nom complet de chaque barre.
@@ -247,14 +329,13 @@ private struct StatBars: View {
 
     var body: some View {
         let chosen = picked.flatMap { Int($0) }.flatMap { values.indices.contains($0) ? $0 : nil }
+        let best = values.indices.max { values[$0] < values[$1] } ?? 0
         VStack(alignment: .leading, spacing: 8) {
-            // Place toujours gardée : le graphique ne bouge pas à l'appui.
-            Text(chosen.map { "\(names[$0]) · \(byTime ? MonthView.duration(values[$0]) : number(values[$0]))" } ?? " ")
-                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(chosen.map(label) ?? tr("Le plus : %@", label(best))).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
             Chart(Array(values.enumerated()), id: \.offset) { i, v in
                 BarMark(x: .value("", String(i)), y: .value("", byTime ? Double(v) / 60 : Double(v)))
                     .foregroundStyle(Theme.accent)
-                    .opacity(chosen == nil || chosen == i ? 1 : 0.4)
+                    .opacity((chosen ?? best) == i ? 1 : 0.45)
                     .cornerRadius(3)
             }
             .chartXSelection(value: $picked)
@@ -263,17 +344,35 @@ private struct StatBars: View {
                     AxisValueLabel(collisionResolution: .disabled) { Text(mark.as(String.self).flatMap { Int($0) }.flatMap { axis($0) } ?? "") }
                 }
             }
-            .chartYAxis { AxisMarks(values: .automatic(desiredCount: 3)) }
+            .chartYAxis {
+                AxisMarks(values: .automatic(desiredCount: 3)) { mark in
+                    AxisGridLine()
+                    AxisValueLabel { Text(mark.as(Double.self).map(axisValue) ?? "") }
+                }
+            }
             .frame(height: 150)
         }
         .padding(14)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
+
+    /// « 2024 · 792 h », ou « 2024 · 17 351 écoutes ».
+    private func label(_ i: Int) -> String {
+        let v = values[i]
+        if byTime { return names[i] + " · " + MonthView.duration(v) }
+        return names[i] + " · " + (v > 1 ? tr("%@ écoutes", number(v)) : tr("%@ écoute", number(v)))
+    }
+
+    /// « 600 h », ou « 12 000 » écoutes.
+    private func axisValue(_ v: Double) -> String {
+        v.formatted(.number.precision(.fractionLength(0...1)).locale(LanguageStore.shared.locale)) + (byTime ? " h" : "")
+    }
 }
 
 private extension HistoryTop {
-    /// Sa ligne : un autre à la même place en a une neuve, sans l'image d'avant.
-    var row: String { "\(title)|\(artist)" }
+    /// Sa ligne : un autre à la même place en a une neuve, sans l'image d'avant. Un titre a aussi son code : « Intro » de deux
+    /// albums du même artiste sont deux lignes.
+    func key(_ kind: String) -> String { "\(kind)|\(title)|\(artist)" + (kind == "track" ? "|\(isrc)" : "") }
 }
 
 /// Ligne d'un classement. Son image et sa page sont demandées quand elle s'affiche, une seule fois par lancement.
@@ -282,14 +381,13 @@ private struct HistoryRow: View {
     @Environment(\.openRoute) private var openRoute
     let rank: Int
     let kind: String
+    let key: String
     let item: HistoryTop
     let values: [String]
     @State private var link: HistoryLink?
 
     /// Déjà cherchées ; `nil` gardé : rien de sûr chez Deezer.
     @MainActor private static var known: [String: HistoryLink?] = [:]
-
-    private var key: String { "\(kind)|\(item.row)" }
 
     var body: some View {
         Button {
