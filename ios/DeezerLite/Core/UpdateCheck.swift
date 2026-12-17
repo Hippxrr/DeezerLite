@@ -12,9 +12,9 @@ final class UpdateCheck {
     /// Page de la dernière version.
     static let page = URL(string: "https://github.com/Hippxrr/DeezerLite/releases/latest")!
     private static let api = URL(string: "https://api.github.com/repos/Hippxrr/DeezerLite/releases/latest")!
-    /// Heure de la prochaine demande automatique. Par version installée : après une mise à jour, les 5 jours du rappel ne
-    /// retardent pas l'annonce de la suivante.
-    private static var nextKey: String { "updateCheckNext-\(current)" }
+    /// Dernière version dont la fenêtre a été fermée, et quand la rappeler. Avant, les 5 jours d'attente bloquaient la vérification elle-même :
+    /// une version sortie entre-temps n'était pas annoncée.
+    private static let toldKey = "updateTold", remindKey = "updateRemindAt"
     /// Session éphémère : ni cookie ni cache gardés sur le téléphone.
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -36,32 +36,37 @@ final class UpdateCheck {
     private(set) var notes = ""
     /// Son IPA, téléchargée par Safari ; sa page si la release n'en a pas.
     private(set) var download: URL = UpdateCheck.page
-    /// Version annoncée par la fenêtre du milieu de l'écran (vérification automatique), jusqu'à sa fermeture.
-    var announced: String?
+    /// Version annoncée par la fenêtre du milieu de l'écran (vérification automatique), jusqu'à sa fermeture : les
+    /// 5 jours partent de là. App quittée sans y répondre (fenêtre cachée sous le grand lecteur…) : elle revient au lancement.
+    var announced: String? {
+        didSet {
+            guard announced == nil, let version = oldValue else { return }
+            UserDefaults.standard.set(version, forKey: Self.toldKey)
+            UserDefaults.standard.set(Date().timeIntervalSince1970 + 5 * 86_400, forKey: Self.remindKey)
+        }
+    }
     /// Heure de la dernière réponse : un nouvel appui juste après la redonne sans redemander. GitHub refuse au-delà de 60
     /// demandes par heure.
     @ObservationIgnored private var answeredAt: Date?
+    /// Prochaine demande automatique. Pas enregistrée : chaque lancement vérifie.
+    @ObservationIgnored private var nextCheck = Date.distantPast
 
-    /// App ouverte à l'écran : une fois par jour au plus, si le réglage est allumé. Version annoncée et pas installée : rappel
-    /// dans 5 jours, à chaque fois. Avant, une version ne s'annonçait qu'une fois.
-    func daily() {
+    /// App ouverte à l'écran, si le réglage est allumé : à chaque lancement, puis au retour dans l'app toutes les 6 h au plus.
+    /// Fenêtre fermée sans installer : rappel 5 jours après, à chaque fois ; une version plus récente est annoncée tout de suite.
+    func automatic() {
         let defaults = UserDefaults.standard
         guard defaults.object(forKey: Self.autoKey) as? Bool ?? true, state != .checking,
               UIApplication.shared.applicationState != .background, // lancée par CarPlay ou l'audio : pas maintenant
-              Date().timeIntervalSince1970 >= defaults.double(forKey: Self.nextKey) else { return }
+              Date() >= nextCheck else { return }
         Task {
             let found = await check()
             // Recherche à la main déjà en cours : elle répond seule, le prochain retour dans l'app redemandera.
             guard found != .checking else { return }
-            let wait: TimeInterval
-            switch found {
-            case .newer(let version):
-                announced = version
-                wait = 5 * 86_400
-            case .failed: wait = 3_600 // hors ligne… : nouvel essai dans une heure plutôt que le lendemain
-            default: wait = 86_400
-            }
-            defaults.set(Date().timeIntervalSince1970 + wait, forKey: Self.nextKey)
+            let now = Date()
+            nextCheck = now.addingTimeInterval(found == .failed ? 600 : 6 * 3_600) // hors ligne… : nouvel essai après 10 minutes
+            guard case .newer(let version) = found, defaults.string(forKey: Self.toldKey) != version
+                    || now.timeIntervalSince1970 >= defaults.double(forKey: Self.remindKey) else { return }
+            announced = version
         }
     }
 
@@ -71,13 +76,15 @@ final class UpdateCheck {
     func check() async -> State {
         if state == .checking { return state }
         if let at = answeredAt, Date().timeIntervalSince(at) < (state == .failed ? 10 : 60) { return state }
+        let before = state
         state = .checking
         let (found, text, ipa) = await Self.fetch()
         if case .newer = found {
             notes = text
             download = ipa ?? Self.page
         }
-        state = found
+        // Sans réponse : une version déjà trouvée reste affichée dans les Réglages.
+        if found == .failed, case .newer = before { state = before } else { state = found }
         answeredAt = Date()
         return state
     }
@@ -138,8 +145,8 @@ struct UpdateNotice: ViewModifier {
     func body(content: Content) -> some View {
         let check = UpdateCheck.shared
         content
-            .onChange(of: phase) { _, now in if now == .active { check.daily() } }
-            .task { check.daily() } // au lancement, l'app peut déjà être active
+            .onChange(of: phase) { _, now in if now == .active { check.automatic() } }
+            .task { check.automatic() } // au lancement, l'app peut déjà être active
             .overlay {
                 if let version = check.announced {
                     ZStack {

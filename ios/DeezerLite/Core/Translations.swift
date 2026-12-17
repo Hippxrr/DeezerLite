@@ -338,7 +338,7 @@ enum Translations {
         "Réglages": ("Settings", "Ajustes"),
         "Mises à jour": ("Updates", "Actualizaciones"),
         "Vérifier automatiquement": ("Check automatically", "Comprobar automáticamente"),
-        "Une fois par jour, auprès de GitHub": ("Once a day, with GitHub", "Una vez al día, con GitHub"),
+        "À l'ouverture de l'app, auprès de GitHub": ("When the app opens, with GitHub", "Al abrir la app, con GitHub"),
         "Rechercher les mises à jour": ("Check for updates", "Buscar actualizaciones"),
         "Deezer Lite %@ disponible": ("Deezer Lite %@ available", "Deezer Lite %@ disponible"),
         "Mise à jour disponible": ("Update available", "Actualización disponible"),

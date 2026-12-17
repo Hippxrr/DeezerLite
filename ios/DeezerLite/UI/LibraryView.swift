@@ -528,11 +528,11 @@ struct SettingsView: View {
         updates
     }
 
-    /// Nouvelle version sur GitHub : cherchée seule une fois par jour (si allumé), ou à la demande.
+    /// Nouvelle version sur GitHub : cherchée seule à l'ouverture de l'app (si allumé), ou à la demande.
     private var updates: some View {
         let check = UpdateCheck.shared
         return group(tr("Mises à jour")) {
-            toggle("bell.badge", tr("Vérifier automatiquement"), $autoUpdateCheck, detail: tr("Une fois par jour, auprès de GitHub"))
+            toggle("bell.badge", tr("Vérifier automatiquement"), $autoUpdateCheck, detail: tr("À l'ouverture de l'app, auprès de GitHub"))
             divider
             if let version = check.newer {
                 Button { openURL(UpdateCheck.page) } label: {
