@@ -252,9 +252,8 @@ keychain, on this device only.
   optional Genius lyrics fallback is turned on or you pick Genius for a track, the podcast's own host when an episode is played or downloaded, and
   shazam.com when you identify a song: the recording stays on the phone, only its acoustic fingerprint is sent (no
   account, cookie, location, time or device details), 3 times at most per listen. The microphone is only on while that
-  window listens. The update check asks GitHub for the latest release, nothing more: when the app starts, then
-  every 6 hours at most when you come back to it (it can be turned off in Settings), or when you tap "Check for
-  updates" (once a minute at most).
+  window listens. The update check asks GitHub for the latest release, nothing more: once when the app
+  starts (it can be turned off in Settings), or when you tap "Check for updates" (once a minute at most).
 - **The only usage data sent to Deezer is listen reports** (which track, how long it was played, in which format,
   and when). They are what feeds your Deezer history and your official monthly and yearly stats.
 - **Everything else is either content or your own actions**: requests needed to show the catalog, search and your

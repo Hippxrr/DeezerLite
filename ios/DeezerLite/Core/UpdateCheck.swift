@@ -48,24 +48,20 @@ final class UpdateCheck {
     /// Heure de la dernière réponse : un nouvel appui juste après la redonne sans redemander. GitHub refuse au-delà de 60
     /// demandes par heure.
     @ObservationIgnored private var answeredAt: Date?
-    /// Prochaine demande automatique. Pas enregistrée : chaque lancement vérifie.
-    @ObservationIgnored private var nextCheck = Date.distantPast
+    /// Vérification automatique déjà faite depuis le lancement.
+    @ObservationIgnored private var checked = false
 
-    /// App ouverte à l'écran, si le réglage est allumé : à chaque lancement, puis au retour dans l'app toutes les 6 h au plus.
+    /// Première ouverture à l'écran après le lancement, si le réglage est allumé ; rien au retour d'une app restée en fond.
     /// Fenêtre fermée sans installer : rappel 5 jours après, à chaque fois ; une version plus récente est annoncée tout de suite.
     func automatic() {
         let defaults = UserDefaults.standard
         guard defaults.object(forKey: Self.autoKey) as? Bool ?? true, state != .checking,
               UIApplication.shared.applicationState != .background, // lancée par CarPlay ou l'audio : pas maintenant
-              Date() >= nextCheck else { return }
+              !checked else { return }
+        checked = true
         Task {
-            let found = await check()
-            // Recherche à la main déjà en cours : elle répond seule, le prochain retour dans l'app redemandera.
-            guard found != .checking else { return }
-            let now = Date()
-            nextCheck = now.addingTimeInterval(found == .failed ? 600 : 6 * 3_600) // hors ligne… : nouvel essai après 10 minutes
-            guard case .newer(let version) = found, defaults.string(forKey: Self.toldKey) != version
-                    || now.timeIntervalSince1970 >= defaults.double(forKey: Self.remindKey) else { return }
+            guard case .newer(let version) = await check(), defaults.string(forKey: Self.toldKey) != version
+                    || Date().timeIntervalSince1970 >= defaults.double(forKey: Self.remindKey) else { return }
             announced = version
         }
     }
@@ -76,15 +72,13 @@ final class UpdateCheck {
     func check() async -> State {
         if state == .checking { return state }
         if let at = answeredAt, Date().timeIntervalSince(at) < (state == .failed ? 10 : 60) { return state }
-        let before = state
         state = .checking
         let (found, text, ipa) = await Self.fetch()
         if case .newer = found {
             notes = text
             download = ipa ?? Self.page
         }
-        // Sans réponse : une version déjà trouvée reste affichée dans les Réglages.
-        if found == .failed, case .newer = before { state = before } else { state = found }
+        state = found
         answeredAt = Date()
         return state
     }
@@ -136,7 +130,7 @@ final class UpdateCheck {
     }
 }
 
-/// Vérification automatique (lancement, retour dans l'app), et sa fenêtre au milieu de l'écran quand une version sort :
+/// Vérification automatique au lancement, et sa fenêtre au milieu de l'écran quand une version sort :
 /// version installée → nouvelle, ses nouveautés (à faire défiler), et le téléchargement de son IPA.
 struct UpdateNotice: ViewModifier {
     @Environment(\.scenePhase) private var phase
@@ -146,7 +140,7 @@ struct UpdateNotice: ViewModifier {
         let check = UpdateCheck.shared
         content
             .onChange(of: phase) { _, now in if now == .active { check.automatic() } }
-            .task { check.automatic() } // au lancement, l'app peut déjà être active
+            .task { check.automatic() } // au lancement, l'app peut déjà être active ; lancée en fond, elle vérifie à son premier affichage
             .overlay {
                 if let version = check.announced {
                     ZStack {
