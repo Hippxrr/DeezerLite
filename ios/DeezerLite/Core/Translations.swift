@@ -22,6 +22,7 @@ enum Translations {
         "Titre indisponible sur Deezer, passage au suivant": ("Track unavailable on Deezer, playing the next one", "Canción no disponible en Deezer, se pasa a la siguiente"),
         "Deezer a refusé ce titre": ("Deezer refused this track", "Deezer rechazó esta canción"),
         "Deezer a refusé": ("Deezer refused", "Deezer rechazó la petición"),
+        "Deezer refuse l'accès pour le moment.": ("Deezer is denying access for now.", "Deezer deniega el acceso por ahora."),
         "Deezer a refusé la modification": ("Deezer refused the change", "Deezer rechazó el cambio"),
         "Deezer a refusé la nouvelle pochette": ("Deezer refused the new cover", "Deezer rechazó la nueva portada"),
         "Deezer n'a pas confirmé le changement de pochette": ("Deezer didn't confirm the cover change", "Deezer no confirmó el cambio de portada"),

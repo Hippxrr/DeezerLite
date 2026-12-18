@@ -3758,6 +3758,8 @@ final class Player {
 
     func describe(_ error: Error) -> String {
         switch error as? CoreError {
+        // Refus de Deezer (playlist bloquée un moment…) : avant, sa réponse brute s'affichait, en anglais et avec les numéros.
+        case .Api(let m) where m.contains("PERMISSION_ERROR"): return tr("Deezer refuse l'accès pour le moment.")
         case .Api(let m): return trCore(m) // messages du cœur, en français
         // Détail du système (souvent en anglais) précédé d'un texte traduit : avant, le texte brut du cœur s'affichait seul.
         case .Keychain(let m): return tr("Trousseau de l'iPhone inaccessible : %@", m)
