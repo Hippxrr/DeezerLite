@@ -108,7 +108,7 @@ private struct RecognizeView: View {
             message("exclamationmark.triangle", tr("Impossible de reconnaître"), text)
         case .denied:
             VStack(spacing: 20) {
-                label("mic.slash", tr("Micro non autorisé"), tr("Autorise le micro pour Deezer Lite dans les réglages de l'iPhone."))
+                label("mic.slash", tr("Micro non autorisé"), tr("Autorise le micro pour Deezer dans les réglages de l'iPhone."))
                 Button(tr("Ouvrir les réglages")) {
                     if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                 }

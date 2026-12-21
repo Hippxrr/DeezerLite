@@ -31,6 +31,8 @@ struct YearView: View {
     @State private var phase = Phase.loading
     /// Profil des données affichées : un autre profil ne voit pas le récap du précédent pendant le chargement.
     @State private var epoch = -1
+    /// Dernier récap chargé (voir la tâche plus bas).
+    @State private var loaded: (key: String, at: Date)?
     /// Classement affiché : artistes, titres ou albums.
     @State private var ranking = 0
 
@@ -52,7 +54,15 @@ struct YearView: View {
             }
         }
         // Rechargé au changement de profil (chaque profil a son récap), de langue (textes de Deezer) et à l'actualisation.
-        .task(id: "\(player.profileEpoch)-\(lang)-\(refresh)") { await load(lang) }
+        .task(id: "\(player.profileEpoch)-\(lang)-\(refresh)") {
+            // Retour sur la page (d'un artiste, d'un album) : déjà affiché, rien n'est redemandé pendant une heure.
+            let key = "\(player.profileEpoch)-\(lang)-\(refresh)"
+            if let loaded, loaded.key == key, stats != nil, Date().timeIntervalSince(loaded.at) < 3600 {
+                phase = .ready
+                return
+            }
+            await load(lang)
+        }
     }
 
     private func load(_ lang: String) async {
@@ -66,6 +76,7 @@ struct YearView: View {
             let s = try await core.yearStats(lang: lang)
             guard !Task.isCancelled else { return }
             stats = s
+            loaded = ("\(player.profileEpoch)-\(lang)-\(refresh)", Date())
             phase = s == nil ? .empty : .ready
         } catch {
             guard !Task.isCancelled else { return }

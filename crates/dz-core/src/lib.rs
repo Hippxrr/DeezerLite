@@ -1237,8 +1237,9 @@ impl Actor {
         if before.as_deref() == Some(now.artist.as_str()) {
             return; // rien de nouveau
         }
-        // Titre affiché en ce moment : le lecteur, la barre et la zone de lecture du système se mettent à jour.
-        if self.engine.shared.current_id.load(Ordering::Relaxed) == id || self.queue.get(self.index) == Some(&id) {
+        // Titre affiché en ce moment : le lecteur, la barre et la zone de lecture du système se mettent à jour. Celui de la file,
+        // pas celui qu'on entend encore : avant, l'ancien titre revenait à l'écran pendant le chargement du suivant.
+        if self.queue.get(self.index) == Some(&id) {
             if let Ok(mut s) = self.snap.lock() {
                 s.current = Some(now.clone());
             }
@@ -1502,9 +1503,18 @@ impl Actor {
 
     /// Annule tous les flux réseau confiés au moteur (voir `streams`).
     fn cancel_streams(&mut self) {
+        self.opening = None;
         for (_, c) in self.streams.drain(..) {
             c.cancel();
         }
+    }
+
+    /// Le titre demandé, `id`, n'a pas pu être chargé : l'ancien est arrêté. Sa fin, peut-être déjà annoncée par le moteur, est
+    /// ignorée comme pendant un chargement (voir `loading`). Avant, elle faisait avancer la file : le titre demandé était sauté.
+    fn stop_for(&mut self, id: i64) {
+        self.engine.stop();
+        self.cancel_streams();
+        self.loading = Some(id);
     }
 
     /// Joue le titre `index` de la file. S'il est déjà préparé (à partir de 80 % du titre en cours), le moteur passe
@@ -1520,6 +1530,15 @@ impl Actor {
                 let _ = self.events.send(CoreEvent::Track(info));
                 self.opening = id; // un 2e « suivant » aussitôt après ne le recharge pas (voir `PlayerCmd::Next`)
                 self.engine.skip_next();
+                // Titre quitté encore en téléchargement sur un réseau figé : le moteur l'attendait, sourd à ce saut (jusqu'à
+                // 50 s) alors que le suivant était prêt. Annulé après l'envoi du saut : le moteur le trouve en se réveillant.
+                self.streams.retain(|(s, c)| {
+                    let keep = Some(*s) == id;
+                    if !keep {
+                        c.cancel();
+                    }
+                    keep
+                });
             }
             _ => self.play_current().await,
         }
@@ -1628,12 +1647,12 @@ impl Actor {
                     if let Some(info) = self.infos.get(&id) {
                         let _ = self.events.send(CoreEvent::TrackUpdated(info.clone()));
                     }
-                    self.engine.stop();
+                    self.stop_for(id);
                 } else if playing != id {
                     // Le titre qui jouait n'est plus dans la file (autre album, recherche…) : il est arrêté, l'interface
                     // montre le titre demandé en pause, et un appui sur lecture le retente (moteur vide, voir `Resume`).
                     // Avant, l'ancien son continuait derrière la pochette du titre qui ne s'était pas lancé.
-                    self.engine.stop();
+                    self.stop_for(id);
                     let _ = self.events.send(CoreEvent::Stopped);
                     // Titres sautés : l'interface ne connaît pas celui-ci.
                     if let Some(info) = self.infos.get(&id).filter(|_| self.skipped > 0) {
@@ -1733,6 +1752,11 @@ impl Actor {
     }
 
     async fn on_engine(&mut self, ev: EngineEvent) {
+        // Titre confié au moteur qui n'a pas pu s'ouvrir (0 : aucune sortie audio) : un appui sur lecture le retente. Avant, lu
+        // dans `StateChanged`, l'échec d'un titre déjà remplacé comptait aussi : son remplaçant était chargé deux fois.
+        if matches!(&ev, EngineEvent::Error { id, .. } if *id == 0 || self.opening == Some(*id)) {
+            self.opening = None;
+        }
         match ev {
             EngineEvent::TrackStarted { id } => {
                 if self.opening == Some(id) {
@@ -1796,15 +1820,12 @@ impl Actor {
                     let _ = self.events.send(CoreEvent::Stopped);
                 }
             }
-            // La boucle notifie `changed` après chaque événement. Moteur vide : le titre confié n'a pas pu s'ouvrir.
-            EngineEvent::StateChanged => {
-                if self.engine.shared.idle.load(Ordering::Relaxed) {
-                    self.opening = None;
-                }
-            }
+            EngineEvent::StateChanged => {} // la boucle notifie `changed` après chaque événement
             // Le titre préparé n'était plus disponible dans le moteur : chargement normal du titre demandé.
             // Saut dans un titre déjà entièrement décodé (sa dernière demi-seconde, ou suivant déjà enchaîné) : le moteur l'a
             // arrêté, il est rechargé à la position voulue (même écoute). Avant, le saut était ignoré.
+            // En pause : la reprise le recharge (voir `Resume`).
+            EngineEvent::SeekFailed { .. } if self.engine.shared.paused.load(Ordering::Relaxed) => self.opening = None,
             EngineEvent::SeekFailed { ms } => {
                 if self.queue.get(self.index).is_some() {
                     self.reload_id = self.queue.get(self.index).copied();
@@ -2029,7 +2050,10 @@ mod tests {
         a.on_cmd(PlayerCmd::Next).await;
         assert!(!tried(), "le moteur ouvre déjà ce titre");
         a.engine.shared.idle.store(true, Ordering::Relaxed);
-        a.on_engine(EngineEvent::StateChanged).await;
+        a.on_engine(EngineEvent::Error { id: -9, msg: dz_stream::CANCELLED.into() }).await; // titre remplacé avant
+        a.on_cmd(PlayerCmd::Resume).await;
+        assert!(!tried(), "l'échec d'un autre titre ne compte pas");
+        a.on_engine(EngineEvent::Error { id: -400, msg: dz_stream::CANCELLED.into() }).await;
         a.on_cmd(PlayerCmd::Resume).await;
         assert!(tried(), "ouverture ratée : un appui le retente");
         a.engine.shared.current_id.store(-5, Ordering::Relaxed); // l'ancien titre
@@ -2057,6 +2081,40 @@ mod tests {
         a.loading = Some(-10);
         a.on_engine(EngineEvent::Finished { id: -5 }).await;
         assert_eq!((a.index, a.loading), (0, Some(-10)));
+        // Ancien titre sorti de la file pendant qu'il jouait (retiré, « Lire à partir de ») : à sa fin, la suite s'enchaîne.
+        a.loading = None;
+        a.on_engine(EngineEvent::Finished { id: -5 }).await;
+        assert_eq!(a.index, 1);
+    }
+
+    /// Artistes complets de l'ancien titre, reçus pendant le chargement du suivant : son nom ne revient pas à l'écran.
+    #[tokio::test]
+    async fn late_artists_of_the_old_track_do_not_bring_it_back() {
+        let mut a = actor(vec![-1, -2], 1);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        a.events = tx;
+        a.seed_infos(vec![track(-1), track(-2)]);
+        a.engine.shared.current_id.store(-1, Ordering::Relaxed); // encore entendu
+        for (id, shown) in [(-1, false), (-2, true)] {
+            a.apply_enrich(TrackInfo { artist: "A, B".into(), full_artists: true, ..track(id) });
+            assert_eq!(std::iter::from_fn(|| rx.try_recv().ok()).any(|e| matches!(e, CoreEvent::TrackUpdated(_))), shown);
+        }
+    }
+
+    /// « Suivant » vers un titre déjà prêt, réseau figé sur le titre en cours : son téléchargement est annulé, pas celui du suivant.
+    #[tokio::test]
+    async fn skipping_to_a_ready_track_cancels_the_one_left() {
+        let mut a = actor(vec![-1, -2], 0);
+        a.seed_infos(vec![track(-1), track(-2)]);
+        let open = |a: &Actor| StreamReader::spawn(&Handle::current(), a.api.http().clone(), "http://127.0.0.1:9/x".into(), Arc::new(Passthrough));
+        let (left, ready) = (open(&a), open(&a));
+        a.streams = vec![(-1, left.cancel_handle()), (-2, ready.cancel_handle())];
+        (a.prefetched, a.prefetched_idx) = (Some(-2), Some(1));
+        a.on_cmd(PlayerCmd::QueuePlay { index: 1, id: -2 }).await;
+        assert_eq!(a.streams.iter().map(|s| s.0).collect::<Vec<_>>(), [-2]);
+        let mut left = left;
+        let e = tokio::task::spawn_blocking(move || std::io::Read::read(&mut left, &mut [0; 4]).unwrap_err()).await.unwrap();
+        assert_eq!(e.to_string(), dz_stream::CANCELLED);
     }
 
     /// Flow : marqué avant le chargement de son premier titre (abandonné par « suivant », il reste un Flow), et de nouveau
@@ -2226,6 +2284,21 @@ mod tests {
         assert_eq!(skips(&mut a).await.1, 1);
     }
 
+    /// Saut raté sur réseau coupé : en pause, rien n'est rechargé avant l'appui sur lecture.
+    #[tokio::test]
+    async fn a_failed_seek_reloads_only_when_playing() {
+        let mut a = actor(vec![-400], 0);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        a.events = tx;
+        a.opening = Some(-400);
+        for paused in [true, false] {
+            a.engine.shared.paused.store(paused, Ordering::Relaxed);
+            a.on_engine(EngineEvent::SeekFailed { ms: 5000 }).await;
+            assert_eq!(a.opening, None);
+            assert_eq!(rx.try_recv().is_err(), paused, "rechargé seulement en lecture");
+        }
+    }
+
     /// Réseau coupé à la fin d'un titre : la file reste sur le suivant, pas sur celui qui vient de finir.
     #[tokio::test]
     async fn a_failed_next_track_does_not_go_back_to_a_finished_one() {
@@ -2241,6 +2314,9 @@ mod tests {
         // La fin de l'ancien d'abord, puis le titre demandé : l'interface l'affiche, en pause.
         let seen: Vec<CoreEvent> = std::iter::from_fn(|| rx.try_recv().ok()).filter(|e| !matches!(e, CoreEvent::Error(_))).collect();
         assert!(matches!(&seen[..], [CoreEvent::Stopped, CoreEvent::QueueIndex(1), CoreEvent::TrackUpdated(t)] if t.id == -200), "{seen:?}");
+        // Cette fin, relue après l'échec du titre demandé : il n'est pas sauté.
+        a.on_engine(EngineEvent::Finished { id: -100 }).await;
+        assert_eq!(a.index, 1);
     }
 
     /// « Lire ensuite » en aléatoire : toujours juste après le titre en cours une fois l'aléatoire coupé.

@@ -67,6 +67,8 @@ struct SearchView: View {
     /// Dernières recherches (10 min) : une lettre effacée ou une recherche de l'historique s'affiche tout de suite, sans rien
     /// redemander à Deezer.
     @State private var kept: [String: (at: Date, found: SearchResults)] = [:]
+    /// Recherche récente qui vient d'être touchée (voir `run`).
+    @State private var tapped: String?
     /// Clavier ouvert sur le champ de recherche.
     @FocusState private var typing: Bool
     /// Recherche en cours de saisie : titre replié et « Annuler » visible, du premier appui sur le champ jusqu'à « Annuler ».
@@ -164,7 +166,11 @@ struct SearchView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             // Résultats au fil de la frappe : la recherche part 300 ms après la dernière lettre (pas une requête par lettre).
-            .onChange(of: query) { _, _ in run(after: .milliseconds(300)) }
+            // Recherche récente touchée : tout de suite, rien n'est en train d'être tapé.
+            .onChange(of: query) { _, q in
+                run(after: q == tapped ? .zero : .milliseconds(300))
+                tapped = nil
+            }
             .onChange(of: focusRequest) {
                 typing = true
                 // Une page était ouverte par-dessus : le champ n'est atteignable qu'une fois revenu à la recherche.
@@ -180,7 +186,10 @@ struct SearchView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 if query.trimmingCharacters(in: .whitespaces).isEmpty {
-                    HistoryList { query = $0 }
+                    HistoryList {
+                        tapped = $0
+                        query = $0
+                    }
                 } else if failed {
                     VStack(spacing: 12) {
                         Label(tr("Recherche impossible pour l'instant. Vérifie ta connexion."), systemImage: "wifi.exclamationmark")

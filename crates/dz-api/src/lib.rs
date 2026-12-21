@@ -580,7 +580,11 @@ impl DeezerClient {
         let _g = self.refresh_lock.lock().await;
         let before = self.wanted_profile();
         self.set_profile(Some(id));
-        let session = match self.open_session().await {
+        let opened = self.open_session().await;
+        // Titres aimés en cours de chargement : leur suite vient de l'autre profil. Avant, une liste de plus de 2 000 titres,
+        // coupée là, était gardée 5 min pour complète (cœurs et téléchargements manquants en revenant sur le profil).
+        self.loved_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let session = match opened {
             Ok(s) => s,
             Err(e) => {
                 // Coupure réseau pendant le changement : le profil d'avant reste celui à rouvrir (sinon une
@@ -741,6 +745,9 @@ impl DeezerClient {
     /// l'erreur « session à rouvrir » garde l'écoute pour le bon profil. Avant, l'essai suivant partait sur la session du
     /// nouveau profil : une écoute faite sur A pouvait être comptée chez B.
     pub async fn gw_as<T: DeserializeOwned + 'static>(&self, method: &str, body: &Value, user: u64) -> Result<T> {
+        // Session impossible à ouvrir ou à renouveler (réseau faible après une veille) : rien n'est parti, l'écoute est gardée.
+        // Avant, cette erreur passait pour la réponse de Deezer à l'écoute, et elle était effacée sans avoir été comptée.
+        let unsent = |e| if user != 0 && !matches!(e, DeezerError::InvalidArl) { DeezerError::SessionExpired } else { e };
         let write = Self::is_write(method);
         let mut refreshed = false;
         // 3 essais, plus un après le renouvellement du jeton s'il arrive au dernier.
@@ -748,7 +755,7 @@ impl DeezerClient {
             if attempt == 3 && !refreshed {
                 break;
             }
-            let session = self.ensure_session().await?;
+            let session = self.ensure_session().await.map_err(unsent)?;
             if user != 0 && session.user_id != user {
                 return Err(DeezerError::SessionExpired);
             }
@@ -800,7 +807,7 @@ impl DeezerClient {
                 // Jeton CSRF périmé (typiquement après une longue veille) : on renouvelle la session une fois.
                 Some(e) if !refreshed && is_token_error(&e) => {
                     refreshed = true;
-                    self.refresh_if_stale(&token).await?;
+                    self.refresh_if_stale(&token).await.map_err(unsent)?;
                 }
                 Some(e) => return Err(DeezerError::Gateway(e)),
             }

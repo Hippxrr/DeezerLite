@@ -1080,6 +1080,8 @@ impl DeezerClient {
     /// ~0,3 s en parallèle). Le résultat est gardé 5 minutes ; liker/déliker l'invalide.
     pub async fn loved_tracks(&self) -> Result<Vec<TrackInfo>> {
         const TTL: std::time::Duration = std::time::Duration::from_secs(300);
+        // Lue avant le profil : un changement de profil dès maintenant se voit à la fin (voir `switch_profile`).
+        let gen = self.loved_gen.load(std::sync::atomic::Ordering::Relaxed);
         let uid = self.user_id().await?;
         let cached = || {
             let g = self.loved_cache.lock().ok()?;
@@ -1097,7 +1099,6 @@ impl DeezerClient {
             self.apply_cover_fixes(&mut v);
             return Ok(v);
         }
-        let gen = self.loved_gen.load(std::sync::atomic::Ordering::Relaxed);
         let (mut fresh, complete, read_at) = self.fetch_loved(uid).await?;
         if let Some(read_at) = read_at {
             self.keep_loved(uid, read_at, fresh.clone(), gen);

@@ -330,7 +330,7 @@ final class Player {
         downloadTracks = nextTracks
         downloadStates = nextStates
         syncDownloadRows(accepted.map(\.id))
-        showToast(accepted.isEmpty ? tr("Déjà en cours") : accepted.count == 1 ? tr("1 titre à mettre à jour") : tr("%@ titres à mettre à jour", "\(accepted.count)"))
+        showToast(accepted.isEmpty ? tr("Déjà en cours") : accepted.count == 1 ? tr("1 titre à mettre à jour") : tr("%@ titres à mettre à jour", number(accepted.count)))
     }
 
     /// Deezer n'a pas la qualité `wanted` (« FLAC »…) pour ce titre : il n'est plus proposé pour elle (sinon, redemandé à
@@ -470,7 +470,7 @@ final class Player {
             guard kind != "loved" || (gen == self.profileGeneration && !self.switchingProfile) else { return } // voir `addDownloadedTrack`
             do {
                 let removed = try await Task.detached(priority: .userInitiated) {
-                    try trackIds.flatMap { try core.removeDownloadTrackFromCollection(kind: kind, id: did, trackId: $0) }
+                    try core.removeDownloadTracksFromCollection(kind: kind, id: did, trackIds: trackIds)
                 }.value
                 if !removed.isEmpty { BackgroundDownloadManager.shared.cancelLeftCollection(removed) }
                 await self.refreshDownloadsInBackground()
@@ -516,11 +516,11 @@ final class Player {
         case .mp3Low: 16_000
         }
         let bytes = Int64(Double(missing.reduce(0) { $0 + Int($1.durationS) }) * perSecond)
-        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        let size = fileSize(bytes)
         var text = missing.count == 1 ? tr("1 titre à télécharger, environ %@.", size)
-            : tr("%@ titres à télécharger, environ %@.", "\(missing.count)", size)
+            : tr("%@ titres à télécharger, environ %@.", number(missing.count), size)
         if have > 0 {
-            text += " " + (have == 1 ? tr("1 titre déjà sur ce téléphone.") : tr("%@ titres déjà sur ce téléphone.", "\(have)"))
+            text += " " + (have == 1 ? tr("1 titre déjà sur ce téléphone.") : tr("%@ titres déjà sur ce téléphone.", number(have)))
         }
         return text
     }
@@ -1366,7 +1366,12 @@ final class Player {
     }
 
     /// Dernière écoute retrouvée au lancement, pas encore relancée (voir `LastSession`) : le premier appui la reprend.
-    @ObservationIgnored private var pendingRestore: LastSession?
+    @ObservationIgnored private var pendingRestore: LastSession? {
+        didSet { if let pendingRestore { unsentSession = pendingRestore } }
+    }
+    /// La même, gardée jusqu'à ce que le cœur ait vraiment une file. Avant, « suivant » pendant la reprise (réseau lent) visait
+    /// une file encore vide et annulait la reprise : titre affiché, aucun son, et plus rien ne répondait.
+    @ObservationIgnored private var unsentSession: LastSession?
     /// Sortie audio arrêtée par iOS (appel, redémarrage du service audio) : à rouvrir au prochain appui sur lecture.
     @ObservationIgnored private var needsReopen = false
 
@@ -1615,10 +1620,12 @@ final class Player {
     private func restoreLastSession(_ last: LastSession, index: Int, position: UInt64) {
         guard let core, queue.indices.contains(index) else { return }
         pendingRestore = nil
+        unsentSession = last
         activateOutput()
         current = queue[index]
         shownIndex = index
         isFlow = last.fromKind == "flow" // repris comme un Flow par le cœur aussi (il se renouvelle)
+        queueFrom = last.fromTitle // un mix demandé puis abandonné avait mis le sien
         startLoading()
         let request = playRequests
         let ids = last.tracks.map(\.id)
@@ -1949,6 +1956,7 @@ final class Player {
         refreshed = []
         coverFixes = [:]
         pendingRestore = nil
+        unsentSession = nil
         LastSession.clear()
     }
 
@@ -2051,6 +2059,7 @@ final class Player {
         showFullPlayer = false
         clearHistory()
         pendingRestore = nil
+        unsentSession = nil
         LastSession.clear()
         pins = []
         Pin.save(pins)
@@ -2746,8 +2755,10 @@ final class Player {
 
     func resume() {
         resumePolicy.userDecided() // appui de l'utilisateur : il décide, plus de reprise automatique en attente
-        if let last = pendingRestore {
-            restoreLastSession(last, index: queueIndex, position: status.positionMs)
+        // Reprise abandonnée pour une lecture qui a échoué ensuite : le cœur n'a toujours pas de file, l'appui la relance.
+        if let last = pendingRestore ?? (loading ? nil : unsentSession) {
+            // Position gardée, pas celle affichée : le moteur, encore vide, a pu la remettre à 0:00.
+            restoreLastSession(last, index: shownIndex, position: last.positionMs)
             return
         }
         AudioSession.activate()
@@ -2785,8 +2796,13 @@ final class Player {
 
     func previous() {
         // Dernière écoute pas encore relancée (moteur vide) : retour au début du titre gardé, pas un appel au cœur.
-        if let last = pendingRestore, position(at: Date()) > 3 || queueIndex == 0 {
-            restoreLastSession(last, index: queueIndex, position: 0)
+        // Seulement sur le titre gardé : après un « suivant », sa position est encore celle affichée.
+        if let last = pendingRestore ?? unsentSession {
+            if shownIndex == 0 || (shownIndex == last.index && position(at: Date()) > 3) {
+                restoreLastSession(last, index: shownIndex, position: 0)
+            } else {
+                skip(-1)
+            }
             return
         }
         // Plus de 3 s de lecture : retour au début du titre (le cœur s'en charge).
@@ -2813,8 +2829,9 @@ final class Player {
     /// Le premier appui part tout de suite ; les suivants (dans les 180 ms) sont regroupés en un seul saut
     /// vers le bon titre, au lieu de faire charger au cœur chaque titre intermédiaire.
     private func skip(_ delta: Int) {
-        if let last = pendingRestore {
-            if queue.indices.contains(queueIndex + delta) { restoreLastSession(last, index: queueIndex + delta, position: 0) }
+        if let last = pendingRestore ?? unsentSession {
+            // `shownIndex` : le titre déjà visé par un premier appui, si la reprise est en route.
+            if queue.indices.contains(shownIndex + delta) { restoreLastSession(last, index: shownIndex + delta, position: 0) }
             return
         }
         let target = (skipTarget ?? awaitedIndex ?? queueIndex) + delta
@@ -3563,7 +3580,7 @@ final class Player {
         do {
             try await core.playlistRemove(playlistId: playlistId, trackIds: Array(ids))
             refreshed.remove("library0") // nombre de titres, voir `addToPlaylist`
-            // Un par un, même s'il y en a beaucoup : la synchro prend une forte baisse pour une réponse incomplète de Deezer, et
+            // Retirés ici, même s'il y en a beaucoup : la synchro prend une forte baisse pour une réponse incomplète de Deezer, et
             // les garderait sur le téléphone jusqu'au lancement suivant.
             removeDownloadedTracks(kind: "playlist", id: playlistId, trackIds: Array(ids))
             for route in details.keys {
@@ -3595,7 +3612,7 @@ final class Player {
     }
 
     func queuePlay(_ index: Int) {
-        if let last = pendingRestore {
+        if let last = pendingRestore ?? unsentSession {
             restoreLastSession(last, index: index, position: 0)
             return
         }
@@ -3856,6 +3873,7 @@ final class Player {
             playRequests &+= 1
             loading = false
             LastSession.clear()
+            unsentSession = nil
             current = nil
             queue = []
             queueIndex = 0
@@ -3863,6 +3881,7 @@ final class Player {
             queueFrom = nil
             status = Status(playing: false, positionMs: 0, durationMs: 0)
         case .queue(let tracks, let index):
+            if !tracks.isEmpty { unsentSession = nil } // le cœur a sa file
             queueGeneration &+= 1
             queue = tracks
             queueIndex = Int(index)

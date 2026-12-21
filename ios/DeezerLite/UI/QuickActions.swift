@@ -70,12 +70,14 @@ struct QuickActionRunner: ViewModifier {
             player.creditsTrack = nil
             if action != .recognize { player.recognizing = false } // sinon la page demandée s'ouvrait dessous
             if action == .search { tab = 1 }
+            // Aucune page à ouvrir : tout de suite. Avant, 0,4 s plus tard, comme les autres.
+            if action == .flow { Task { await player.startFlow() } }
             Task {
                 // Le temps que les onglets soient en place (app tout juste lancée) et que les Réglages se ferment.
                 try? await Task.sleep(for: .milliseconds(400))
                 player.quickAction = nil
                 switch action {
-                case .flow: await player.startFlow()
+                case .flow: break // déjà lancé
                 case .loved: player.requestedRoute = .loved
                 case .lastPlaylist:
                     if let last = player.lastPlaylist { player.requestedRoute = .detail(kind: "playlist", id: last.id, title: last.title) }

@@ -191,7 +191,7 @@ private struct LovedRow: View {
 
     var body: some View {
         Button(action: action) {
-            ItemRow(title: player.lovedTitle, subtitle: player.lovedIds.count == 1 ? tr("1 titre") : tr("%@ titres", "\(player.lovedIds.count)"),
+            ItemRow(title: player.lovedTitle, subtitle: player.lovedIds.count == 1 ? tr("1 titre") : tr("%@ titres", number(player.lovedIds.count)),
                     tile: tile) {
                 if let url = player.lovedCover {
                     CoverView(url: url, side: tile ?? 64, radius: 10)

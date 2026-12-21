@@ -247,7 +247,7 @@ struct EpisodeRow: View {
         } label: {
             VStack(spacing: 2) {
                 Image(systemName: look.icon).font(.system(size: 20)).foregroundStyle(look.color)
-                if busy, let update { Text("\(Int(update.progress * 100)) %").font(.caption2.monospacedDigit()).foregroundStyle(.secondary) }
+                if busy, let update { Text(percent(Int(update.progress * 100))).font(.caption2.monospacedDigit()).foregroundStyle(.secondary) }
             }
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())

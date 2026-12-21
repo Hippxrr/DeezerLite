@@ -2117,7 +2117,7 @@ struct BleedPreview: View {
             HStack {
                 Text(title).font(.subheadline)
                 Spacer()
-                Text("\(Int(value.wrappedValue)) %").font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                Text(percent(Int(value.wrappedValue))).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
             }
             Slider(value: value, in: range, step: 5).tint(Theme.accent)
         }
@@ -2297,7 +2297,8 @@ private struct Backdrop: View {
                 withAnimation(.easeInOut(duration: 0.9)) { shown = 1 }
                 return
             }
-            withAnimation(.easeInOut(duration: 1.1)) { layers.append(new) } completion: {
+            // Lecteur tout juste ouvert, aucun fond encore : il arrive vite. Avant, 1,1 s depuis le noir, comme entre deux titres.
+            withAnimation(.easeInOut(duration: layers.isEmpty ? 0.25 : 1.1)) { layers.append(new) } completion: {
                 if let i = layers.firstIndex(where: { $0.id == new.id }) { layers.removeFirst(i) }
             }
         }
@@ -3398,8 +3399,24 @@ private final class LyricsNow {
     var line = -1
 }
 
-/// Passage sans voix dans les paroles : trois points qui s'allument un à un jusqu'à la reprise du chant. Suivis 4 fois par
-/// seconde, seulement pendant ce passage, en lecture et lecteur ouvert.
+private extension Player {
+    /// Maintenant, puis quand la lecture atteindra chacun de ces instants (en ms) : iOS ne réveille les paroles qu'à ces
+    /// moments-là. Avant, position relue 4 fois par seconde : une ligne s'allumait jusqu'à 0,25 s en retard.
+    /// En pause ou lecteur fermé : rien à attendre. Saut, pause, reprise : l'état change, la vue recalcule ces dates.
+    func dates(reaching moments: [Double]) -> [Date] {
+        let now = Date()
+        guard status.playing, showFullPlayer, !loading else { return [now] }
+        let ms = position(at: now) * 1000
+        // 20 ms de marge : réveil jamais juste avant la ligne (elle ne s'allumerait qu'à la suivante).
+        return [now] + moments.filter { $0 > ms }.sorted().map { now.addingTimeInterval(($0 - ms) / 1000 + 0.02) }
+    }
+
+    /// Position (en ms) à un de ces réveils. Jamais une date passée : l'état a pu changer depuis (saut), et la position
+    /// calculée pour avant lui serait fausse.
+    func milliseconds(at wake: Date) -> Double { max(0, position(at: max(wake, Date()))) * 1000 }
+}
+
+/// Passage sans voix dans les paroles : trois points qui s'allument un à un jusqu'à la reprise du chant.
 private struct BreakDots: View {
     let line: Int
     let start: UInt64
@@ -3409,8 +3426,10 @@ private struct BreakDots: View {
 
     var body: some View {
         let on = now.line == line
-        TimelineView(.animation(minimumInterval: 0.25, paused: !on || !player.status.playing || !player.showFullPlayer)) { ctx in
-            let part = (player.position(at: ctx.date) * 1000 - Double(start)) / Double(end - start)
+        let from = Double(start)
+        let length = Double(end - start)
+        TimelineView(.explicit(player.dates(reaching: on ? [from + length / 3, from + length * 2 / 3] : []))) { ctx in
+            let part = (player.milliseconds(at: ctx.date) - from) / length
             let lit = on ? Int(min(max(part, 0), 0.99) * 3) + 1 : 3
             HStack(spacing: 8) {
                 ForEach(0..<3, id: \.self) { i in
@@ -3443,16 +3462,15 @@ struct ScrollWatch: ViewModifier {
     }
 }
 
-/// Repère la ligne en cours 4 fois par seconde (seulement en lecture, lecteur ouvert) ;
-/// ne prévient que quand la ligne change.
+/// Repère la ligne en cours, au moment où elle commence (voir `dates(reaching:)`) ; ne prévient que quand elle change.
 private struct LyricsClock: View {
     @Environment(Player.self) private var player
     let lines: [LyricLine]
     let onLine: (Int) -> Void
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.25, paused: !player.status.playing || !player.showFullPlayer)) { ctx in
-            let ms = UInt64(max(0, player.position(at: ctx.date)) * 1000)
+        TimelineView(.explicit(player.dates(reaching: lines.map { Double($0.ms) }))) { ctx in
+            let ms = UInt64(player.milliseconds(at: ctx.date))
             let index = lines.lastIndex { $0.ms <= ms } ?? -1
             Color.clear.onChange(of: index, initial: true) { _, i in onLine(i) }
         }

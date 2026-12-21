@@ -1846,9 +1846,9 @@ impl Core {
     }
 
     /// Renvoie les titres retirés du téléphone (voir `download_collection`).
-    pub fn remove_download_track_from_collection(&self, kind: String, id: u64, track_id: i64) -> Result<Vec<i64>, CoreError> {
+    pub fn remove_download_tracks_from_collection(&self, kind: String, id: u64, track_ids: Vec<i64>) -> Result<Vec<i64>, CoreError> {
         self.offline
-            .remove_collection_track(&kind, self.stored_id(&kind, id), track_id)
+            .remove_collection_tracks(&kind, self.stored_id(&kind, id), &track_ids)
             .map(Option::unwrap_or_default)
             .map_err(|e| CoreError::Api(e.to_string()))
     }
@@ -2529,11 +2529,20 @@ impl Core {
                 Err(_) => missing.push(id),
             }
         }
-        for chunk in missing.chunks(100) {
-            let (api, chunk) = (self.api.clone(), chunk.to_vec());
-            let infos = self.run(async move { api.tracks_info(&chunk).await }).await??;
-            found.extend(infos.iter().cloned().map(|t| (t.id, t)));
-            remember(&self.known, infos);
+        // 4 paquets de 100 en même temps, comme `restore_queue`. Avant, l'un après l'autre.
+        for group in missing.chunks(400) {
+            let asks: Vec<_> = group
+                .chunks(100)
+                .map(|chunk| {
+                    let (api, chunk) = (self.api.clone(), chunk.to_vec());
+                    self.rt.spawn(async move { api.tracks_info(&chunk).await })
+                })
+                .collect();
+            for ask in asks {
+                let infos = ask.await.map_err(|_| CoreError::Player)??;
+                found.extend(infos.iter().cloned().map(|t| (t.id, t)));
+                remember(&self.known, infos);
+            }
         }
         ids.iter().map(|id| found.get(id).cloned()).collect::<Option<Vec<_>>>().ok_or(CoreError::UnknownTrack)
     }

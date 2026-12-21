@@ -18,8 +18,11 @@ final class TrackSelection {
         if ids.remove(id) == nil { ids.insert(id) }
     }
 
-    /// Tous ces titres ; s'ils le sont déjà tous, plus aucun.
-    func toggleAll(_ all: Set<Int64>) { ids = all.isSubset(of: ids) ? [] : all }
+    /// Coche tous ces titres ; s'ils le sont déjà tous, les décoche. Pendant une recherche dans la liste, les autres titres
+    /// cochés le restent (avant, ils étaient perdus).
+    func toggleAll(_ all: Set<Int64>) {
+        if all.isSubset(of: ids) { ids.subtract(all) } else { ids.formUnion(all) }
+    }
 }
 
 /// Rond à cocher devant un titre, pendant la sélection.

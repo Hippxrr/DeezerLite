@@ -157,7 +157,7 @@ struct LibraryView: View {
             }
         case .loved:
             Button { openRoute(.loved) } label: {
-                ItemRow(title: player.lovedTitle, subtitle: player.lovedIds.count == 1 ? tr("1 titre") : tr("%@ titres", "\(player.lovedIds.count)")) {
+                ItemRow(title: player.lovedTitle, subtitle: player.lovedIds.count == 1 ? tr("1 titre") : tr("%@ titres", number(player.lovedIds.count))) {
                     if let url = player.lovedCover {
                         CoverView(url: url, side: 64, radius: 10)
                     } else {
@@ -768,7 +768,7 @@ struct SettingsView: View {
                 Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(Theme.accent).frame(width: 26)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(tr("Mettre à jour les titres téléchargés"))
-                    Text(qualityChanges.count == 1 ? tr("1 titre dans une autre qualité") : tr("%@ titres dans une autre qualité", "\(qualityChanges.count)")).font(.caption).foregroundStyle(.secondary)
+                    Text(qualityChanges.count == 1 ? tr("1 titre dans une autre qualité") : tr("%@ titres dans une autre qualité", number(qualityChanges.count))).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
@@ -797,12 +797,11 @@ struct SettingsView: View {
         }
         let before = qualityChanges.reduce(Int64(0)) { $0 + Int64($1.bytes) }
         let after = qualityChanges.reduce(Int64(0)) { $0 + Int64($1.track.durationS) * kbps * 125 }
-        let size = { (bytes: Int64) in ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
         let text = qualityChanges.count == 1
             ? tr("1 titre sera retéléchargé en %@ (environ %@ → %@). Il reste écoutable pendant la mise à jour.",
-                 player.downloadQuality.title, size(before), size(after))
+                 player.downloadQuality.title, fileSize(before), fileSize(after))
             : tr("%@ titres seront retéléchargés en %@ (environ %@ → %@). Ils restent écoutables pendant la mise à jour.",
-                 "\(qualityChanges.count)", player.downloadQuality.title, size(before), size(after))
+                 number(qualityChanges.count), player.downloadQuality.title, fileSize(before), fileSize(after))
         return downloadsWifiOnly ? text : text + " " + tr("Conseillé en Wi-Fi.")
     }
 
@@ -838,7 +837,7 @@ struct SettingsView: View {
             row("internaldrive", tr("Place max. des pochettes")) {
                 Picker(tr("Place max. des pochettes"), selection: $coverCacheMB) {
                     ForEach(CoverLoader.diskLimits, id: \.self) {
-                        Text(ByteCountFormatter.string(fromByteCount: Int64($0) << 20, countStyle: .memory)).tag($0)
+                        Text(fileSize(Int64($0) << 20, style: .memory)).tag($0)
                     }
                 }
                 .pickerStyle(.menu)
@@ -852,7 +851,7 @@ struct SettingsView: View {
             divider
             Button { confirmClearCovers = true } label: {
                 row("photo", tr("Effacer les pochettes enregistrées")) {
-                    Text(ByteCountFormatter.string(fromByteCount: Int64(coverBytes), countStyle: .file)).foregroundStyle(.secondary)
+                    Text(fileSize(coverBytes)).foregroundStyle(.secondary)
                 }
             }
             .buttonStyle(.plain)
@@ -876,7 +875,7 @@ struct SettingsView: View {
                 player.openLibrarySection = .downloads
             } label: {
                 row("arrow.down.circle", tr("Téléchargements")) {
-                    Text(ByteCountFormatter.string(fromByteCount: Int64(player.downloadBytes), countStyle: .file)).foregroundStyle(.secondary)
+                    Text(fileSize(player.downloadBytes)).foregroundStyle(.secondary)
                     chevron
                 }
             }
@@ -908,7 +907,7 @@ struct SettingsView: View {
             HStack {
                 Text(title)
                 Spacer()
-                Text("\(Int(value.wrappedValue)) %").foregroundStyle(.secondary).monospacedDigit()
+                Text(percent(Int(value.wrappedValue))).foregroundStyle(.secondary).monospacedDigit()
             }
             Slider(value: value, in: range, step: 5)
         }

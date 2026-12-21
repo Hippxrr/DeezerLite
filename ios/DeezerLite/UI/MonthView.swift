@@ -17,6 +17,8 @@ struct MonthView: View {
     @State private var loading = false
     /// Profil des données affichées : un autre profil repart de son dernier mois.
     @State private var epoch = -1
+    /// Dernier mois chargé (voir la tâche plus bas).
+    @State private var loaded: (key: String, at: Date)?
     /// Image du mois prête à partager.
     @State private var shared: SharedImage?
     @State private var preparing = false
@@ -60,7 +62,20 @@ struct MonthView: View {
         }
         .sheet(item: $shared) { ActivitySheet(items: [$0.image]).presentationDetents([.medium, .large]) }
         // Rechargé au changement de mois, de profil (chaque profil a ses statistiques) et à l'actualisation.
-        .task(id: "\(which?.year ?? 0)-\(which?.month ?? 0)-\(player.profileEpoch)-\(refresh)-\(MonthRecap.shared.opened)") { await load() }
+        .task(id: key) {
+            // iOS relance la tâche à chaque retour sur la page (d'un artiste, d'un album) : déjà affiché, rien n'est redemandé
+            // pendant une heure. Avant, le mois se grisait à chaque retour, ou laissait place à une erreur sans réseau.
+            if let loaded, loaded.key == key, stats != nil, Date().timeIntervalSince(loaded.at) < 3600 {
+                loading = false
+                phase = .ready
+                return
+            }
+            await load()
+        }
+    }
+
+    private var key: String {
+        "\(which?.year ?? 0)-\(which?.month ?? 0)-\(player.profileEpoch)-\(refresh)-\(MonthRecap.shared.opened)"
     }
 
     private func load() async {
@@ -81,6 +96,7 @@ struct MonthView: View {
         }
         if stats == nil { phase = .loading } else if case .failed = phase { phase = .ready }
         loading = true
+        let asked = key
         // Demande remplacée (deux appuis rapides sur les flèches) : l'indicateur reste, celle d'après l'enlève.
         defer { if !Task.isCancelled { loading = false } }
         do {
@@ -88,6 +104,7 @@ struct MonthView: View {
             // Réponse d'une demande remplacée (autre mois, autre profil) : ignorée.
             guard !Task.isCancelled else { return }
             stats = s
+            loaded = (asked, Date())
             phase = s == nil ? .empty : .ready
             // Dernier récap affiché : sa bulle sous la photo de profil n'a plus lieu d'être.
             if which == nil, let s { MonthRecap.shared.seen(Int(s.year) * 100 + Int(s.month)) }
@@ -136,6 +153,7 @@ struct MonthView: View {
             Text("\(Self.monthName(s.month)) \(String(s.year))")
                 .font(.title2.weight(.bold))
                 .contentTransition(.opacity)
+                .animation(.easeOut(duration: 0.2), value: s.month) // sans elle, le fondu ne se faisait pas
             Spacer()
             Button { which = newer } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
                 .disabled(newer == nil)
@@ -249,7 +267,7 @@ struct MonthView: View {
         var parts: [String] = []
         if let prev = s.previousMinutes, prev > 0 {
             let diff = Int((Double(s.minutes) - Double(prev)) / Double(prev) * 100)
-            parts.append(tr("%@ sur un mois", "\(diff >= 0 ? "+" : "−")\(abs(diff)) %"))
+            parts.append(tr("%@ sur un mois", (diff >= 0 ? "+" : "−") + percent(abs(diff))))
         }
         if s.averageMinutes > 0 { parts.append(tr("Moyenne Deezer : %@", Self.duration(s.averageMinutes))) }
         return parts.isEmpty ? nil : parts.joined(separator: "\n")
@@ -380,4 +398,14 @@ private struct MonthCard: View {
 /// Nombre écrit dans la langue de l'app (séparateur des milliers), pas celle de l'iPhone.
 func number<T: BinaryInteger>(_ n: T) -> String {
     Int(n).formatted(.number.locale(LanguageStore.shared.locale))
+}
+
+/// 45 → « 45 % » (« 45% » en anglais).
+func percent(_ n: Int) -> String {
+    n.formatted(.percent.locale(LanguageStore.shared.locale))
+}
+
+/// « 12,3 Mo » (« 12.3 MB » en anglais). Avant, dans la langue qu'iOS donnait à l'app, pas celle choisie dedans.
+func fileSize<T: BinaryInteger>(_ bytes: T, style: ByteCountFormatStyle.Style = .file) -> String {
+    Int64(bytes).formatted(.byteCount(style: style).locale(LanguageStore.shared.locale))
 }

@@ -97,6 +97,9 @@ struct DetailView: View {
     @State private var confirmRemoveDownload = false
     /// Confirmation avant de la télécharger, avec la place que ça prendra.
     @State private var confirmDownload = false
+    /// Son texte (nombre de titres, taille), calculé à l'appui. Avant, à chaque affichage de la page, qui se redessinait donc à
+    /// chaque titre téléchargé.
+    @State private var downloadText = ""
     /// Change à chaque appui sur « Aléatoire » : l'icône joue son animation.
     @State private var shuffleTaps = false
     /// Boutons du haut (épingler, rechercher, trier ; épingler seul sur un artiste) dépliés par « … » : repliés à chaque
@@ -110,6 +113,10 @@ struct DetailView: View {
     @State private var sendingOrder = false
     /// Titres aimés : ceux enlevés de la page en perdant leur cœur, remis à leur place s'ils le retrouvent.
     @State private var unliked: [(at: Int, track: Track)] = []
+    /// Chargements en cours, et titres retirés pendant ce temps : la réponse, demandée avant, les contient encore. Avant, ils
+    /// revenaient dans la page.
+    @State private var loads = 0
+    @State private var gone: Set<Int64> = []
     @AppStorage private var sortRaw: String
     @AppStorage private var sortReversed: Bool
 
@@ -434,7 +441,7 @@ struct DetailView: View {
         .confirmationDialog(tr("Télécharger « %@ » ?", pageTitle), isPresented: $confirmDownload, titleVisibility: .visible) {
             Button(tr("Télécharger")) { if let d = detail { player.download(d) } }
         } message: {
-            Text(detail.map { player.downloadEstimate($0.tracks) } ?? "")
+            Text(downloadText)
         }
         .confirmationDialog(tr("Supprimer le téléchargement ?"), isPresented: $confirmRemoveDownload, titleVisibility: .visible) {
             Button(tr("Supprimer"), role: .destructive) { removeDownload() }
@@ -501,7 +508,12 @@ struct DetailView: View {
     }
 
     private func load(force: Bool) async {
-        let result = await player.detail(route, force: force)
+        loads += 1
+        var result = await player.detail(route, force: force)
+        loads -= 1
+        // Titres aimés : `lovedIds` a le dernier mot (réaimé entre-temps, autre profil).
+        if !gone.isEmpty { result?.tracks.removeAll { gone.contains($0.id) && !lovedIds.contains($0.id) } }
+        if loads == 0 { gone = [] }
         if result != nil || detail == nil { detail = result }
         failed = detail == nil
     }
@@ -608,7 +620,9 @@ struct DetailView: View {
             }
             if ["album", "playlist", "loved"].contains(d.kind) {
                 HeaderDownloadButton(detail: d) { downloaded in
-                    if downloaded { confirmRemoveDownload = true } else { confirmDownload = true }
+                    if downloaded { confirmRemoveDownload = true; return }
+                    downloadText = player.downloadEstimate(d.tracks)
+                    confirmDownload = true
                 }
             }
             Spacer(minLength: 0)
@@ -731,7 +745,7 @@ struct DetailView: View {
 
     /// « 1 titre », « 4 titres » (sans durée : la ligne MP3 de la Bibliothèque, comme les playlists).
     static func trackCount(_ count: Int) -> String {
-        count == 1 ? tr("1 titre") : tr("%@ titres", "\(count)")
+        count == 1 ? tr("1 titre") : tr("%@ titres", number(count))
     }
 
     /// Cœurs suivis par la page Titres aimés seulement.
@@ -740,14 +754,16 @@ struct DetailView: View {
     /// Titre plus aimé (menu, lecteur) : il quitte la page tout de suite, et revient si Deezer refuse ou s'il est réaimé.
     /// Avant, il y restait et repartait en lecture avec la liste.
     private func followHearts(_ old: Set<Int64>, _ new: Set<Int64>) {
+        let left = old.subtracting(new)
+        // Tous d'un coup : changement de profil, pas des titres retirés.
+        if loads > 0, !new.isEmpty { gone.formUnion(left) }
         guard var tracks = detail?.tracks else { return }
         for (at, track) in unliked.reversed() where new.contains(track.id) && !tracks.contains(where: { $0.id == track.id }) {
             tracks.insert(track, at: min(at, tracks.count))
         }
         unliked.removeAll { new.contains($0.track.id) }
         // Du dernier au premier : remis dans l'ordre inverse, chacun retrouve sa place.
-        let gone = old.subtracting(new)
-        for at in tracks.indices.reversed() where gone.contains(tracks[at].id) {
+        for at in tracks.indices.reversed() where left.contains(tracks[at].id) {
             unliked.append((at: at, track: tracks.remove(at: at)))
         }
         if tracks != detail?.tracks { detail?.tracks = tracks }
@@ -761,8 +777,10 @@ struct DetailView: View {
         let removed = d.tracks.enumerated().filter { ids.contains($0.element.id) }
         guard !removed.isEmpty else { return }
         detail?.tracks.removeAll { ids.contains($0.id) }
+        if loads > 0 { gone.formUnion(ids) }
         Task {
             guard !(await player.removeFromPlaylist(d.id, ids)) else { return }
+            gone.subtract(ids)
             if detail?.tracks.contains(where: { ids.contains($0.id) }) == false {
                 for (at, track) in removed { detail?.tracks.insert(track, at: min(at, detail?.tracks.count ?? 0)) }
             }

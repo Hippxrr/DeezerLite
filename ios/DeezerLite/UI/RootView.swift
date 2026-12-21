@@ -49,22 +49,18 @@ private struct LaunchCover: View {
             }
             leaving = true
             if reduceMotion {
-                withAnimation(.easeOut(duration: 0.3)) { coverOpacity = 0 }
-                try? await Task.sleep(for: .milliseconds(320))
-                done()
+                withAnimation(.easeOut(duration: 0.3)) { coverOpacity = 0 } completion: { done() }
                 return
             }
+            // Étapes enchaînées à la vraie fin de chaque animation. Avant, des attentes fixes : l'écran était retiré 80 ms avant
+            // la fin du fondu.
             // 1. Les barres se séparent et ondulent.
-            withAnimation(.easeOut(duration: 0.18)) { phase = 1 }
-            try? await Task.sleep(for: .milliseconds(180))
-            // 2. Elles se resserrent en une ligne de points ; l'app apparaît derrière.
-            withAnimation(.easeIn(duration: 0.2)) { phase = 2 }
-            withAnimation(.easeOut(duration: 0.35).delay(0.1)) { backgroundOpacity = 0 }
-            try? await Task.sleep(for: .milliseconds(200))
-            // 3. Les points s'effacent.
-            withAnimation(.easeOut(duration: 0.15)) { logoOpacity = 0 }
-            try? await Task.sleep(for: .milliseconds(170))
-            done()
+            withAnimation(.easeOut(duration: 0.18)) { phase = 1 } completion: {
+                // 2. Elles se resserrent en une ligne de points, qui s'efface ; l'app apparaît derrière.
+                withAnimation(.easeIn(duration: 0.2)) { phase = 2 }
+                withAnimation(.easeOut(duration: 0.15).delay(0.2)) { logoOpacity = 0 }
+                withAnimation(.easeOut(duration: 0.35).delay(0.1)) { backgroundOpacity = 0 } completion: { done() }
+            }
         }
     }
 }
@@ -392,16 +388,15 @@ struct MainTabs: View {
     }
     #endif
 
-    /// Réglages › Téléchargements ou bulle du récap : la Bibliothèque, puis cette page une fois la feuille des Réglages fermée.
+    /// Réglages › Téléchargements ou bulle du récap : la Bibliothèque, puis cette page une fois la feuille des Réglages fermée
+    /// (`settingsOpen`). Avant, toujours 400 ms après : depuis la bulle, la Bibliothèque se montrait pour rien.
     private func showLibraryPage() {
         guard let section = player.openLibrarySection else { return }
-        player.openLibrarySection = nil
         tab = 2
         UserDefaults.standard.set(2, forKey: "lastTab")
-        Task {
-            try? await Task.sleep(for: .milliseconds(400))
-            player.requestedSection = section
-        }
+        guard !player.settingsOpen else { return }
+        player.openLibrarySection = nil
+        player.requestedSection = section
     }
 
     /// Barre d'iOS (l'ancienne barre de l'app, « Barre d'onglets complète », a été retirée).
@@ -425,6 +420,7 @@ struct MainTabs: View {
                 // Ici plutôt qu'avec les autres réactions plus bas : ajoutée à cette longue chaîne, elle dépassait ce que le
                 // compilateur sait vérifier.
                 .onChange(of: player.openLibrarySection) { showLibraryPage() }
+                .onChange(of: player.settingsOpen) { showLibraryPage() }
                 .modifier(QuickActionRunner(tab: $tab, searchFocus: $searchFocus))
                 .modifier(RecognizeSheet())
             // Mini-lecteur posé au-dessus de la barre d'onglets, sous le grand lecteur. Il ignore le clavier :
@@ -620,17 +616,22 @@ struct TabStack<Content: View>: View {
             if !isOnTop(route) { path.append(route) }
             player.requestedRoute = nil
         }
-        .onChange(of: player.requestedSection) { _, section in
-            guard active, let section else { return }
-            // La Bibliothèque puis cette page, même si elle était déjà ouverte dans l'onglet (Réglages ouverts depuis un
-            // autre onglet). Avant, ajoutée par-dessus : la même page deux fois, et deux retours pour revenir.
-            path = NavigationPath()
-            path.append(section)
-            player.requestedSection = nil
-        }
+        // L'onglet et la page changent ensemble : lue aussi quand l'onglet arrive devant. `initial` : Bibliothèque jamais
+        // affichée, créée par cette demande.
+        .onChange(of: player.requestedSection, initial: true) { openRequestedSection() }
+        .onChange(of: active) { openRequestedSection() }
         // Autre profil : les pages ouvertes étaient celles du profil d'avant.
         .onChange(of: player.profileEpoch) { path = NavigationPath() }
         .onChange(of: popRequest) { path = NavigationPath() }
+    }
+
+    /// La Bibliothèque puis la page demandée, même si elle était déjà ouverte dans l'onglet (Réglages ouverts depuis un autre
+    /// onglet). Avant, ajoutée par-dessus : la même page deux fois, et deux retours pour revenir.
+    private func openRequestedSection() {
+        guard active, let section = player.requestedSection else { return }
+        path = NavigationPath()
+        path.append(section)
+        player.requestedSection = nil
     }
 
     /// `NavigationPath` ne montre pas son contenu : sa dernière page remplacée par `route`, il est resté le même.

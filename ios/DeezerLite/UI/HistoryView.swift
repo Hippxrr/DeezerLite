@@ -156,7 +156,7 @@ struct HistoryView: View {
                     HStack {
                         Label(tr("Supprimer ces données"), systemImage: "trash").foregroundStyle(.red)
                         Spacer()
-                        Text(Self.size(s.size)).foregroundStyle(.secondary)
+                        Text(fileSize(s.size)).foregroundStyle(.secondary)
                     }
                     .padding(14)
                     .contentShape(Rectangle())
@@ -180,10 +180,6 @@ struct HistoryView: View {
         } message: {
             Text(tr("Les écoutes sont effacées de l'iPhone, pas de Deezer."))
         }
-    }
-
-    private static func size(_ bytes: UInt64) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 
     private func numbers(_ s: HistoryStats) -> some View {

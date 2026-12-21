@@ -783,8 +783,10 @@ impl OfflineStore {
         first.map_or(Ok(()), Err)
     }
 
-    /// `None` : titre absent de la collection. Sinon, les titres retirés du téléphone (vide s'il reste ailleurs).
-    pub fn remove_collection_track(&self, kind: &str, id: u64, track_id: i64) -> io::Result<Option<Vec<i64>>> {
+    /// `None` : titres absents de la collection. Sinon, ceux retirés du téléphone (pas ceux qui restent ailleurs). Tous d'un
+    /// coup : avant, un par un, chaque titre réécrivait les index en entier (0,9 s pour 100 titres sur 3 000).
+    pub fn remove_collection_tracks(&self, kind: &str, id: u64, track_ids: &[i64]) -> io::Result<Option<Vec<i64>>> {
+        let gone: BTreeSet<i64> = track_ids.iter().copied().collect();
         let mut collections = self
             .collections
             .write()
@@ -793,14 +795,15 @@ impl OfflineStore {
             return Ok(None);
         };
         let previous = collection.track_ids.len();
-        collection.track_ids.retain(|candidate| *candidate != track_id);
+        let left: BTreeSet<i64> = collection.track_ids.iter().copied().filter(|id| gone.contains(id)).collect();
+        collection.track_ids.retain(|candidate| !gone.contains(candidate));
         if collection.track_ids.len() == previous {
             return Ok(None);
         }
         drop(collections);
         let saved = self.persist_collections();
         // Retiré de la playlist (ou des Titres aimés) : plus téléchargé, sauf s'il l'a été pour lui-même ou reste ailleurs.
-        let removed = self.remove_unused(&[track_id])?;
+        let removed = self.remove_unused(&left.into_iter().collect::<Vec<_>>())?;
         saved?;
         Ok(Some(removed))
     }
@@ -2251,8 +2254,8 @@ mod tests {
         let collection = OfflineCollection::new("playlist".into(), 10, true, "Ma playlist".into(), String::new(), None, vec![42]);
         store_collection(Arc::new(DeezerClient::new().unwrap()), store.clone(), collection).await.unwrap();
 
-        assert!(store.remove_collection_track("playlist", 10, 42).unwrap().is_some());
-        assert!(store.remove_collection_track("playlist", 10, 42).unwrap().is_none());
+        assert!(store.remove_collection_tracks("playlist", 10, &[42]).unwrap().is_some());
+        assert!(store.remove_collection_tracks("playlist", 10, &[42]).unwrap().is_none());
         assert!(store.collection("playlist", 10).unwrap().1.is_empty());
         assert!(store.local(42).is_some());
         assert!(audio_path(&store.root, 42, "mp3").exists());
@@ -2344,12 +2347,11 @@ mod tests {
         insert_file(&store, 2);
         insert_file(&store, 3);
 
-        assert!(store.remove_collection_track("loved", 0, 2).unwrap().is_some());
+        assert!(store.remove_collection_tracks("loved", 0, &[2]).unwrap().is_some());
         assert!(store.local(2).is_none(), "retiré des Titres aimés : plus téléchargé");
         assert!(!audio_path(&root, 2, "mp3").exists());
-        assert!(store.remove_collection_track("loved", 0, 1).unwrap().is_some());
+        assert_eq!(store.remove_collection_tracks("loved", 0, &[1, 3]).unwrap(), Some(vec![]));
         assert!(store.local(1).is_some(), "téléchargé seul : gardé");
-        assert!(store.remove_collection_track("loved", 0, 3).unwrap().is_some());
         assert!(store.local(3).is_some(), "encore dans une playlist téléchargée");
         assert!(store.standalone_infos().iter().all(|t| t.id != 3));
         std::fs::remove_dir_all(root).unwrap();

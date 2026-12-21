@@ -15,16 +15,7 @@ struct CoverCropView: View {
     /// Image carrée finale (JPEG).
     let onDone: (Data) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var scale: CGFloat = 1
-    @State private var lastScale: CGFloat = 1
-    @State private var offset: CGSize = .zero
-    /// Position au début du glissement en cours (relevée à son premier mouvement) : un doigt levé pendant un pincement
-    /// ne fait plus sauter l'image (le déplacement déjà fait était compté deux fois).
-    /// Repris à chaque nouveau geste (autre point de départ) : un geste interrompu par iOS (appel), sans fin signalée,
-    /// laissait son point de départ au suivant, et l'image sautait.
-    @State private var dragStart: (from: CGPoint, offset: CGSize)?
-
-    private static let maxScale: CGFloat = 5
+    @State private var cropper = Cropper()
 
     var body: some View {
         NavigationStack {
@@ -33,34 +24,13 @@ struct CoverCropView: View {
                 let base = fill(side)
                 VStack(spacing: 18) {
                     Spacer(minLength: 0)
-                    Image(uiImage: image)
-                        .resizable()
-                        .frame(width: base.width * scale, height: base.height * scale)
-                        .offset(offset)
+                    CropScroll(image: image, side: side, base: base, cropper: cropper)
                         .frame(width: side, height: side)
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .overlay {
                             RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.35), lineWidth: 1)
+                                .allowsHitTesting(false)
                         }
-                        .contentShape(Rectangle())
-                        .gesture(
-                            SimultaneousGesture(
-                                MagnifyGesture()
-                                    .onChanged { v in
-                                        scale = min(max(lastScale * v.magnification, 1), Self.maxScale)
-                                        offset = clamp(offset, side: side, base: base)
-                                    }
-                                    .onEnded { _ in lastScale = scale },
-                                DragGesture()
-                                    .onChanged { v in
-                                        if dragStart?.from != v.startLocation { dragStart = (v.startLocation, offset) }
-                                        let start = dragStart?.offset ?? offset
-                                        offset = clamp(CGSize(width: start.width + v.translation.width,
-                                                              height: start.height + v.translation.height), side: side, base: base)
-                                    }
-                                    .onEnded { _ in dragStart = nil }
-                            )
-                        )
                     Text(tr("Pince pour zoomer, glisse pour cadrer."))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -93,19 +63,17 @@ struct CoverCropView: View {
         return CGSize(width: w * k, height: h * k)
     }
 
-    /// L'image couvre toujours tout le carré : pas de bord vide.
-    private func clamp(_ o: CGSize, side: CGFloat, base: CGSize) -> CGSize {
-        let maxX = max(0, (base.width * scale - side) / 2)
-        let maxY = max(0, (base.height * scale - side) / 2)
-        return CGSize(width: min(max(o.width, -maxX), maxX), height: min(max(o.height, -maxY), maxY))
-    }
-
-    /// Ce qui est visible dans le carré, en 1000 x 1000.
+    /// Ce qui est visible dans le carré, en 1000 x 1000. Validé en plein rebond : ramené dans l'image, pas de bord vide.
     private func render(side: CGFloat, base: CGSize) -> Data? {
+        guard let scroll = cropper.scroll else { return nil }
         let out: CGFloat = 1000
         let k = out / side
-        let drawn = CGSize(width: base.width * scale * k, height: base.height * scale * k)
-        let origin = CGPoint(x: (out - drawn.width) / 2 + offset.width * k, y: (out - drawn.height) / 2 + offset.height * k)
+        let zoom = min(max(scroll.zoomScale, 1), scroll.maximumZoomScale)
+        let shown = CGSize(width: base.width * zoom, height: base.height * zoom)
+        let at = CGPoint(x: min(max(scroll.contentOffset.x, 0), max(0, shown.width - side)),
+                         y: min(max(scroll.contentOffset.y, 0), max(0, shown.height - side)))
+        let drawn = CGSize(width: shown.width * k, height: shown.height * k)
+        let origin = CGPoint(x: -at.x * k, y: -at.y * k)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
@@ -123,5 +91,58 @@ struct CoverCropView: View {
                   kCGImageSourceThumbnailMaxPixelSize: 2000,
               ] as CFDictionary) else { return nil }
         return UIImage(cgImage: cg)
+    }
+}
+
+/// Vue de défilement affichée, lue au moment de valider.
+private final class Cropper {
+    weak var scroll: UIScrollView?
+}
+
+/// Image dans une vue de défilement d'iOS : zoom sous les doigts, élan et rebond, comme dans Photos. Avant, gestes calculés à
+/// la main : le zoom partait du centre de l'image, sans élan.
+private struct CropScroll: UIViewRepresentable {
+    let image: UIImage
+    let side: CGFloat
+    /// Taille de l'image au zoom 1.
+    let base: CGSize
+    let cropper: Cropper
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scroll = UIScrollView()
+        scroll.delegate = context.coordinator
+        scroll.maximumZoomScale = 5
+        scroll.alwaysBounceHorizontal = true
+        scroll.alwaysBounceVertical = true
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.scrollsToTop = false
+        scroll.addSubview(context.coordinator.picture)
+        cropper.scroll = scroll
+        return scroll
+    }
+
+    /// Image posée au centre, au zoom 1 (à l'ouverture, ou si le carré change de taille).
+    func updateUIView(_ scroll: UIScrollView, context: Context) {
+        let coordinator = context.coordinator
+        guard coordinator.side != side else { return }
+        coordinator.side = side
+        scroll.zoomScale = 1
+        scroll.frame.size = CGSize(width: side, height: side)
+        coordinator.picture.image = image
+        coordinator.picture.frame = CGRect(origin: .zero, size: base)
+        scroll.contentSize = base
+        scroll.contentOffset = CGPoint(x: (base.width - side) / 2, y: (base.height - side) / 2)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        let picture = UIImageView()
+        var side: CGFloat = 0
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
     }
 }

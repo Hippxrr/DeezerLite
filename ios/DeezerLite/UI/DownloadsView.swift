@@ -7,9 +7,6 @@ struct DownloadsView: View {
     /// Appuis sur « Aléatoire » : l'icône joue son animation.
     @State private var shuffleTaps = false
 
-    /// Créé une seule fois (un formateur par rendu coûtait pour rien).
-    private static let byteFormatter = ByteCountFormatter()
-
     private var isEmpty: Bool {
         player.downloadCollections.isEmpty && player.downloads.isEmpty
     }
@@ -18,7 +15,7 @@ struct DownloadsView: View {
     private var source: PlayFrom { PlayFrom(kind: "downloads", id: 0, title: tr("Téléchargements")) }
 
     private var storage: String {
-        Self.byteFormatter.string(fromByteCount: Int64(player.downloadBytes))
+        fileSize(player.downloadBytes)
     }
 
     /// Titres téléchargés un par un dans une liste d'iOS (voir `TrackList`), sous le reste de la page.
@@ -296,7 +293,7 @@ private struct DownloadActivity: View {
     private func label(_ update: DownloadUpdate) -> String {
         switch update.state {
         case .queued: tr("En attente")
-        case .downloading: "\(Int(update.progress * 100)) %"
+        case .downloading: percent(Int(update.progress * 100))
         case .failed: tr("Échec")
         case .complete, .cancelled: ""
         }
