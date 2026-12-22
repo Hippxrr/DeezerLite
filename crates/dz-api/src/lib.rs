@@ -83,6 +83,9 @@ fn day_number(d: &str) -> Option<i64> {
 pub enum DeezerError {
     #[error("http: {0}")]
     Http(reqwest::Error),
+    /// Session que Deezer n'a pas pu ouvrir à l'instant, réseau coupé (voir `ensure_session`).
+    #[error("http: error sending request (session pas ouverte)")]
+    Unreachable,
     #[error("url: {0}")]
     Url(#[from] url::ParseError),
     #[error("json: {0}")]
@@ -257,6 +260,8 @@ pub struct DeezerClient {
     jar: Arc<CookieStoreMutex>,
     session: RwLock<Option<Session>>,
     refresh_lock: Mutex<()>,
+    /// Dernière ouverture de session ratée faute de réseau (voir `ensure_session`).
+    open_failed: std::sync::Mutex<Option<std::time::Instant>>,
     /// Titres aimés déjà chargés : (utilisateur, instant du chargement, titres).
     loved_cache: std::sync::Mutex<Option<(u64, std::time::Instant, Vec<TrackInfo>)>>,
     /// Un seul chargement des titres aimés à la fois (voir `loved_tracks`).
@@ -298,7 +303,7 @@ impl DeezerClient {
     pub fn new() -> Result<Self> {
         let jar = Arc::new(CookieStoreMutex::default());
         let http = std::sync::RwLock::new(Self::build_http(jar.clone())?);
-        Ok(Self { http, jar, session: RwLock::new(None), refresh_lock: Mutex::new(()), loved_cache: std::sync::Mutex::new(None), loved_fetch: Mutex::new(()), date_cache: std::sync::Mutex::new(std::collections::HashMap::new()), home_cache: std::sync::Mutex::new(None), podcasts: std::sync::atomic::AtomicBool::new(false), recent_on: std::sync::atomic::AtomicBool::new(true), lang: std::sync::RwLock::new("fr".into()), profile: std::sync::Mutex::new(None), family: std::sync::Mutex::new(None), jwt: std::sync::Mutex::new(None), cover_fixes: std::sync::Mutex::new(std::collections::HashMap::new()), cover_fixes_file: std::sync::Mutex::new(None), cover_misses: std::sync::Mutex::new(std::collections::HashMap::new()), loved_gen: Arc::default(), renewed: std::sync::Mutex::new(None), flow_genres: std::sync::Mutex::default() })
+        Ok(Self { http, jar, session: RwLock::new(None), refresh_lock: Mutex::new(()), open_failed: std::sync::Mutex::new(None), loved_cache: std::sync::Mutex::new(None), loved_fetch: Mutex::new(()), date_cache: std::sync::Mutex::new(std::collections::HashMap::new()), home_cache: std::sync::Mutex::new(None), podcasts: std::sync::atomic::AtomicBool::new(false), recent_on: std::sync::atomic::AtomicBool::new(true), lang: std::sync::RwLock::new("fr".into()), profile: std::sync::Mutex::new(None), family: std::sync::Mutex::new(None), jwt: std::sync::Mutex::new(None), cover_fixes: std::sync::Mutex::new(std::collections::HashMap::new()), cover_fixes_file: std::sync::Mutex::new(None), cover_misses: std::sync::Mutex::new(std::collections::HashMap::new()), loved_gen: Arc::default(), renewed: std::sync::Mutex::new(None), flow_genres: std::sync::Mutex::default() })
     }
 
     /// Langue de l'app (« fr », « en », « es »). Changée : l'accueil gardé est oublié (relu dans cette langue).
@@ -472,6 +477,16 @@ impl DeezerClient {
 
     /// Ouverture elle-même ; l'appelant tient `refresh_lock`.
     async fn open_session(&self) -> Result<Session> {
+        let opened = self.open_session_now().await;
+        if matches!(opened, Err(DeezerError::Http(_))) {
+            if let Ok(mut at) = self.open_failed.lock() {
+                *at = Some(std::time::Instant::now());
+            }
+        }
+        opened
+    }
+
+    async fn open_session_now(&self) -> Result<Session> {
         let want = self.wanted_profile();
         if want.is_some() {
             // Une session déjà rattachée à un autre profil ne doit pas servir de départ. La session gardée est oubliée
@@ -716,10 +731,15 @@ impl DeezerClient {
         if let Some(s) = self.session.read().await.as_ref() {
             return Ok(s.clone());
         }
+        let asked = std::time::Instant::now();
         let _g = self.refresh_lock.lock().await;
         // Un autre chargement l'a peut-être ouverte pendant qu'on attendait.
         if let Some(s) = self.session.read().await.as_ref() {
             return Ok(s.clone());
+        }
+        // Ou il vient d'échouer, réseau figé : même réponse. Avant, chacun refaisait l'attente à son tour (10 s, 20 s, 30 s…).
+        if self.open_failed.lock().ok().and_then(|at| *at).is_some_and(|at| at > asked) {
+            return Err(DeezerError::Unreachable);
         }
         self.open_session().await
     }
@@ -1021,7 +1041,7 @@ fn is_write(method: &str) -> bool {
             }
         }
         // Rien reçu à cause du réseau : l'erreur. Avant, une liste vide : épisode repris sans réseau, « Titre inconnu ».
-        if let Some(e @ DeezerError::Http(_)) = failed.filter(|_| out.is_empty()) {
+        if let Some(e @ (DeezerError::Http(_) | DeezerError::Unreachable)) = failed.filter(|_| out.is_empty()) {
             return Err(e);
         }
         let by: std::collections::HashMap<i64, TrackInfo> = out.into_iter().map(|t| (t.id, t)).collect();
@@ -1487,6 +1507,23 @@ mod tests {
     }
 
     use super::*;
+
+    /// Session impossible à ouvrir : ceux qui attendaient leur tour reçoivent la même réponse, les suivants réessaient.
+    #[tokio::test]
+    async fn a_failed_session_opening_is_shared_with_those_waiting() {
+        let api = std::sync::Arc::new(DeezerClient::new().unwrap());
+        let turn = api.refresh_lock.lock().await;
+        let waiting = tokio::spawn({
+            let api = api.clone();
+            async move { api.ensure_session().await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        *api.open_failed.lock().unwrap() = Some(std::time::Instant::now());
+        drop(turn);
+        assert!(matches!(waiting.await.unwrap(), Err(DeezerError::Unreachable)));
+        // Demandée après l'échec : vraiment essayée (ici, sans compte).
+        assert!(matches!(api.ensure_session().await, Err(DeezerError::InvalidArl)));
+    }
 
     #[test]
     fn empty_error_is_ok() {

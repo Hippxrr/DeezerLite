@@ -80,12 +80,24 @@ pub struct OfflineCollection {
     /// `store_collection_removing`). Retirés si la synchro suivante les voit manquer de la même façon.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pending_drop: Vec<i64>,
+    /// Titres grisés chez Deezer à la dernière lecture complète (pas encore sortis, retirés) : jamais téléchargés.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable: Vec<i64>,
+    /// Titres que Deezer n'envoie plus, gardés parce qu'il les a retirés de son catalogue (voir `withdrawn`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hidden: Vec<i64>,
+    /// Dernière lecture complète chez Deezer (secondes Unix).
+    #[serde(default)]
+    read_at: u64,
 }
 
 impl OfflineCollection {
     pub fn new(kind: String, id: u64, owned: bool, title: String, subtitle: String, cover_url: Option<String>, track_ids: Vec<i64>) -> Self {
         let downloaded_at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        Self { kind, id, owned, title, subtitle, cover_url, track_ids, downloaded_at, cover: None, pending_drop: Vec::new() }
+        Self {
+            kind, id, owned, title, subtitle, cover_url, track_ids, downloaded_at,
+            cover: None, pending_drop: Vec::new(), unavailable: Vec::new(), hidden: Vec::new(), read_at: downloaded_at,
+        }
     }
 
     pub fn key(&self) -> String {
@@ -156,6 +168,12 @@ struct LyricsFile {
 const LYRICS_RECHECK_DAYS: u64 = 30; // ouvrir les paroles d'un titre les redemande aussi (une fois par jour)
 /// Titres revérifiés au plus à chaque ouverture de session (le reste à la suivante) : pas de rafale de requêtes.
 const LYRICS_RECHECK_MAX: usize = 300;
+
+/// Jour de la dernière revue complète des paroles gardées (voir `repair_lyrics`).
+const LYRICS_DAY: &str = "lyrics-day";
+
+/// Une collection avec des titres grisés est relue en entier au bout de ce délai : l'un d'eux a pu sortir.
+const UNAVAILABLE_RECHECK_S: u64 = 20 * 3600;
 
 fn today() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400)
@@ -249,13 +267,21 @@ pub struct OfflineStore {
     journal_len: Arc<AtomicU64>,
     /// Prévient l'app (voir `on_cover_saved`).
     cover_saved: Arc<std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>>,
+    /// Titres dont la pochette et les paroles sont en train d'arriver (voir `extras_settled`).
+    extras: Arc<tokio::sync::watch::Sender<usize>>,
+    /// Une pochette ou des paroles n'ont pas pu être reçues, faute de réseau (voir `take_lost_extras`).
+    extras_lost: Arc<AtomicBool>,
 }
 
 /// Titres ajoutés par le journal, dans l'ordre. Une ligne illisible (coupure pendant l'écriture) est ignorée : ce titre
-/// n'avait pas été confirmé, il est retéléchargé.
-fn read_journal(path: &Path) -> Vec<OfflineTrack> {
-    let Ok(bytes) = std::fs::read(path) else { return Vec::new() };
-    bytes.split(|b| *b == b'\n').filter(|line| !line.is_empty()).filter_map(|line| serde_json::from_slice(line).ok()).collect()
+/// n'avait pas été confirmé, il est retéléchargé. Journal présent mais illisible par le système : une erreur, comme pour les
+/// autres fichiers ; pris pour vide, l'audio de ses titres était effacé comme orphelin.
+fn read_journal(path: &Path) -> io::Result<Vec<OfflineTrack>> {
+    let bytes = match std::fs::read(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        other => other?,
+    };
+    Ok(bytes.split(|b| *b == b'\n').filter(|line| !line.is_empty()).filter_map(|line| serde_json::from_slice(line).ok()).collect())
 }
 
 fn read_manifest<T>(path: &Path) -> io::Result<T>
@@ -382,26 +408,12 @@ fn missing_audio(root: &Path, entries: &BTreeMap<i64, OfflineTrack>) -> Vec<i64>
     })
 }
 
-/// Fichiers posés directement dans `root` (index, file d'attente), sans les dossiers.
+/// Fichiers posés directement dans ce dossier (index, pochettes), sans les sous-dossiers. Un seul accès disque par fichier (avant,
+/// trois par pochette, à chaque titre terminé).
 fn top_level_bytes(root: &Path) -> u64 {
     std::fs::read_dir(root)
         .map(|dir| dir.flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum())
         .unwrap_or(0)
-}
-
-fn stored_bytes(root: &Path) -> u64 {
-    let mut total = 0;
-    if let Ok(entries) = std::fs::read_dir(root) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                total += stored_bytes(&path);
-            } else if path.is_file() {
-                total += entry.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-            }
-        }
-    }
-    total
 }
 
 impl OfflineStore {
@@ -411,8 +423,11 @@ impl OfflineStore {
         std::fs::create_dir_all(root.join("lyrics"))?;
         let mut damaged = false;
         let mut entries: BTreeMap<i64, OfflineTrack> = read_or_set_aside(&root.join("downloads.json"), &mut damaged)?;
-        let journal = read_journal(&root.join(JOURNAL));
-        let mut changed = !journal.is_empty();
+        let journal = read_journal(&root.join(JOURNAL))?;
+        // Journal gardé tel quel tant qu'il est court. Avant, fondu à chaque lancement suivant un téléchargement : tout l'index
+        // réécrit (3 Mo pour 5 000 titres) sur le fil principal, avant le premier affichage.
+        let lines = journal.len();
+        let mut changed = lines >= JOURNAL_MAX;
         for entry in journal {
             entries.insert(entry.info.id, entry);
         }
@@ -458,8 +473,10 @@ impl OfflineStore {
             listens: Arc::new(RwLock::new(listens)),
             persist_lock: Arc::new(Mutex::new(())),
             generation: Arc::new(AtomicU64::new(0)),
-            journal_len: Arc::new(AtomicU64::new(0)),
+            journal_len: Arc::new(AtomicU64::new(lines as u64)),
             cover_saved: Arc::default(),
+            extras: Arc::new(tokio::sync::watch::channel(0).0),
+            extras_lost: Arc::default(),
         };
         // Réécrit seulement si quelque chose a changé (avant : à chaque lancement). Un échec n'empêche pas de démarrer :
         // le journal reste et sera fondu plus tard.
@@ -482,6 +499,18 @@ impl OfflineStore {
         if let Some(f) = self.cover_saved.get() {
             f();
         }
+    }
+
+    /// Attend la fin des pochettes et paroles en train d'arriver (20 s au plus) : iOS garde l'app éveillée jusque-là. Avant,
+    /// suspendue dès le titre enregistré, elle les perdait.
+    pub async fn extras_settled(&self) {
+        let mut running = self.extras.subscribe();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(20), running.wait_for(|n| *n == 0)).await;
+    }
+
+    /// Des pochettes ou paroles manquent faute de réseau : vrai une seule fois, à l'appelant de lancer leur récupération.
+    pub fn take_lost_extras(&self) -> bool {
+        self.extras_lost.swap(false, Ordering::AcqRel)
     }
 
     pub fn local(&self, id: i64) -> Option<LocalTrack> {
@@ -568,7 +597,9 @@ impl OfflineStore {
         self.entries.read().map(|e| e.keys().copied().collect()).unwrap_or_default()
     }
 
-    pub fn collections(&self) -> Vec<(OfflineCollection, usize)> {
+    /// Chaque collection, avec ses titres présents sur le téléphone et ceux qui peuvent y être : les grisés n'y comptent
+    /// pas. Avant, une playlist avec un titre retiré restait à « 499/500 » pour toujours.
+    pub fn collections(&self) -> Vec<(OfflineCollection, usize, usize)> {
         let available: BTreeSet<i64> = self.entries.read().map(|entries| entries.keys().copied().collect()).unwrap_or_default();
         let mut list: Vec<_> = self
             .collections
@@ -578,22 +609,39 @@ impl OfflineStore {
                     .values()
                     .map(|collection| {
                         let count = collection.track_ids.iter().filter(|id| available.contains(*id)).count();
-                        (self.display_collection(collection), count)
+                        let grey: BTreeSet<i64> = collection.unavailable.iter().copied().collect();
+                        let total = collection.track_ids.iter().filter(|id| available.contains(*id) || !grey.contains(*id)).count();
+                        (self.display_collection(collection), count, total)
                     })
                     .collect()
             })
             .unwrap_or_default();
-        list.sort_by_key(|(collection, _)| std::cmp::Reverse(collection.downloaded_at));
+        list.sort_by_key(|(collection, ..)| std::cmp::Reverse(collection.downloaded_at));
         list
     }
 
-    /// Collection telle qu'enregistrée (adresse Deezer de sa pochette), si rien n'y manque sur le téléphone : tous ses
-    /// titres, et sa pochette.
-    pub fn complete_collection(&self, kind: &str, id: u64) -> Option<OfflineCollection> {
-        let collection = self.collections.read().ok()?.get(&collection_key(kind, id))?.clone();
-        let cover = self.has_current_cover(&collection);
-        let entries = self.entries.read().ok()?;
-        (cover && collection.track_ids.iter().all(|id| entries.contains_key(id))).then_some(collection)
+    /// Collection telle que Deezer l'a envoyée (adresse Deezer de sa pochette, sans les titres gardés qu'il n'envoie plus),
+    /// si rien n'y manque sur le téléphone : sa pochette, et ses titres sauf ceux de `known` (retirés à la main, encore en
+    /// file) et les grisés. Avant, un seul titre grisé ou supprimé faisait relire toute la playlist à chaque lancement.
+    pub fn complete_collection(&self, kind: &str, id: u64, known: &[i64]) -> Option<OfflineCollection> {
+        let mut collection = self.collections.read().ok()?.get(&collection_key(kind, id))?.clone();
+        if !self.has_current_cover(&collection) {
+            return None;
+        }
+        let known: BTreeSet<i64> = known.iter().copied().collect();
+        let grey: BTreeSet<i64> = collection.unavailable.iter().copied().collect();
+        {
+            let entries = self.entries.read().ok()?;
+            let mut missing = collection.track_ids.iter().filter(|id| !entries.contains_key(id) && !known.contains(id)).peekable();
+            // Un titre grisé a pu sortir depuis : relue en entier de temps en temps.
+            let recent = missing.peek().is_none() || now_s().saturating_sub(collection.read_at) < UNAVAILABLE_RECHECK_S;
+            if !recent || !missing.all(|id| grey.contains(id)) {
+                return None;
+            }
+        }
+        let hidden: BTreeSet<i64> = collection.hidden.iter().copied().collect();
+        collection.track_ids.retain(|id| !hidden.contains(id));
+        Some(collection)
     }
 
     /// Sa pochette actuelle est sur le téléphone (ou elle n'en a pas). Avant, n'importe laquelle suffisait : pochette changée
@@ -702,7 +750,8 @@ impl OfflineStore {
             return Ok(());
         }
         let bytes = serde_json::to_vec(&LyricsFile { lyrics: found, checked: today() }).map_err(io::Error::other)?;
-        write_atomic(&lyrics_path(&self.root, id), &bytes)
+        // Sans attendre l'écriture physique (jusqu'à 300 à la suite) : un fichier abîmé est redemandé (voir `lyrics_due`).
+        write_replace(&lyrics_path(&self.root, id), &bytes, false)
     }
 
     pub fn lyrics(&self, id: i64) -> Option<Option<StoredLyrics>> {
@@ -718,7 +767,7 @@ impl OfflineStore {
     /// avec les paroles) à chaque fin de téléchargement. Les paroles (quelques Ko par titre) ne sont pas comptées.
     pub fn total_bytes(&self) -> u64 {
         let audio: u64 = self.entries.read().map(|e| e.values().map(|t| t.bytes).sum()).unwrap_or(0);
-        audio + stored_bytes(&self.root.join("covers")) + top_level_bytes(&self.root)
+        audio + top_level_bytes(&self.root.join("covers")) + top_level_bytes(&self.root)
     }
 
     /// Un titre déjà attendu pour lui-même le reste (adresse renouvelée pendant le téléchargement d'une collection).
@@ -769,9 +818,10 @@ impl OfflineStore {
         self.remove_many(&[id])
     }
 
-    /// Les fichiers sont supprimés AVANT la réécriture des manifests : disque plein, la réécriture échouait et rien
-    /// n'était jamais libéré. Un manifest resté ancien ne pose pas de problème : au lancement, un titre dont l'audio
-    /// manque est ignoré (voir `open`).
+    /// Index réécrit AVANT de supprimer les fichiers : app tuée au milieu, les titres restants d'une playlist supprimée
+    /// revenaient en titres téléchargés seuls, pour toujours ; ce ne sont plus que des orphelins, effacés au lancement.
+    /// Disque plein, cette réécriture échoue : les fichiers sont supprimés quand même (c'est ce qui libère la place), puis
+    /// elle est retentée.
     pub fn remove_many(&self, ids: &[i64]) -> io::Result<()> {
         if ids.is_empty() {
             return Ok(());
@@ -784,6 +834,7 @@ impl OfflineStore {
             let mut entries = self.entries.write().map_err(|_| io::Error::other("index des téléchargements verrouillé"))?;
             ids.iter().filter_map(|id| entries.remove(id)).collect()
         };
+        let saved = removed.is_empty() || self.persist().is_ok();
         for entry in &removed {
             let _ = std::fs::remove_file(audio_path(&self.root, entry.info.id, &entry.ext));
             let _ = std::fs::remove_file(lyrics_path(&self.root, entry.info.id));
@@ -794,7 +845,7 @@ impl OfflineStore {
             let _ = std::fs::remove_file(self.root.join(cover));
         }
         let mut first = None;
-        if !removed.is_empty() {
+        if !saved {
             keep_first(&mut first, self.persist());
         }
         if was_pending {
@@ -828,7 +879,8 @@ impl OfflineStore {
         Ok(Some(removed))
     }
 
-    /// Ajoute un titre en tête d'une collection téléchargée (titre aimé : du plus récent au plus ancien).
+    /// Ajoute un titre à une collection téléchargée, à la même place que chez Deezer : en tête des Titres aimés (du plus
+    /// récent au plus ancien), à la fin d'une playlist. Avant, toujours en tête.
     /// `false` si la collection n'est pas téléchargée ou contient déjà le titre.
     pub fn add_collection_track(&self, kind: &str, id: u64, track_id: i64) -> io::Result<bool> {
         let mut collections = self
@@ -841,7 +893,11 @@ impl OfflineStore {
         if collection.track_ids.contains(&track_id) {
             return Ok(false);
         }
-        collection.track_ids.insert(0, track_id);
+        if kind == "loved" {
+            collection.track_ids.insert(0, track_id);
+        } else {
+            collection.track_ids.push(track_id);
+        }
         drop(collections);
         self.persist_collections()?;
         Ok(true)
@@ -1360,6 +1416,48 @@ fn sync_removal_limit(previous: usize) -> usize {
     (previous / 4).max(20)
 }
 
+/// Parmi ces titres absents de la réponse de Deezer, ceux qu'il a retirés de son catalogue (plus de fiche, ou plus aucun
+/// droit) : il ne les envoie plus, mais personne ne les a enlevés de la collection. Avant, la synchro les supprimait du
+/// téléphone, alors qu'ils ne peuvent plus être retéléchargés. `None` : Deezer ne répond pas, on ne sait pas.
+async fn withdrawn(api: &DeezerClient, dropped: &[i64]) -> Option<BTreeSet<i64>> {
+    #[cfg(test)]
+    return tests::withdrawn(api, dropped);
+    #[cfg(not(test))]
+    {
+        // MP3 importés et épisodes : retirés par l'utilisateur ou leur éditeur, comme avant.
+        let mut gone: BTreeSet<i64> = dropped.iter().copied().filter(|id| *id > 0 && !dz_api::is_episode(*id)).collect();
+        let songs: Vec<i64> = gone.iter().copied().collect();
+        for chunk in songs.chunks(100) {
+            for track in api.tracks_info(chunk).await.ok()? {
+                if !(track.restricted && track.fallback_id.is_none()) {
+                    gone.remove(&track.id);
+                }
+            }
+        }
+        Some(gone)
+    }
+}
+
+/// `list` avec les titres `keep` remis à leur place de `before` (après le titre qui les précédait).
+fn put_back(list: &[i64], before: &[i64], keep: &BTreeSet<i64>) -> Vec<i64> {
+    let there: BTreeSet<i64> = list.iter().copied().collect();
+    let mut after: BTreeMap<Option<i64>, Vec<i64>> = BTreeMap::new();
+    let mut last = None;
+    for id in before {
+        if there.contains(id) {
+            last = Some(*id);
+        } else if keep.contains(id) {
+            after.entry(last).or_default().push(*id);
+        }
+    }
+    let mut out = after.remove(&None).unwrap_or_default();
+    for id in list {
+        out.push(*id);
+        out.extend(after.remove(&Some(*id)).unwrap_or_default());
+    }
+    out
+}
+
 pub async fn store_collection(api: Arc<DeezerClient>, store: OfflineStore, collection: OfflineCollection) -> Result<OfflineCollection, DownloadError> {
     store_collection_removing(api, store, collection).await.map(|(saved, _)| saved)
 }
@@ -1400,17 +1498,29 @@ pub async fn store_collection_removing(
         let kept: BTreeSet<i64> = collection.track_ids.iter().copied().collect();
         saved.track_ids.iter().copied().filter(|id| !kept.contains(id)).collect()
     });
+    let gone = if dropped.is_empty() { Some(BTreeSet::new()) } else { withdrawn(&api, &dropped).await };
+    // Pas de réponse sur ces titres : aucun n'est supprimé cette fois.
+    let unsure = gone.is_none();
+    let gone = gone.unwrap_or_default();
+    let dropped: Vec<i64> = dropped.into_iter().filter(|id| !gone.contains(id)).collect();
     let mut dropped_sorted = dropped.clone();
     dropped_sorted.sort_unstable();
     let large = previous.as_ref().is_some_and(|saved| dropped.len() > sync_removal_limit(saved.track_ids.len()));
     // Même forte baisse (mêmes titres en moins) à deux synchros de suite : c'est un vrai retrait (25 titres retirés d'une
     // playlist de 100…), appliqué. Avant, il ne l'était jamais : les titres restaient téléchargés pour rien.
     let confirmed = large && previous.as_ref().is_some_and(|saved| saved.pending_drop == dropped_sorted);
-    let suspicious = large && !confirmed;
-    if suspicious {
-        collection.track_ids.extend(dropped.iter().copied());
+    let suspicious = unsure || large && !confirmed;
+    if let Some(saved) = previous.as_ref().filter(|_| suspicious || !gone.is_empty()) {
+        let mut keep = gone.clone();
+        if suspicious {
+            keep.extend(dropped.iter().copied());
+        }
+        collection.track_ids = put_back(&collection.track_ids, &saved.track_ids, &keep);
+    }
+    if suspicious && !unsure {
         collection.pending_drop = dropped_sorted;
     }
+    collection.hidden = gone.into_iter().collect();
     store.insert_collection(collection.clone())?;
     let removed = if suspicious || dropped.is_empty() { Vec::new() } else { store.remove_unused(&dropped)? };
     if !store.has_current_cover(&collection) {
@@ -1495,7 +1605,7 @@ pub async fn import_download(
     pending: PendingDownload,
     source: PathBuf,
 ) -> Result<OfflineTrack, DownloadError> {
-    let PendingDownload { info, stream_id, ext, encrypted, cuts, .. } = pending;
+    let PendingDownload { mut info, stream_id, ext, encrypted, cuts, .. } = pending;
     let id = info.id;
     let dec: Arc<dyn ChunkDecryptor> = if encrypted { dz_decrypt::decryptor(stream_id) } else { Arc::new(Passthrough) };
     let part = store.root.join("audio").join(format!("{id}.part"));
@@ -1504,6 +1614,8 @@ pub async fn import_download(
     // fois le nouveau enregistré (sinon, il est remis en place). Le titre reste écoutable pendant toute la mise à jour.
     let previous = store.entries.read().ok().and_then(|entries| entries.get(&id).cloned());
     let kept = previous.as_ref().map(|p| audio_path(&store.root, id, &p.ext));
+    // Date d'ajout (tri hors ligne) : la fiche redemandée pour une mise à jour de la qualité ne l'a pas. Avant, elle était perdue.
+    info.added_at = info.added_at.or(previous.as_ref().and_then(|p| p.info.added_at));
     let aside = store.root.join("audio").join(format!("{id}.old"));
 
     // Épisode dont une pub est retirée au début : la coupe peut laisser quelques octets avant le premier son, que le
@@ -1602,7 +1714,16 @@ async fn undo_import(store: &OfflineStore, id: i64, audio: &Path, update: bool, 
 /// Pochette et paroles d'un titre qui vient d'être enregistré, en arrière-plan. Sans réseau ou sans session, rien n'est
 /// marqué : la vérification des pochettes et la récupération des paroles à l'ouverture de la session s'en chargent.
 fn fetch_extras(api: Arc<DeezerClient>, store: OfflineStore, entry: OfflineTrack) {
+    struct Running(OfflineStore);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            self.0.extras.send_modify(|n| *n -= 1);
+        }
+    }
+    store.extras.send_modify(|n| *n += 1);
+    let running = Running(store.clone());
     tokio::spawn(async move {
+        let _running = running;
         let id = entry.info.id;
         // Mise à jour de la qualité : la pochette du fichier d'avant est gardée (avant, elle était revérifiée à chaque
         // titre mis à jour). Sa vérification habituelle s'en occupe si elle doit changer.
@@ -1614,6 +1735,9 @@ fn fetch_extras(api: Arc<DeezerClient>, store: OfflineStore, entry: OfflineTrack
             let connected = api.session().await.is_some();
             // Réseau coupé pendant le téléchargement de la pochette : rien de noté, la vérification suivante s'en charge.
             let cover = fetched.as_ref().ok().cloned().flatten();
+            if cover.is_none() && !(connected && fetched.is_ok()) {
+                store.extras_lost.store(true, Ordering::Release);
+            }
             if cover.is_some() || (connected && fetched.is_ok()) {
                 let url = info.cover_url.filter(|url| original.as_ref() != Some(url));
                 let update = CoverUpdate { id, cover: cover.clone(), url, failed: cover.is_none() };
@@ -1651,8 +1775,8 @@ async fn discard(store: &OfflineStore, audio: &Path, cover: Option<&str>) {
 /// Paroles d'un titre qui vient d'être téléchargé. Seulement si une session est ouverte : sinon (app lancée sans
 /// réseau), elles seront récupérées par `repair_lyrics` à l'ouverture de la session. Un échec ne bloque jamais le titre.
 async fn fetch_lyrics_if_connected(api: &DeezerClient, store: &OfflineStore, id: i64) {
-    if api.session().await.is_some() {
-        let _ = fetch_lyrics(api, store, id).await;
+    if api.session().await.is_none() || fetch_lyrics(api, store, id).await == LyricsFetch::NetworkDown {
+        store.extras_lost.store(true, Ordering::Release);
     }
 }
 
@@ -1661,7 +1785,9 @@ async fn fetch_lyrics(api: &DeezerClient, store: &OfflineStore, id: i64) -> Lyri
     let found = match api.lyrics(id).await {
         Ok(found) => found,
         Err(dz_api::DeezerError::Http(e)) if e.is_connect() || e.is_timeout() => return LyricsFetch::NetworkDown,
-        Err(dz_api::DeezerError::InvalidArl | dz_api::DeezerError::SessionExpired) => return LyricsFetch::NetworkDown,
+        // Deezer refuse ou est en panne : pareil pour les suivants. Avant, jusqu'à 600 demandes de plus partaient aussitôt.
+        Err(dz_api::DeezerError::Http(e)) if e.status().is_some_and(|s| s.as_u16() == 429 || s.is_server_error()) => return LyricsFetch::NetworkDown,
+        Err(dz_api::DeezerError::InvalidArl | dz_api::DeezerError::SessionExpired | dz_api::DeezerError::Unreachable) => return LyricsFetch::NetworkDown,
         // Trop de requêtes : Deezer refuse tout pendant un moment, inutile de continuer avec les titres suivants.
         Err(dz_api::DeezerError::Gateway(g)) if g.to_ascii_uppercase().contains("QUOTA") => return LyricsFetch::NetworkDown,
         Err(_) => return LyricsFetch::Failed,
@@ -1695,12 +1821,19 @@ pub async fn repair_lyrics(api: Arc<DeezerClient>, store: OfflineStore) {
     }
     let _release = Release;
     // Absentes, illisibles (fichier abîmé), ou sans paroles synchronisées depuis plus d'un mois : redemandées.
-    // Un fichier lu par titre (souvent tous) : hors des fils du cœur, qui servent aussi au lecteur et à l'accueil au
-    // moment où la session s'ouvre.
+    // Hors des fils du cœur, qui servent aussi au lecteur et à l'accueil au moment où la session s'ouvre. Chaque fichier n'est
+    // relu qu'une fois par jour ; les autres fois, seuls les titres sans fichier sont cherchés, d'un regard sur le dossier.
+    // Avant, tous étaient relus à chaque ouverture de session (0,2 s de calcul pour 5 000 titres sur PC).
     let scan = store.clone();
-    let Ok(missing) = tokio::task::spawn_blocking(move || {
+    let Ok((missing, full)) = tokio::task::spawn_blocking(move || {
         let ids: Vec<i64> = scan.entries.read().map(|e| e.keys().copied().collect()).unwrap_or_default();
-        ids.into_iter().filter(|id| scan.lyrics_due(*id)).take(LYRICS_RECHECK_MAX).collect::<Vec<i64>>()
+        let full = std::fs::read_to_string(scan.root.join(LYRICS_DAY)).ok().and_then(|d| d.parse().ok()) != Some(today());
+        let there: std::collections::HashSet<std::ffi::OsString> = match std::fs::read_dir(scan.root.join("lyrics")) {
+            Ok(files) if !full => files.flatten().map(|f| f.file_name()).collect(),
+            _ => Default::default(),
+        };
+        let due = |id: &i64| (full || !lyrics_path(&scan.root, *id).file_name().is_some_and(|name| there.contains(name))) && scan.lyrics_due(*id);
+        (ids.into_iter().filter(due).take(LYRICS_RECHECK_MAX).collect::<Vec<i64>>(), full)
     })
     .await
     else {
@@ -1710,8 +1843,13 @@ pub async fn repair_lyrics(api: Arc<DeezerClient>, store: OfflineStore) {
     for chunk in missing.chunks(3) {
         let results = futures_util::future::join_all(chunk.iter().map(|id| fetch_lyrics(&api, &store, *id))).await;
         if results.contains(&LyricsFetch::NetworkDown) {
+            store.extras_lost.store(true, Ordering::Release);
             return;
         }
+    }
+    // Tout revu : pas avant demain. Il en restait : la suite à la prochaine ouverture de session, comme avant.
+    if full && missing.len() < LYRICS_RECHECK_MAX {
+        let _ = std::fs::write(store.root.join(LYRICS_DAY), today().to_string());
     }
 }
 
@@ -1750,7 +1888,10 @@ pub async fn repair_covers(api: Arc<DeezerClient>, store: OfflineStore) -> bool 
         match api.tracks_info(chunk).await {
             Ok(found) => originals.extend(found.into_iter().filter_map(|t| Some((t.id, t.cover_url?)))),
             // Pas de réseau, ou Deezer ne répond pas : tout reprend plus tard.
-            Err(_) => return false,
+            Err(_) => {
+                store.extras_lost.store(true, Ordering::Release);
+                return false;
+            }
         }
     }
     check_covers(&api, &store, entries, &originals).await
@@ -1787,8 +1928,11 @@ async fn check_covers(api: &DeezerClient, store: &OfflineStore, entries: Vec<Off
         .buffer_unordered(3)
         .ready_chunks(30);
     while let Some(batch) = checks.next().await {
-        // Réseau coupé : ces titres-là ne sont pas notés, et la suite attend la prochaine ouverture de session.
+        // Réseau coupé : ces titres-là ne sont pas notés, et la suite attend le retour du réseau (voir `take_lost_extras`).
         let offline = batch.iter().any(Result::is_err);
+        if offline {
+            store.extras_lost.store(true, Ordering::Release);
+        }
         let updates: Vec<CoverUpdate> = batch.into_iter().filter_map(Result::ok).collect();
         // Lot vide (réseau coupé dès le premier titre) : rien d'enregistré. Avant, il était compté comme enregistré, et
         // l'app relisait toutes les listes des téléchargements pour rien.
@@ -1995,7 +2139,7 @@ mod tests {
 
     /// Ce que `total_bytes` doit compter, relevé sur le disque : audio, pochettes et fichiers d'index.
     fn counted_on_disk(root: &Path) -> u64 {
-        stored_bytes(&root.join("audio")) + stored_bytes(&root.join("covers")) + top_level_bytes(root)
+        top_level_bytes(&root.join("audio")) + top_level_bytes(&root.join("covers")) + top_level_bytes(root)
     }
 
     fn root(name: &str) -> PathBuf {
@@ -2305,6 +2449,86 @@ mod tests {
 
     fn api() -> Arc<DeezerClient> {
         Arc::new(DeezerClient::new().unwrap())
+    }
+
+    /// Titre retiré du catalogue de Deezer, et titre pour lequel Deezer ne répond pas (voir `withdrawn`).
+    const WITHDRAWN: i64 = 7777;
+    const NO_ANSWER: i64 = 8888;
+
+    pub(super) fn withdrawn(_: &DeezerClient, dropped: &[i64]) -> Option<BTreeSet<i64>> {
+        (!dropped.contains(&NO_ANSWER)).then(|| dropped.iter().copied().filter(|id| *id == WITHDRAWN).collect())
+    }
+
+    #[tokio::test]
+    async fn a_track_withdrawn_by_deezer_stays_on_the_phone() {
+        let root = root("withdrawn");
+        let store = OfflineStore::open(root.clone()).unwrap();
+        store_collection(api(), store.clone(), playlist(10, vec![1, WITHDRAWN, 2, 3])).await.unwrap();
+        for id in [1, WITHDRAWN, 2, 3] {
+            insert_file(&store, id);
+        }
+        // Deezer n'envoie plus ni le titre retiré du catalogue, ni le 3, enlevé de la playlist : seul le 3 part.
+        for _ in 0..2 {
+            let (saved, removed) = store_collection_removing(api(), store.clone(), playlist(10, vec![1, 2, 4])).await.unwrap();
+            assert_eq!(saved.track_ids, vec![1, WITHDRAWN, 2, 4], "gardé, à sa place");
+            assert!(removed.is_empty() || removed == vec![3]);
+            assert!(store.local(WITHDRAWN).is_some() && store.local(3).is_none());
+        }
+        insert_file(&store, 4);
+        // Comparée à Deezer sans lui : c'est ce qu'il envoie.
+        assert_eq!(store.complete_collection("playlist", 10, &[]).unwrap().track_ids, vec![1, 2, 4]);
+        // Playlist supprimée : lui aussi.
+        store.remove_collection("playlist", 10).unwrap();
+        assert!(store.local(WITHDRAWN).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn nothing_is_removed_when_deezer_does_not_say_what_happened_to_a_track() {
+        let root = root("unsure");
+        let store = OfflineStore::open(root.clone()).unwrap();
+        store_collection(api(), store.clone(), playlist(10, vec![NO_ANSWER, 1, 2])).await.unwrap();
+        for id in [NO_ANSWER, 1, 2] {
+            insert_file(&store, id);
+        }
+        let (saved, removed) = store_collection_removing(api(), store.clone(), playlist(10, vec![2])).await.unwrap();
+        assert!(removed.is_empty());
+        assert_eq!(saved.track_ids, vec![NO_ANSWER, 1, 2]);
+        assert!(store.local(1).is_some() && store.local(NO_ANSWER).is_some());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn grey_or_known_missing_tracks_do_not_make_a_collection_incomplete() {
+        let root = root("grey");
+        let store = OfflineStore::open(root.clone()).unwrap();
+        let mut list = playlist(10, vec![1, 2, 3, 4]);
+        list.unavailable = vec![2, 4];
+        store_collection(api(), store.clone(), list).await.unwrap();
+        insert_file(&store, 1);
+        insert_file(&store, 4); // grisé depuis, mais téléchargé avant
+        let (_, there, total) = store.collections().remove(0);
+        assert_eq!((there, total), (2, 3), "le titre grisé absent ne compte pas");
+        assert!(store.complete_collection("playlist", 10, &[]).is_none(), "le 3 manque sans raison connue");
+        assert!(store.complete_collection("playlist", 10, &[3]).is_some(), "le 3 a été supprimé à la main");
+        // Dernière lecture complète trop ancienne : le titre grisé a pu sortir.
+        store.collections.write().unwrap().get_mut("playlist:10").unwrap().read_at = now_s() - UNAVAILABLE_RECHECK_S;
+        assert!(store.complete_collection("playlist", 10, &[3]).is_none());
+        assert!(store.complete_collection("playlist", 10, &[2, 3]).is_some(), "aucun titre grisé à surveiller");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_added_track_takes_the_same_place_as_on_deezer() {
+        let root = root("add-order");
+        let store = OfflineStore::open(root.clone()).unwrap();
+        store_collection(api(), store.clone(), playlist(10, vec![1, 2])).await.unwrap();
+        store_collection(api(), store.clone(), OfflineCollection::new("loved".into(), 5, false, String::new(), String::new(), None, vec![1, 2])).await.unwrap();
+        assert!(store.add_collection_track("playlist", 10, 3).unwrap());
+        assert!(store.add_collection_track("loved", 5, 3).unwrap());
+        assert_eq!(store.collection("playlist", 10).unwrap().0.track_ids, vec![1, 2, 3]);
+        assert_eq!(store.collection("loved", 5).unwrap().0.track_ids, vec![3, 1, 2]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn playlist(id: u64, tracks: Vec<i64>) -> OfflineCollection {
@@ -2689,13 +2913,18 @@ mod tests {
 
         let store = OfflineStore::open(root.clone()).unwrap();
         assert_eq!(store.list().len(), 3);
-        assert!(!root.join(JOURNAL).exists(), "fondu dans downloads.json au lancement");
-        let written = std::fs::metadata(root.join("downloads.json")).unwrap().modified().unwrap();
+        assert!(!root.join("downloads.json").exists(), "journal court : rien de réécrit au lancement");
+        // Le titre suivant s'ajoute au même journal, sans se coller à la ligne coupée.
+        insert_file(&store, 4);
         drop(store);
-        // Rien de changé : plus de réécriture à chaque lancement.
-        std::thread::sleep(std::time::Duration::from_millis(20));
         let store = OfflineStore::open(root.clone()).unwrap();
-        assert_eq!(std::fs::metadata(root.join("downloads.json")).unwrap().modified().unwrap(), written);
+        assert_eq!(store.ids(), vec![1, 2, 3, 4]);
+        // Fichier manquant : l'index est réécrit, et le journal y est fondu.
+        std::fs::remove_file(audio_path(&root, 4, "mp3")).unwrap();
+        drop(store);
+        let store = OfflineStore::open(root.clone()).unwrap();
+        assert_eq!(store.ids(), vec![1, 2, 3]);
+        assert!(!root.join(JOURNAL).exists() && root.join("downloads.json").exists());
 
         // Au-delà de `JOURNAL_MAX` lignes, réécriture complète et journal vidé.
         for id in 10..10 + JOURNAL_MAX as i64 + 1 {
@@ -2843,7 +3072,7 @@ mod tests {
         let changed = OfflineCollection::new("playlist".into(), 10, true, "Ma playlist".into(), String::new(), Some("http://127.0.0.1:9/unavailable.jpg".into()), vec![]);
         let saved = store_collection(api.clone(), store.clone(), changed).await.unwrap();
         assert_eq!(saved.cover_url.as_deref(), root.join(relative).to_str());
-        assert!(store.complete_collection("playlist", 10).is_none(), "nouvelle pochette pas reçue : à redemander");
+        assert!(store.complete_collection("playlist", 10, &[]).is_none(), "nouvelle pochette pas reçue : à redemander");
 
         // Même adresse à la synchro suivante, image disponible : redemandée. Avant, l'ancienne restait pour toujours.
         let url = cover_url(&image_server(), "good");
@@ -2853,10 +3082,10 @@ mod tests {
         store.insert_collection(late).unwrap();
         store_collection(api, store.clone(), again()).await.unwrap();
         for _ in 0..100 {
-            if store.complete_collection("playlist", 10).is_some() { break }
+            if store.complete_collection("playlist", 10, &[]).is_some() { break }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        assert!(store.complete_collection("playlist", 10).is_some());
+        assert!(store.complete_collection("playlist", 10, &[]).is_some());
         std::fs::remove_dir_all(root).unwrap();
     }
 

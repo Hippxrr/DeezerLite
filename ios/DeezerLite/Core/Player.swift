@@ -69,6 +69,7 @@ final class Player {
         didSet {
             guard oldValue.playing != status.playing else { return }
             isPlaying = status.playing
+            BackgroundDownloadManager.shared.balance() // la musique et les téléchargements se partagent le réseau
             // Boutons lecture / pause redessinés encore une fois, juste après, avec l'état final. Avant, SwiftUI les
             // redessinait parfois au moment même du changement, avec l'ancienne valeur, puis plus du tout : l'icône
             // restait sur pause alors que le son était arrêté (barre d'onglets complète surtout).
@@ -195,6 +196,8 @@ final class Player {
     private(set) var downloadStates: [Int64: DownloadUpdate] = [:]
     private(set) var downloadTracks: [Int64: Track] = [:]
     private(set) var downloadBytes: UInt64 = 0
+    /// Pourquoi la file des téléchargements attend ; `nil` : elle avance (ou elle est vide).
+    var downloadPause: DownloadPause?
     /// Plusieurs lignes peuvent afficher le même titre (page + file, doublon dans une playlist) : toutes sont suivies.
     @ObservationIgnored private var downloadRows: [Int64: [WeakTrackDownloadStatus]] = [:]
     @ObservationIgnored private var downloadsRefreshTask: Task<Void, Never>?
@@ -281,8 +284,12 @@ final class Player {
                     async let h: Void = loadHome(force: false)
                     async let p: Void = loadLibrary(0, force: false)
                     _ = await (h, p)
+                    // Albums et Artistes ouverts pendant la coupure. Avant, ils restaient sur « Réessayer ».
+                    for tab in 1...2 where loadFailed.contains("library\(tab)") { await loadLibrary(tab, force: false) }
                 }
             }
+            resumeDownloadsSync()
+            NotificationCenter.default.post(name: CoverLoader.networkBack, object: nil)
             // Lancé sans réseau : la session Deezer est ouverte maintenant que le réseau est revenu.
             if loggedIn == true, !sessionReady {
                 Task { await restore() }
@@ -330,8 +337,18 @@ final class Player {
         downloadTracks = nextTracks
         downloadStates = nextStates
         syncDownloadRows(accepted.map(\.id))
-        showToast(accepted.isEmpty ? tr("Déjà en cours") : accepted.count == 1 ? tr("1 titre à mettre à jour") : tr("%@ titres à mettre à jour", number(accepted.count)))
+        showToast(accepted.isEmpty ? tr("Déjà en cours") : waitingForWifi ?? (accepted.count == 1 ? tr("1 titre à mettre à jour") : tr("%@ titres à mettre à jour", number(accepted.count))), seconds: waitingForWifi == nil ? 2 : 4)
     }
+
+    /// Message d'un téléchargement demandé en données mobiles avec « Wi-Fi seulement ». Avant, remplacé aussitôt par
+    /// « 1 téléchargement ajouté », il ne s'affichait jamais.
+    private var waitingForWifi: String? {
+        BackgroundDownloadManager.shared.waitingForWifi ? tr("Téléchargement au retour du Wi-Fi (réglage « Wi-Fi seulement »).") : nil
+    }
+
+    /// Nom affiché d'une collection. Le cœur appelle toujours les titres aimés « Titres aimés » : avant, ce nom français restait
+    /// dans les messages en anglais et en espagnol, et une fois la liste renommée.
+    private func shownTitle(kind: String, _ title: String) -> String { kind == "loved" ? lovedTitle : title }
 
     /// Deezer n'a pas la qualité `wanted` (« FLAC »…) pour ce titre : il n'est plus proposé pour elle (sinon, redemandé à
     /// chaque mise à jour). `wanted` : qualité du moment où la mise à jour a été préparée. Avant, celle du moment de la
@@ -344,6 +361,14 @@ final class Player {
     }
 
     private func qualityUnavailable(_ q: AudioQuality) -> Set<Int64> {
+        // Oublié tous les mois : Deezer complète son catalogue. Avant, un titre noté une fois n'était plus jamais proposé.
+        let now = Date().timeIntervalSince1970
+        if now - UserDefaults.standard.double(forKey: "qualityUnavailableSince") > 30 * 24 * 3600 {
+            for quality in [AudioQuality.flac, .mp3High, .mp3Low] {
+                UserDefaults.standard.removeObject(forKey: Self.qualityUnavailableKey(quality))
+            }
+            UserDefaults.standard.set(now, forKey: "qualityUnavailableSince")
+        }
         let saved = UserDefaults.standard.array(forKey: Self.qualityUnavailableKey(q)) as? [NSNumber] ?? []
         return Set(saved.map(\.int64Value))
     }
@@ -363,6 +388,7 @@ final class Player {
         downloadQuality = q
         UserDefaults.standard.set(Player.raw(q), forKey: "downloadQuality")
         core?.setDownloadQuality(quality: q)
+        BackgroundDownloadManager.shared.downloadQualityChanged()
     }
 
     func download(_ detail: Detail) {
@@ -375,7 +401,7 @@ final class Player {
             do {
                 let missing = try await self.storeDownloadCollection(detail)
                 if missing.isEmpty {
-                    self.showToast(tr("%@ est disponible hors ligne", detail.title))
+                    self.showToast(tr("%@ est disponible hors ligne", self.shownTitle(kind: detail.kind, detail.title)))
                 } else if stops != self.downloadStops {
                     // « Tout arrêter » pendant la préparation : ses titres aussi. Avant, ils partaient quand même juste après.
                     self.skipDownloads(missing.map(\.id))
@@ -395,8 +421,8 @@ final class Player {
             guard self.downloadedCollection(kind: kind, id: id) != nil else { return } // supprimée entre-temps
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    // Chacun est mis en tête : dans l'ordre inverse, ils gardent celui de la page.
-                    for track in ids.reversed() { _ = try core.addDownloadTrackToCollection(kind: kind, id: id, trackId: track) }
+                    // Titres aimés : chacun est mis en tête ; dans l'ordre inverse, ils gardent celui de la page.
+                    for track in kind == "loved" ? ids.reversed() : ids { _ = try core.addDownloadTrackToCollection(kind: kind, id: id, trackId: track) }
                 }.value
                 self.download(tracks)
             } catch { self.message = self.describe(error) }
@@ -420,24 +446,21 @@ final class Player {
     /// Change à chaque titre ajouté ou retiré d'une collection téléchargée (cœur, playlist).
     @ObservationIgnored private var collectionEdits = 0
 
-    /// `stops` : `downloadStops` au début de la synchro (voir `syncDownloadedCollections`).
-    private func syncDownloadedCollection(kind: String, id: UInt64, stops: Int? = nil) async {
-        guard let core, downloadedCollection(kind: kind, id: id) != nil else { return }
+    /// `stops` : `downloadStops` au début de la synchro (voir `syncDownloadedCollections`). Faux : Deezer est injoignable.
+    @discardableResult
+    private func syncDownloadedCollection(kind: String, id: UInt64, stops: Int? = nil) async -> Bool {
+        guard let core, downloadedCollection(kind: kind, id: id) != nil else { return true }
         let stops = stops ?? downloadStops
         let gen = profileGeneration
         let edits = collectionEdits
-        // Playlist ou album inchangé et complet sur le téléphone : une petite requête (0,5 Ko) suffit à le savoir. Avant, tous
-        // ses titres étaient relus à chaque lancement.
-        if kind != "loved", await core.downloadedUnchanged(kind: kind, id: id) { return }
         let fresh: Detail
         do {
-            fresh = kind == "loved"
-                ? try await core.lovedDetail(fresh: false)
-                : try await core.openDetail(kind: kind, id: id)
-        } catch { return }
-        // Deezer injoignable : le cœur a renvoyé la copie hors ligne, qu'il ne faut pas réenregistrer
-        // (les titres pas encore téléchargés disparaîtraient de la collection).
-        guard !fresh.offline else { return }
+            // Titres qui manquent pour une raison connue (supprimés à la main, en file, en échec) : ils ne font pas relire toute
+            // la collection.
+            let known = Array(skippedDownloads.union(downloadStates.keys))
+            guard let changed = try await core.downloadedChanges(kind: kind, id: id, known: known) else { return true } // inchangée
+            fresh = changed
+        } catch { return !BackgroundDownloadManager.shared.isNetworkError(error) }
         // Dans la file des modifications, et relue là : une suppression demandée pendant la requête passe avant (avant,
         // la collection supprimée était recréée puis retéléchargée en entier).
         await editDownloads {
@@ -454,14 +477,31 @@ final class Player {
             // « Tout arrêter » pendant la synchro : ses titres aussi. Avant, ils partaient quand même juste après.
             if stops == self.downloadStops { self.download(new) } else { self.skipDownloads(new.map(\.id)) }
         }.value
+        return true
     }
 
-    /// Une collection qui échoue (playlist supprimée sur Deezer…) n'empêche plus la synchro des suivantes.
+    /// Synchro arrêtée par le réseau, à refaire.
+    @ObservationIgnored private var syncPending = false
+
+    /// Une collection qui échoue (playlist supprimée sur Deezer…) n'empêche pas la synchro des suivantes. Deezer injoignable :
+    /// arrêt. Avant, chacune attendait à son tour pour rien, puis plus rien n'était refait avant le lancement suivant.
     private func syncDownloadedCollections() async {
-        let (saved, stops) = (downloadCollections, downloadStops)
+        let (saved, stops, gen) = (downloadCollections, downloadStops, profileGeneration)
         for collection in saved {
-            await syncDownloadedCollection(kind: collection.kind, id: collection.id, stops: stops)
+            // Autre profil ouvert entre-temps : il a sa propre synchro.
+            guard gen == profileGeneration, sessionReady else { return }
+            guard await syncDownloadedCollection(kind: collection.kind, id: collection.id, stops: stops) else {
+                syncPending = true
+                return
+            }
         }
+    }
+
+    /// Retour du réseau ou dans l'app : la synchro arrêtée par une coupure est refaite.
+    private func resumeDownloadsSync() {
+        guard syncPending, sessionReady else { return }
+        syncPending = false
+        Task { await syncDownloadedCollections() }
     }
 
     /// Ajoute un titre à une collection téléchargée et lance son téléchargement, sans recharger toute la collection.
@@ -480,7 +520,9 @@ final class Player {
                 await self.refreshDownloadsInBackground()
                 // Collection retirée entre-temps : le titre n'y est pas, il ne doit pas devenir un téléchargement seul.
                 guard added else { return }
-                if !self.downloadedIds.contains(tid), self.downloadStates[tid] == nil { self.download([track]) }
+                // Titre grisé (pas encore sorti, retiré) : Deezer le refuse, et l'échec revenait à chaque lancement. La synchro le
+                // prendra à sa sortie.
+                if !track.unavailable, !self.downloadedIds.contains(tid), self.downloadStates[tid] == nil { self.download([track]) }
             } catch {
                 self.showToast(tr("La copie hors ligne n'a pas pu être actualisée"), seconds: 4)
             }
@@ -659,7 +701,7 @@ final class Player {
     /// la place que ça prendra). Avant, l'appui lançait ou supprimait tout de suite.
     func toggleDownload(_ card: Card) {
         if let collection = downloadedCollection(kind: card.kind, id: card.id) {
-            downloadAsk = DownloadAsk(remove: true, title: card.title) { [weak self] in self?.removeDownloadCollection(collection) }
+            downloadAsk = DownloadAsk(remove: true, title: shownTitle(kind: card.kind, card.title)) { [weak self] in self?.removeDownloadCollection(collection) }
             return
         }
         let key = Self.preparingKey(kind: card.kind, id: card.id)
@@ -671,7 +713,8 @@ final class Player {
         Task {
             defer { preparingDownloads.remove(key) }
             if let detail = await detail(route, force: false), !detail.offline {
-                downloadAsk = DownloadAsk(remove: false, title: detail.title, estimate: downloadEstimate(detail.tracks)) { [weak self] in
+                toast = nil // « Préparation… » restait affiché 10 s, même après « Annuler »
+                downloadAsk = DownloadAsk(remove: false, title: shownTitle(kind: detail.kind, detail.title), estimate: downloadEstimate(detail.tracks)) { [weak self] in
                     self?.download(detail)
                 }
             } else {
@@ -724,7 +767,9 @@ final class Player {
         downloadStates = nextStates
         syncDownloadRows(accepted.map(\.id))
         let count = accepted.count
-        showToast(count == 0 ? tr("Déjà téléchargé ou en cours") : count == 1 ? tr("1 téléchargement ajouté") : tr("%@ téléchargements ajoutés", "\(count)"))
+        showToast(count == 0 ? tr("Déjà téléchargé ou en cours")
+            : waitingForWifi ?? (count == 1 ? tr("1 téléchargement ajouté") : tr("%@ téléchargements ajoutés", "\(count)")),
+                  seconds: waitingForWifi == nil ? 2 : 4)
     }
 
     /// Ordre de la file de téléchargement (pour l'écran Téléchargements).
@@ -786,7 +831,7 @@ final class Player {
                 // Copies hors ligne gardées en mémoire : elles montraient encore la collection supprimée.
                 self.forgetOfflineDetails()
                 await self.refreshDownloadsInBackground()
-                self.showToast(tr("%@ supprimé des téléchargements", collection.title))
+                self.showToast(tr("%@ supprimé des téléchargements", self.shownTitle(kind: collection.kind, collection.title)))
                 BackgroundDownloadManager.shared.resumeAfterStorageFull() // voir `removeDownloads`
             } catch { self.message = self.describe(error) }
         }
@@ -900,8 +945,10 @@ final class Player {
     private func scheduleDownloadsRefresh() {
         guard downloadsRefreshTask == nil, let core else { return }
         let version = downloadsVersion
+        // Écran éteint : personne ne les regarde, relues bien moins souvent (et tout de suite au retour dans l'app).
+        let delay: Duration = UIApplication.shared.applicationState == .background ? .seconds(15) : .milliseconds(800)
         downloadsRefreshTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(800))
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
             // Libéré avant la lecture : un titre qui finit pendant celle-ci programme une nouvelle relecture (avant, il
             // était ignoré, et cette lecture plus ancienne le faisait disparaître de la liste).
@@ -1496,8 +1543,10 @@ final class Player {
                 // Ouverture de session ratée plus tôt (Wi-Fi lent, portail…) : retentée au retour dans l'app.
                 self?.retrySessionIfNeeded()
                 self?.refreshStaleHome()
-                // Téléchargements arrêtés faute de place : repris (de la place a pu être libérée dans Réglages).
-                BackgroundDownloadManager.shared.resumeAfterStorageFull()
+                BackgroundDownloadManager.shared.appBecameActive()
+                self?.core?.repairLostExtras()
+                self?.resumeDownloadsSync()
+                if self?.downloadsRefreshTask != nil { Task { await self?.refreshDownloadsInBackground() } } // voir `scheduleDownloadsRefresh`
             }
         }
         for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification, UIApplication.willEnterForegroundNotification] {
@@ -1668,13 +1717,13 @@ final class Player {
         startLoading()
         let request = playRequests
         restoreRequest = request
-        let ids = last.tracks.map(\.id)
+        let tracks = last.tracks.map(\.track)
         // Épisodes de la file reprise : chacun repart où il en était (le titre gardé, lui, à la position gardée).
         resumeEpisodes(queue.indices.filter { $0 != index || index != last.index }.map { queue[$0] })
         Task {
             do {
                 // Avec sa page d'origine : ses écoutes remontent l'album ou la playlist dans « Écouté récemment ». Avant, sans.
-                try await core.restoreQueue(ids: ids, index: UInt32(index), positionMs: index == last.index ? position : 0, from: last.from)
+                try await core.restoreQueue(tracks: tracks, index: UInt32(index), positionMs: index == last.index ? position : 0, from: last.from)
             } catch {
                 // Autre lecture demandée entre-temps : elle décide seule (avant, la reprise revenait en attente et
                 // figeait la barre de progression et le bouton lecture du titre lancé).
@@ -1864,7 +1913,10 @@ final class Player {
         guard let core else { loggedIn = false; return }
         guard !restoringSession, !sessionReady else { return }
         restoringSession = true
-        defer { restoringSession = false }
+        defer {
+            restoringSession = false
+            BackgroundDownloadManager.shared.deezerSessionTried()
+        }
         let account = accountGeneration
         do {
             let ok = try await core.restoreSession()
@@ -1945,6 +1997,16 @@ final class Player {
     func retrySessionFromCarPlay() {
         sessionRetries = 0
         retrySessionIfNeeded()
+    }
+
+    /// Actualisation demandée (tirer, « Réessayer ») alors que la session Deezer n'est pas ouverte : nouvel essai tout de suite.
+    /// Avant, une fois les essais du lancement épuisés, rien ne se passait, sans aucun message.
+    private func reopenSession() async {
+        guard loggedIn == true, !sessionReady, !restoringSession else { return }
+        sessionRetries = 0
+        await restore()
+        guard loggedIn == true, !sessionReady else { return }
+        showToast(tr("Connexion trop faible pour joindre Deezer. Réessaie quand le réseau sera meilleur."), seconds: 4)
     }
 
     private func retrySessionIfNeeded() {
@@ -2197,7 +2259,7 @@ final class Player {
         reco.save()
         core?.setRecent(on: reco.showsRecent)
         // « Écouté récemment » remontrée : relu aussi, il avait été demandé sans l'historique (Flow manquerait).
-        if homeWanted && (home == nil || (reco.showsRecent && !hadRecent)) { Task { await loadHome(force: true) } }
+        if sessionReady && homeWanted && (home == nil || (reco.showsRecent && !hadRecent)) { Task { await loadHome(force: true) } }
         // Désactivées : rien n'est gardé en mémoire ni redemandé à Deezer (aucun appel tant qu'elles restent coupées).
         if !homeWanted { home = nil }
     }
@@ -2218,6 +2280,7 @@ final class Player {
     /// `quiet` : relu de lui-même (écoute reçue), un échec ne s'affiche pas ; avant, un message d'erreur apparaissait alors
     /// que rien n'avait été demandé. L'accueil affiché reste.
     func loadHome(force: Bool, quiet: Bool = false) async {
+        if force, !quiet { await reopenSession() }
         guard sessionReady, homeWanted, force || homeStale || !refreshed.contains("home") else { return }
         // Hors ligne : rien n'est demandé (l'erreur s'afficherait à chaque visite) ; sans copie, « Réessayer » s'affiche.
         guard force || networkSignature != "none" else { if home == nil { setLoadFailed("home", true) }; return }
@@ -2275,6 +2338,7 @@ final class Player {
     /// 0 = playlists, 1 = albums, 2 = artistes.
     func loadLibrary(_ tab: Int, force: Bool) async {
         let key = "library\(tab)"
+        if force { await reopenSession() }
         // Session pas encore ouverte (lancement, retour du réseau) : chargée dès qu'elle l'est. Avant, la demande était
         // simplement oubliée, et les pages Albums et Artistes restaient en chargement sans fin (seules les playlists étaient
         // relancées à l'ouverture de la session).
@@ -2615,13 +2679,13 @@ final class Player {
             try core.play(ids: ids, index: UInt32(index), from: from)
             if thenMix { followWithMix(id, tracks[index].title) }
         } catch CoreError.UnknownTrack {
-            // Fiches oubliées par le cœur (grosse page ouverte avant d'autres) : redemandées à Deezer par paquets.
+            // Fiches oubliées par le cœur (grosse page ouverte avant d'autres) : celles de la page suffisent.
             // Avant : « Titre inconnu » et 20 s de chargement sur les titres du haut des grosses listes.
             // Mix demandé après la reprise seulement : avant, demandé avant elle, il était annulé par cette nouvelle lecture.
             let title = tracks[index].title
             Task {
                 do {
-                    try await core.restoreQueue(ids: ids, index: UInt32(index), positionMs: 0, from: from)
+                    try await core.restoreQueue(tracks: tracks, index: UInt32(index), positionMs: 0, from: from)
                     // Autre lecture demandée entre-temps : le mix irait dans sa file (voir `playHistoryTrack`).
                     if thenMix, request == playRequests { followWithMix(id, title) }
                 } catch { playFailed(error, before: before, request: request, showing: id) }

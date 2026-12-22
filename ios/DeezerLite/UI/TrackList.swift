@@ -127,9 +127,21 @@ private final class HostingCell: UICollectionViewCell {
     required init?(coder: NSCoder) { nil }
 
     func show(_ view: AnyView) {
-        host.rootView = view
+        guard measured else {
+            host.rootView = view
+            return
+        }
+        // Une partie de l'en-tête peut changer de hauteur toute seule (téléchargements en cours, qui suivent leur progression) :
+        // la case suit. Avant, « Tout arrêter » laissait un grand vide à leur place.
+        host.rootView = AnyView(view.fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak self] height in
+                DispatchQueue.main.async {
+                    guard let self, self.measured, abs(height - self.bounds.height) > 1 else { return }
+                    self.invalidateIntrinsicContentSize()
+                }
+            })
         // En-tête refait (page rechargée, boutons) : sa hauteur est remesurée.
-        if measured { invalidateIntrinsicContentSize() }
+        invalidateIntrinsicContentSize()
     }
 
     /// Hauteur de l'en-tête ou du message pour la largeur de la liste.

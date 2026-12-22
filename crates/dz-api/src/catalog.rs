@@ -64,11 +64,13 @@ fn with_breaks(lines: Vec<(LyricLine, u64)>) -> Vec<LyricLine> {
     out
 }
 
-/// Réponse finale quand le service récent n'a rien donné (`failed` : son erreur). Injoignable, et rien non plus chez l'ancien,
-/// qui n'a pas toutes les paroles : on ne sait pas. Avant, une coupure d'un instant passait pour « pas de paroles ».
+/// Réponse finale quand le service récent n'a rien donné (`failed` : son erreur), et l'ancien non plus, qui n'a pas toutes les
+/// paroles. Le récent a dit qu'il n'en a pas : c'est sûr. Injoignable ou en panne : on ne sait pas. Avant, une erreur passagère
+/// passait pour « pas de paroles », et effaçait celles gardées avec un titre téléchargé.
 fn either_lyrics(failed: Option<DeezerError>, old: Option<Lyrics>) -> Result<Option<Lyrics>> {
+    let none = |m: &str| ["exist", "found", "no lyrics"].iter().any(|k| m.to_lowercase().contains(k));
     match failed {
-        Some(e @ DeezerError::Http(_)) if old.is_none() => Err(e),
+        Some(e) if old.is_none() && !matches!(&e, DeezerError::Gateway(m) if none(m)) => Err(e),
         _ => Ok(old),
     }
 }
@@ -749,6 +751,7 @@ impl DeezerClient {
             Ok(r) => r,
             // Pas de réseau : la seconde façon échouerait aussi, l'erreur s'affiche sans attendre.
             Err(DeezerError::Http(e)) if e.is_connect() || e.is_timeout() => return Err(DeezerError::Http(e)),
+            Err(e @ DeezerError::Unreachable) => return Err(e),
             // Autre échec : la page de recherche complète, d'un coup.
             Err(_) => {
                 let body = json!({
@@ -1776,6 +1779,8 @@ mod tests {
         // Deezer a répondu (« ce titre n'a pas de paroles ») : réponse sûre.
         assert!(matches!(super::either_lyrics(Some(crate::DeezerError::Gateway("Lyrics does not exists".into())), None), Ok(None)));
         assert!(matches!(super::either_lyrics(None, None), Ok(None)));
+        // Service en panne : on ne sait pas.
+        assert!(super::either_lyrics(Some(crate::DeezerError::Gateway("Internal server error".into())), None).is_err());
     }
 
     use super::lyrics_from_pipe;

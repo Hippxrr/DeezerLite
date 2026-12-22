@@ -23,6 +23,8 @@ final class CoverLoader: @unchecked Sendable {
     /// Envoyée (avec l'adresse) quand Deezer n'a plus une pochette demandée : seul moment où elle est réparée (voir
     /// `Player.repairCover`).
     static let missing = Notification.Name("CoverLoader.missing")
+    /// Envoyée par `Player` au retour du réseau : les pochettes en échec à l'écran sont redemandées.
+    static let networkBack = Notification.Name("CoverLoader.networkBack")
 
     private let cache = NSCache<NSString, UIImage>()
     private let session: URLSession

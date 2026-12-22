@@ -2,7 +2,8 @@
 enum Translations {
     static let table: [String: (en: String, es: String)] = [
         // Messages du cœur (Rust, en français)
-        "Connexion trop faible pour joindre Deezer. La lecture reprendra quand le réseau sera meilleur.": ("Connection too weak to reach Deezer. Playback will resume when the network improves.", "Conexión demasiado débil para llegar a Deezer. La reproducción se reanudará cuando mejore la red."),
+        "Connexion trop faible pour joindre Deezer. Réessaie quand le réseau sera meilleur.": ("Connection too weak to reach Deezer. Try again when the network improves.", "Conexión demasiado débil para llegar a Deezer. Inténtalo de nuevo cuando mejore la red."),
+        "Réseau trop faible, passage au prochain titre téléchargé": ("Network too weak, playing the next downloaded track", "Red demasiado débil, se pasa a la siguiente canción descargada"),
         "Deezer ne répond pas correctement pour le moment (maintenance, portail Wi-Fi ?). Réessaie dans un instant.": ("Deezer isn't responding properly right now (maintenance, Wi-Fi login page?). Try again in a moment.", "Deezer no responde correctamente ahora mismo (¿mantenimiento, portal Wi-Fi?). Inténtalo de nuevo en un momento."),
         "Flow est vide pour le moment, réessaie dans un instant.": ("Flow is empty for now, try again in a moment.", "Flow está vacío por ahora, inténtalo de nuevo en un momento."),
         "Deezer n'a pas de mix pour ce titre": ("Deezer has no mix for this track", "Deezer no tiene mix para esta canción"),
@@ -98,6 +99,11 @@ enum Translations {
         "Deezer a refusé la session enregistrée sur ce téléphone (ARL expiré ou remplacé) : reconnecte-toi.": ("Deezer refused the session saved on this phone (ARL expired or replaced): please sign in again.", "Deezer rechazó la sesión guardada en este teléfono (ARL caducado o sustituido): vuelve a iniciar sesión."),
         "Session introuvable sur ce téléphone (app réinstallée, certificat changé ou trousseau vidé par une autre app) : reconnecte-toi.": ("Session not found on this phone (app reinstalled, certificate changed or keychain cleared by another app): please sign in again.", "Sesión no encontrada en este teléfono (app reinstalada, certificado cambiado o llavero vaciado por otra app): vuelve a iniciar sesión."),
         "Téléchargements en cours": ("Downloads in progress", "Descargas en curso"),
+        "Téléchargements en pause": ("Downloads paused", "Descargas en pausa"),
+        "Attend le Wi-Fi (réglage « Wi-Fi seulement »)": ("Waiting for Wi-Fi (\"Wi-Fi only\" setting)", "Esperando el Wi-Fi (ajuste «Solo Wi-Fi»)"),
+        "Plus assez de place sur l'iPhone": ("Not enough space on the iPhone", "No queda espacio en el iPhone"),
+        "Attend le retour du réseau": ("Waiting for the network", "Esperando la red"),
+        "Deezer ne répond pas, nouvel essai bientôt": ("Deezer isn't responding, retrying soon", "Deezer no responde, se reintentará pronto"),
         "Tout arrêter": ("Stop all", "Detener todo"),
         "Téléchargements en échec": ("Failed downloads", "Descargas fallidas"),
         "Tout réessayer": ("Retry all", "Reintentar todo"),

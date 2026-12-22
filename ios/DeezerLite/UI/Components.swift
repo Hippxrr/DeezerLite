@@ -289,8 +289,15 @@ struct CoverView: View {
             var loaded = await loader.image(url: url, pixels: pixels)
             // Échec (réseau faible) : nouvel essai après 2, 5 puis 15 s, tant que la vue montre cette pochette. Avant, elle
             // restait vide jusqu'au titre suivant ou au relancement de l'app.
-            for delay in [2, 5, 15] where loaded == nil {
-                try? await Task.sleep(for: .seconds(delay))
+            // Toujours rien : elle attend le retour du réseau. Avant, après une coupure de plus de 22 s, elle restait grise.
+            while loaded == nil {
+                for delay in [2, 5, 15] where loaded == nil {
+                    try? await Task.sleep(for: .seconds(delay))
+                    guard !Task.isCancelled else { return }
+                    loaded = await loader.image(url: url, pixels: pixels)
+                }
+                guard loaded == nil else { break }
+                _ = await NotificationCenter.default.notifications(named: CoverLoader.networkBack).first { _ in true }
                 guard !Task.isCancelled else { return }
                 loaded = await loader.image(url: url, pixels: pixels)
             }

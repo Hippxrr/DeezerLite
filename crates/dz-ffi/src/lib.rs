@@ -494,6 +494,31 @@ impl From<&TrackInfo> for Track {
     }
 }
 
+/// Titre gardé par l'app (dernière écoute) : assez pour l'afficher ; de quoi le lire est redemandé à Deezer à son tour.
+impl From<Track> for TrackInfo {
+    fn from(t: Track) -> Self {
+        Self {
+            id: t.id,
+            title: t.title,
+            artist: t.artist,
+            album: t.album,
+            duration_s: t.duration_s,
+            cover_url: t.cover_url,
+            track_token: None,
+            quality: None,
+            added_at: t.added_at,
+            release_date: t.release_date,
+            fallback_id: None,
+            restricted: false,
+            artist_id: t.artist_id,
+            album_id: t.album_id,
+            artists: t.artists.into_iter().map(|a| dz_api::ArtistRef { id: a.id, name: a.name }).collect(),
+            full_artists: false,
+            disk: t.disk,
+        }
+    }
+}
+
 fn tracks(list: &[TrackInfo]) -> Vec<Track> {
     list.iter().map(Track::from).collect()
 }
@@ -669,6 +694,7 @@ pub struct PreparedDownload {
     pub id: i64,
     pub url: String,
     /// Qualité demandée pour ce téléchargement (« FLAC », « MP3 320 », « MP3 128 ») : celle du moment où il est préparé.
+    /// Vide si l'abonnement ne la donne pas.
     pub quality: String,
 }
 
@@ -773,6 +799,7 @@ impl TrackCache {
         self.tracks.get(id).map(|(info, _)| info)
     }
 
+    #[cfg(test)]
     fn contains_key(&self, id: &i64) -> bool {
         self.tracks.contains_key(id)
     }
@@ -1439,10 +1466,19 @@ impl Core {
             let known = self.known.lock().map_err(|_| CoreError::Player)?;
             (ids.iter().filter_map(|id| known.get(id).cloned()).collect(), ids.iter().copied().filter(|id| known.get(id).is_none()).collect())
         };
+        // Épisodes téléchargés : leur fiche est sur le téléphone. Avant, « En cours » était vide sans réseau, même pour eux.
+        let (saved, missing): (Vec<_>, Vec<_>) = missing.into_iter().map(|id| (id, self.saved(id))).partition(|(_, info)| info.is_some());
+        let missing: Vec<i64> = missing.into_iter().map(|(id, _)| id).collect();
         let api = self.api.clone();
-        let mut list = self.run(async move { api.tracks_info(&missing).await }).await??;
+        let asked = self.run(async move { api.tracks_info(&missing).await }).await?;
+        let kept: Vec<TrackInfo> = known.into_iter().chain(saved.into_iter().filter_map(|(_, info)| info)).collect();
+        // Deezer injoignable : ceux qu'on connaît quand même.
+        let mut list = match asked {
+            Err(e) if kept.is_empty() => return Err(e.into()),
+            asked => asked.unwrap_or_default(),
+        };
         remember(&self.known, list.clone());
-        list.extend(known);
+        list.extend(kept);
         let rank: HashMap<i64, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
         list.sort_by_key(|t| rank.get(&t.id).copied());
         Ok(tracks(&list))
@@ -1554,24 +1590,8 @@ impl Core {
     }
 
     pub async fn loved_detail(&self, fresh: bool) -> Result<Detail, CoreError> {
-        match self.loved(fresh).await {
-            Ok(list) => Ok(Detail {
-                kind: "loved".into(),
-                id: 0,
-                owned: false,
-                title: "Titres aimés".into(),
-                subtitle: format!("{} titres", list.len()),
-                cover_url: self.cached_loved_card().and_then(|card| card.cover_url),
-                tracks: list,
-                albums: Vec::new(),
-                latest: None,
-                related: Vec::new(),
-                appears_on: Vec::new(),
-                offline: false,
-                is_public: false,
-                release_date: None,
-                artists: Vec::new(),
-            }),
+        match self.loved_page(fresh).await {
+            Ok(page) => Ok(page),
             Err(error) => self.offline_detail("loved".into(), 0).ok_or(error),
         }
     }
@@ -1679,22 +1699,36 @@ impl Core {
         Ok(self.run(async move { api.card(&kind, id).await }).await??.into())
     }
 
-    /// Playlist ou album téléchargé en entier et inchangé chez Deezer : sa synchro ne ferait rien (voir `playlist_unchanged`
-    /// et `album_unchanged`). Au moindre doute (titre manquant, réponse en échec…) : `false`, il est relu en entier.
-    pub async fn downloaded_unchanged(&self, kind: String, id: u64) -> bool {
+    /// Ce que la synchro doit enregistrer pour cette collection téléchargée ; `None` : rien n'a changé chez Deezer, su d'une
+    /// petite demande (0,5 Ko, voir `playlist_unchanged` et `album_unchanged`). `known` : titres absents du téléphone pour une
+    /// raison connue de l'app (retirés à la main, encore en file). Deezer injoignable : l'erreur, et la synchro s'arrête là.
+    /// Avant, la copie hors ligne revenait à la place, et chaque collection suivante attendait à son tour pour rien.
+    pub async fn downloaded_changes(&self, kind: String, id: u64, known: Vec<i64>) -> Result<Option<Detail>, CoreError> {
+        use dz_api::DeezerError::{Http, Unreachable};
+        if kind == "loved" {
+            return self.loved_page(false).await.map(Some);
+        }
         let (api, store) = (self.api.clone(), self.offline.clone());
-        self.run(async move {
-            let Some(c) = store.complete_collection(&kind, id) else { return false };
-            let cover = c.cover_url.as_deref();
-            match kind.as_str() {
-                "playlist" => api.playlist_unchanged(id, c.owned, &c.title, &c.subtitle, cover, &c.track_ids).await,
-                "album" => api.album_unchanged(id, &c.title, &c.subtitle, cover, c.track_ids.len()).await,
-                _ => Ok(false),
-            }
-            .unwrap_or(false)
-        })
-        .await
-        .unwrap_or(false)
+        let found = self
+            .run(async move {
+                if let Some(c) = store.complete_collection(&kind, id, &known) {
+                    let cover = c.cover_url.as_deref();
+                    let same = match kind.as_str() {
+                        "playlist" => api.playlist_unchanged(id, c.owned, &c.title, &c.subtitle, cover, &c.track_ids).await,
+                        "album" => api.album_unchanged(id, &c.title, &c.subtitle, cover, c.track_ids.len()).await,
+                        _ => Ok(false),
+                    };
+                    match same {
+                        Ok(true) => return Ok(None),
+                        Err(e @ (Http(_) | Unreachable)) => return Err(e),
+                        // Au moindre doute, relue en entier.
+                        _ => {}
+                    }
+                }
+                api.collection(&kind, id).await.map(Some)
+            })
+            .await??;
+        Ok(found.map(|c| self.detail(c)))
     }
 
     /// Crédits du titre selon Deezer (artistes, composition, paroles, production…).
@@ -1740,22 +1774,43 @@ impl Core {
             self.offline.save_pending(pending).map_err(|e| CoreError::Api(e.to_string()))?;
             return Ok(PreparedDownload { id, url, quality: String::new() });
         }
-        if info.track_token.is_none() {
-            let api = self.api.clone();
-            info = self.run(async move { api.track_info(id).await }).await??;
-        }
         let selected = self.download_quality.read().map(|q| *q).unwrap_or(Quality::Flac);
         let wanted = quality_label(selected);
         let api = self.api.clone();
-        let resolved = self.run(async move { api.media_with_recovery(id, Some(info), selected).await }).await??;
+        let found = self
+            .run(async move {
+                if info.track_token.is_none() {
+                    info = api.track_info(id).await?;
+                }
+                api.media_with_recovery(id, Some(info), selected).await
+            })
+            .await?;
+        // Qualité que l'abonnement ne donne pas (terminé, changé) : le titre n'y est pour rien, l'app ne note pas qu'elle lui
+        // manque. Avant, il n'était plus jamais proposé, même une fois l'abonnement repris.
+        let entitled = self.api.session().await.is_none_or(|s| match selected {
+            Quality::Flac => s.lossless,
+            Quality::Mp3320 => s.hq,
+            Quality::Mp3128 => true,
+        });
+        let missing = if entitled { wanted } else { "" };
+        let resolved = match found {
+            // Mise à jour refusée par Deezer (titre retiré, droits) : le fichier du téléphone reste. Avant, un échec revenait à
+            // chaque lancement, et le titre était reproposé sans fin.
+            Err(dz_api::DeezerError::NoMediaSource | dz_api::DeezerError::MediaRefused(_) | dz_api::DeezerError::EmptyResults)
+                if replace && self.offline.contains(id) =>
+            {
+                return Err(CoreError::NotBetter(missing.into()));
+            }
+            found => found?,
+        };
         let (media, stream_id, mut info) = (resolved.media, resolved.stream_id, resolved.info);
         // Mise à jour de la qualité : rien n'est retéléchargé si Deezer n'a pas mieux. Avant, le fichier l'était pour rien
         // (jusqu'à ~30 Mo), et une mise à jour coupée par une relance finissait en échec.
         if replace {
             let label = dz_api::format_label(&media.format);
             if let Some(stored) = self.offline.entry(id).filter(|stored| dz_offline::quality_kept(stored, wanted, &label)) {
-                let missing = if dz_offline::in_quality(&stored, wanted) { String::new() } else { wanted.to_owned() };
-                return Err(CoreError::NotBetter(missing));
+                let missing = if dz_offline::in_quality(&stored, wanted) { "" } else { missing };
+                return Err(CoreError::NotBetter(missing.into()));
             }
         }
         let encrypted = match media.cipher {
@@ -1774,7 +1829,7 @@ impl Core {
         let pinned = alone || !self.offline.in_collection(id);
         let pending = PendingDownload { info, url: url.clone(), stream_id, ext, encrypted, pinned, cuts: Vec::new() };
         self.offline.save_pending(pending).map_err(|e| CoreError::Api(e.to_string()))?;
-        Ok(PreparedDownload { id, url, quality: wanted.into() })
+        Ok(PreparedDownload { id, url, quality: missing.into() })
     }
 
     pub async fn finish_download(&self, id: i64, path: String) -> Result<Track, CoreError> {
@@ -1786,6 +1841,20 @@ impl Core {
         Ok(Track::from(&entry.info))
     }
 
+    /// Attend les pochettes et paroles des titres qui viennent d'être rangés (voir `OfflineStore::extras_settled`).
+    pub async fn extras_settled(&self) {
+        let store = self.offline.clone();
+        let _ = self.run(async move { store.extras_settled().await }).await;
+    }
+
+    /// Redemande les pochettes et paroles perdues à cause d'une coupure ; sans coupure, ne fait rien. Avant, elles
+    /// n'arrivaient qu'au lancement suivant de l'app : hors ligne, pochette grise et pas de paroles.
+    pub fn repair_lost_extras(&self) {
+        if self.offline.take_lost_extras() {
+            self.repair_lyrics();
+        }
+    }
+
     /// Renvoie les titres retirés du téléphone parce qu'ils ne sont plus dans la collection : leur téléchargement en
     /// attente est annulé par l'app (sinon il finissait en titre téléchargé seul, gardé pour toujours).
     pub async fn download_collection(&self, detail: Detail) -> Result<Vec<i64>, CoreError> {
@@ -1794,7 +1863,8 @@ impl Core {
             return Ok(Vec::new());
         }
         let id = self.stored_id(&detail.kind, detail.id);
-        let collection = OfflineCollection::new(
+        let grey = detail.tracks.iter().filter(|track| track.unavailable).map(|track| track.id).collect();
+        let mut collection = OfflineCollection::new(
             detail.kind,
             id,
             detail.owned,
@@ -1803,6 +1873,7 @@ impl Core {
             detail.cover_url,
             detail.tracks.iter().map(|track| track.id).collect(),
         );
+        collection.unavailable = grey;
         let api = self.api.clone();
         let store = self.offline.clone();
         let (_, removed) = self.run(async move { dz_offline::store_collection_removing(api, store, collection).await }).await??;
@@ -1815,8 +1886,8 @@ impl Core {
             .collections()
             .into_iter()
             // Titres aimés d'un autre profil (compte Famille) ou d'un autre compte : pas ceux de ce profil.
-            .filter(|(collection, _)| collection.kind != "loved" || collection.id == loved)
-            .map(|(collection, available)| DownloadCollection {
+            .filter(|(collection, ..)| collection.kind != "loved" || collection.id == loved)
+            .map(|(collection, available, total)| DownloadCollection {
                 // Titres aimés : toujours l'identifiant 0 côté app (page Titres aimés).
                 key: if collection.kind == "loved" { "loved:0".into() } else { collection.key() },
                 id: if collection.kind == "loved" { 0 } else { collection.id },
@@ -1826,7 +1897,7 @@ impl Core {
                 subtitle: collection.subtitle,
                 cover_url: collection.cover_url,
                 downloaded: available as u32,
-                total: collection.track_ids.len() as u32,
+                total: total as u32,
             })
             .collect()
     }
@@ -2049,7 +2120,11 @@ impl Core {
             }
         }
         let api = self.api.clone();
-        match self.run(async move { api.lyrics(id).await }).await? {
+        // Paroles déjà sur le téléphone (sans minutage, ou aucune) : elles s'affichent si Deezer tarde. Avant, sur un réseau
+        // figé, elles attendaient 20 à 30 s.
+        let patience = Duration::from_secs(if stored.is_some() { 3 } else { 120 });
+        let asked = self.run(async move { tokio::time::timeout(patience, api.lyrics(id)).await }).await?;
+        match asked.unwrap_or(Err(dz_api::DeezerError::Unreachable)) {
             Ok(found) => {
                 let found = found.map(dz_offline::stored_lyrics);
                 // Même inchangées : le jour de la demande est noté avec elles. Rien si le titre n'est pas téléchargé.
@@ -2089,76 +2164,29 @@ impl Core {
         self.send(PlayerCmd::PlayQueue { tracks, index: index as usize, context: context(from) })
     }
 
-    /// Reprend une file gardée sur le téléphone (app relancée après qu'iOS l'a fermée) : fiches redemandées à Deezer
-    /// par paquets si le cœur ne les connaît plus, lecture du titre `index` à `position_ms`. Les titres devenus
-    /// introuvables sont sautés ; l'index suit le titre visé.
-    pub async fn restore_queue(&self, ids: Vec<i64>, index: u32, position_ms: u64, from: Option<PlayFrom>) -> Result<(), CoreError> {
+    /// Reprend une file gardée sur le téléphone (app relancée après qu'iOS l'a fermée), ou dont le cœur a oublié des fiches :
+    /// lecture du titre `index` à `position_ms`. Rien n'est demandé à Deezer avant de jouer : la fiche complète d'un titre l'est
+    /// à son tour, ses artistes en tâche de fond. Avant, toutes l'étaient d'abord : jusqu'à 20 s d'attente sur un réseau figé,
+    /// même pour un titre téléchargé, et sans réseau les autres disparaissaient de la file, pour toujours.
+    pub async fn restore_queue(&self, tracks: Vec<Track>, index: u32, position_ms: u64, from: Option<PlayFrom>) -> Result<(), CoreError> {
         let play = self.new_play();
-        let target = ids.get(index as usize).copied();
-        let missing: Vec<i64> = {
+        let known: Vec<Option<TrackInfo>> = {
             let known = self.known.lock().map_err(|_| CoreError::Player)?;
-            ids.iter().copied().filter(|id| !known.contains_key(id)).collect()
+            tracks.iter().map(|t| known.get(&t.id).cloned()).collect()
         };
-        // Titres hors ligne : pas besoin de Deezer (lu hors du verrou : accès disque).
-        let missing: Vec<i64> = missing.into_iter().filter(|id| !self.offline.contains(*id)).collect();
-        // Fiches reçues gardées ici : le cache peut en oublier une partie pendant une très longue file.
-        let mut fetched: HashMap<i64, TrackInfo> = HashMap::new();
-        let mut failed = None;
-        for group in missing.chunks(400) {
-            // Autre lecture demandée entre-temps : rien de plus n'est demandé à Deezer (avant, toute la file l'était).
-            if !self.still_wanted(play) {
-                return Ok(());
-            }
-            // 4 paquets de 100 en même temps (avant, l'un après l'autre : une très longue file mettait des secondes).
-            let asks: Vec<_> = group
-                .chunks(100)
-                .map(|chunk| {
-                    let (api, chunk) = (self.api.clone(), chunk.to_vec());
-                    self.rt.spawn(async move { api.tracks_info(&chunk).await })
-                })
-                .collect();
-            for ask in asks {
-                // Un paquet qui échoue n'empêche pas la reprise : ses titres sont sautés.
-                match ask.await {
-                    Ok(Ok(found)) => {
-                        fetched.extend(found.iter().cloned().map(|t| (t.id, t)));
-                        remember(&self.known, found);
-                    }
-                    Ok(Err(e)) => failed = failed.or(Some(e)),
-                    Err(_) => {}
-                }
-            }
+        // Titres hors ligne : lus hors du verrou (accès disque).
+        let tracks: Vec<TrackInfo> = tracks.into_iter().zip(known).map(|(t, info)| info.or_else(|| self.saved(t.id)).unwrap_or_else(|| t.into())).collect();
+        let start = index as usize;
+        if start >= tracks.len() {
+            return Err(CoreError::UnknownTrack);
         }
-        let known_now: Vec<Option<TrackInfo>> = {
-            let known = self.known.lock().map_err(|_| CoreError::Player)?;
-            ids.iter().map(|id| fetched.get(id).cloned().or_else(|| known.get(id).cloned())).collect()
-        };
-        let mut tracks: Vec<TrackInfo> = Vec::with_capacity(ids.len());
-        // Place du titre visé lui-même parmi les titres gardés (avant : sa première copie, si le titre était deux fois
-        // dans la file) ; introuvable, le suivant gardé.
-        let mut start = None;
-        for (i, (id, info)) in ids.iter().zip(known_now).enumerate() {
-            let Some(t) = info.or_else(|| self.saved(*id)) else { continue };
-            if start.is_none() && i >= index as usize {
-                start = Some(tracks.len());
-            }
-            tracks.push(t);
-        }
-        if tracks.is_empty() {
-            // La vraie cause (pas de réseau…). Avant, toujours « Titre inconnu : recharge la page. »
-            return Err(failed.map_or(CoreError::UnknownTrack, CoreError::from));
-        }
-        let start = start.unwrap_or(0);
         // Titre gardé à sa toute fin (album écouté jusqu'au bout) : il repart du début. Avant, la reprise y sautait et rien ne
         // jouait : il fallait un 2e appui.
         let length = tracks[start].duration_s * 1000;
-        let same_track = target == Some(tracks[start].id) && (length == 0 || position_ms + 2_000 < length);
-        if !self.still_wanted(play) {
-            return Ok(());
-        }
+        let unfinished = length == 0 || position_ms + 2_000 < length;
         self.launch(play, PlayerCmd::PlayQueue { tracks, index: start, context: context(from) })?;
         // Saut envoyé juste après : le lecteur le traite une fois le titre chargé (les commandes passent dans l'ordre).
-        if same_track && position_ms > 0 {
+        if unfinished && position_ms > 0 {
             self.send(PlayerCmd::Seek { ms: position_ms })?;
         }
         Ok(())
@@ -2400,6 +2428,7 @@ impl Core {
         self.api.reset_connections();
         // Retour du réseau : les écoutes faites hors ligne partent (rien ne se passe sans session ou sans réseau).
         let _ = self.player.send(PlayerCmd::FlushListens);
+        self.repair_lost_extras();
     }
 
     /// Appel, Siri, alarme : iOS coupe la sortie.
@@ -2439,6 +2468,28 @@ impl Core {
             // Profil inconnu (compte sans profils, lancé sans réseau) : les derniers téléchargés.
             None => self.offline.latest_collection_id("loved").unwrap_or(0),
         }
+    }
+
+    /// Page des titres aimés, lue chez Deezer.
+    async fn loved_page(&self, fresh: bool) -> Result<Detail, CoreError> {
+        let list = self.loved(fresh).await?;
+        Ok(Detail {
+            kind: "loved".into(),
+            id: 0,
+            owned: false,
+            title: "Titres aimés".into(),
+            subtitle: format!("{} titres", list.len()),
+            cover_url: self.cached_loved_card().and_then(|card| card.cover_url),
+            tracks: list,
+            albums: Vec::new(),
+            latest: None,
+            related: Vec::new(),
+            appears_on: Vec::new(),
+            offline: false,
+            is_public: false,
+            release_date: None,
+            artists: Vec::new(),
+        })
     }
 
     /// Identifiant d'une collection téléchargée tel qu'il est gardé (voir `loved_owner`).
@@ -2570,7 +2621,7 @@ impl Core {
                 Err(_) => missing.push(id),
             }
         }
-        // 4 paquets de 100 en même temps, comme `restore_queue`. Avant, l'un après l'autre.
+        // 4 paquets de 100 en même temps, pas l'un après l'autre.
         for group in missing.chunks(400) {
             let asks: Vec<_> = group
                 .chunks(100)
@@ -2744,10 +2795,11 @@ fn friendly_error(raw: &str) -> Option<String> {
         "unexpected eof",
     ];
     if NETWORK.iter().any(|k| lower.contains(k)) {
-        return Some("Connexion trop faible pour joindre Deezer. La lecture reprendra quand le réseau sera meilleur.".into());
+        return Some("Connexion trop faible pour joindre Deezer. Réessaie quand le réseau sera meilleur.".into());
     }
-    // Page qui n'est pas celle de Deezer (portail Wi-Fi, maintenance) ou erreur du serveur.
-    if lower.contains("error decoding response body") || lower.contains("http status server error") {
+    // Page qui n'est pas celle de Deezer (portail Wi-Fi, maintenance), erreur du serveur, ou trop de demandes à la suite. Avant,
+    // ce dernier refus, qui ne dure qu'un moment, mettait toute la file des téléchargements en échec.
+    if ["error decoding response body", "http status server error", "quota", "(429"].iter().any(|k| lower.contains(k)) {
         return Some("Deezer ne répond pas correctement pour le moment (maintenance, portail Wi-Fi ?). Réessaie dans un instant.".into());
     }
     // Adresse retirée du message (jeton de session, adresse signée du fichier) : « … for url (…) ».
@@ -2870,6 +2922,11 @@ mod tests {
     fn errors_are_readable_and_prefetch_is_silent() {
         assert_eq!(friendly_error("préchargement: http: error sending request for url (https://media.deezer.com/v1/get_url)"), None);
         assert!(friendly_error("http: error sending request for url (x)").unwrap().starts_with("Connexion trop faible"));
+        assert!(friendly_error(&dz_api::DeezerError::Unreachable.to_string()).unwrap().starts_with("Connexion trop faible"));
+        // Refus passagers : l'app garde les téléchargements en attente au lieu de les mettre en échec (début du message).
+        for raw in ["erreur gateway: {\"QUOTA_ERROR\":\"Quota exceeded\"}", "http: HTTP status client error (429 Too Many Requests) for url (x)"] {
+            assert!(friendly_error(raw).unwrap().starts_with("Deezer ne répond pas"), "{raw}");
+        }
         assert!(friendly_error("http: error decoding response body for url (https://x/?api_token=s)").unwrap().starts_with("Deezer ne répond pas"));
         assert_eq!(
             friendly_error("http: HTTP status client error (403 Forbidden) for url (https://x/?api_token=secret)").as_deref(),

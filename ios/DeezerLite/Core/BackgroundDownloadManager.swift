@@ -2,11 +2,19 @@ import Foundation
 import os
 import UIKit
 
+/// Pourquoi la file des téléchargements attend (page Téléchargements).
+enum DownloadPause {
+    case wifi, space, offline, server
+}
+
 @MainActor
 final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     static let shared = BackgroundDownloadManager()
     private static let sessionIdentifier = "dev.local.deezerlite.downloads"
+    /// Téléchargements en même temps tant que l'app est ouverte ou joue de la musique (le réseau est aussi pour elle).
     private static let maximumActive = 3
+    /// Téléchargements préparés et confiés d'avance à iOS (voir `parked`).
+    private static let maximumHanded = 30
     /// Titres arrêtés par le réseau à partir desquels les suivants ne sont plus essayés avant le prochain essai (voir `pump`).
     private static let maximumWaiting = 10
     /// Intervalle minimal entre deux mises à jour de progression d'un même titre.
@@ -47,8 +55,16 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     private var order: [Int64] = []
     private var failed: Set<Int64> = []
     private var tasks: [Int64: URLSessionDownloadTask] = [:]
+    /// Tâches de `tasks` créées d'avance mais pas lancées. Elles partent à leur tour, ou toutes d'un coup juste avant que l'app
+    /// soit suspendue (écran verrouillé sans musique) : iOS les enchaîne alors seul. Avant, il n'en avait que trois, et la
+    /// suite attendait qu'il réveille l'app, de plus en plus rarement : une playlist prenait la nuit.
+    private var parked: Set<Int64> = []
+    /// App à l'écran (voir `balance`).
+    private var inForeground = false
     private var preparations: [Int64: Task<Void, Never>] = [:]
     private var finishing: Set<Int64> = []
+    /// Titres rangés dont la pochette et les paroles arrivent encore : iOS est prévenu de la fin après elles.
+    private var settling = 0
     /// Titres déjà repréparés une fois après une adresse expirée (HTTP 403 / 410).
     private var renewed: Set<Int64> = []
     private var deferred: [DeferredEvent] = []
@@ -59,6 +75,8 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     /// fermée : iOS peut livrer son fichier un peu après la restauration. On l'attend ce délai avant de le retélécharger.
     private static let orphanGrace: TimeInterval = 10
     private var deezerSessionReady = false
+    /// Première ouverture de session de ce lancement finie, réussie ou non (voir `finishBackgroundEventsIfPossible`).
+    private var sessionTried = false
     /// Réseau disponible (relevé du système, transmis par `Player`). Sans réseau, rien n'est préparé : avant, chaque
     /// essai échouait aussitôt et toute la file passait en « Échec » en quelques secondes.
     private var networkUp = true
@@ -68,7 +86,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     static let wifiOnlyKey = "downloadsWifiOnly"
     private var wifiOnly: Bool { UserDefaults.standard.bool(forKey: Self.wifiOnlyKey) }
     /// En données mobiles avec « Wi-Fi seulement » : les titres attendent le Wi-Fi.
-    private var waitingForWifi: Bool { wifiOnly && onCellular }
+    var waitingForWifi: Bool { wifiOnly && onCellular }
     /// Titres arrêtés par une coupure : gardés en file (pas en échec), ils repartent quand le réseau revient.
     private var waitingNetwork: Set<Int64> = []
     /// Titres coupés en cours de route (réseau, app fermée de force) dont iOS a donné de quoi reprendre : ils repartent
@@ -180,12 +198,30 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.flushSave() }
         }
+        inForeground = UIApplication.shared.applicationState != .background
+        // Lancées avant le passage en arrière-plan, pas après : iOS traite celles d'après comme non urgentes, et peut attendre
+        // le Wi-Fi ou une prise pour les commencer.
+        for (name, active) in [(UIApplication.willResignActiveNotification, false), (UIApplication.didBecomeActiveNotification, true)] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.inForeground = active
+                    self?.balance()
+                }
+            }
+        }
     }
 
     func deezerSessionIsReady() {
         deezerSessionReady = true
         // Session ouverte : Deezer répond, les titres arrêtés par une coupure repartent.
         resumeWaitingForNetwork()
+        deezerSessionTried()
+    }
+
+    func deezerSessionTried() {
+        sessionTried = true
+        updatePause()
+        finishBackgroundEventsIfPossible()
     }
 
     /// Session refusée par Deezer ou compte fermé : plus aucun titre n'est préparé (chaque essai échouerait) jusqu'à la
@@ -206,6 +242,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         onCellular = cellular
         // Passage Wi-Fi <-> données mobiles : la règle « Wi-Fi seulement » est appliquée aux téléchargements en cours.
         if wasCellular != cellular { applyCellularRule() }
+        updatePause()
         guard up, !wasUp || (newNetwork && !waitingNetwork.isEmpty) else { return }
         networkRetryCount = 0 // nouveau réseau : on repart d'une attente courte
         resumeWaitingForNetwork()
@@ -240,6 +277,63 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         pump()
     }
 
+    /// Retour dans l'app : de la place a pu être libérée, et Internet revenir sans changement de réseau (panne, Wi-Fi d'hôtel).
+    /// Avant, les titres attendaient alors la fin de la minuterie, jusqu'à 15 min.
+    func appBecameActive() {
+        resumeAfterStorageFull()
+        guard !waitingNetwork.isEmpty else { return }
+        networkRetryCount = 0
+        resumeWaitingForNetwork()
+    }
+
+    /// Qualité des téléchargements changée : les titres préparés d'avance, pas encore commencés, le sont de nouveau dans la bonne.
+    func downloadQualityChanged() {
+        parked.filter { tasks[$0]?.countOfBytesReceived == 0 }.forEach(requeue)
+        pump()
+    }
+
+    /// L'app va être suspendue par iOS (pas à l'écran, pas de musique) : toutes les tâches partent. Sinon, trois à la fois : au
+    /// retour dans l'app, ou quand la musique démarre, celles en trop sont remises en attente là où elles en sont.
+    func balance() {
+        guard !tasks.isEmpty, !storageFull else { return }
+        let alone = !inForeground && player?.isPlaying != true && player?.loading != true
+        var room = (alone ? tasks.count : Self.maximumActive) - (tasks.count - parked.count)
+        if room < 0 {
+            // Les moins avancées d'abord.
+            let running = tasks.filter { !parked.contains($0.key) }.sorted { $0.value.countOfBytesReceived < $1.value.countOfBytesReceived }
+            for (id, task) in running.prefix(-room) {
+                task.suspend()
+                parked.insert(id)
+                player?.downloadUpdated(DownloadUpdate(id: id, state: .queued, progress: 0, error: nil))
+            }
+        } else if room > 0, !parked.isEmpty {
+            for id in order where parked.contains(id) {
+                parked.remove(id)
+                tasks[id]?.resume()
+                room -= 1
+                if room == 0 { break }
+            }
+        }
+    }
+
+    /// Raison affichée quand la file attend. Avant, « Téléchargements en cours » sans rien qui avance.
+    private func updatePause() {
+        let idle = tasks.count == parked.count && preparations.isEmpty && finishing.isEmpty
+        var reason: DownloadPause?
+        if jobs.count <= failed.count {
+            reason = nil
+        } else if storageFull {
+            reason = .space
+        } else if !networkUp {
+            reason = .offline
+        } else if waitingForWifi {
+            reason = .wifi
+        } else if idle, !waitingNetwork.isEmpty || (sessionTried && !deezerSessionReady) {
+            reason = .server
+        }
+        if player?.downloadPause != reason { player?.downloadPause = reason }
+    }
+
     /// Plus de place sur l'iPhone (écriture du fichier reçu, ou copie dans les téléchargements par le cœur).
     private func isOutOfSpace(_ error: Error) -> Bool {
         if let coreError = error as? CoreError, case .Api(let message) = coreError { return message.contains("os error 28") }
@@ -256,12 +350,14 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         if !storageFull { player?.showToast(tr("Plus assez de place sur l'iPhone : téléchargements en pause."), seconds: 6) }
         storageFull = true
         requeue(id)
+        updatePause()
         finishBackgroundEventsIfPossible()
     }
 
     /// Remis « En attente », sans passer en échec : adresse et fichier reçu oubliés, il repartira de zéro.
     private func requeue(_ id: Int64) {
         tasks.removeValue(forKey: id)?.cancel()
+        parked.remove(id)
         dropResume(id)
         fromResume.remove(id)
         core?.cancelDownload(id: id)
@@ -276,11 +372,14 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     }
 
     /// Erreur due au réseau (absent, coupé, trop lent) plutôt qu'au titre lui-même.
-    private func isNetworkError(_ error: Error) -> Bool {
+    func isNetworkError(_ error: Error) -> Bool {
         if !networkUp { return true }
         // Message du cœur pour toutes les erreurs de connexion (voir `friendly_error`).
-        if let coreError = error as? CoreError, case .Api(let message) = coreError, message.hasPrefix("Connexion trop faible") || message.hasPrefix("Deezer ne répond pas") { return true }
+        if let coreError = error as? CoreError, case .Api(let message) = coreError, ["Connexion trop faible", "Deezer ne répond pas", "ce profil Deezer"].contains(where: message.hasPrefix) { return true }
         let ns = error as NSError
+        // Serveur des fichiers en panne, ou qui refuse un moment : les suivants échoueraient pareil. Avant, toute la file passait
+        // en « Échec », un titre après l'autre.
+        if ns.domain == Self.errorDomain { return ns.code == 429 || (500..<600).contains(ns.code) }
         let codes = [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut,
                      NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed,
                      NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff]
@@ -320,6 +419,11 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         // La session est créée au lancement de l'app : iOS peut avoir déjà livré tous ses événements avant cet appel. Avant,
         // le drapeau était remis à faux ici, et iOS n'était jamais prévenu de la fin (il peut alors limiter les relances).
         finishBackgroundEventsIfPossible()
+        // Session Deezer qui n'en finit pas de s'ouvrir : iOS est prévenu quand même.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(20))
+            self?.deezerSessionTried()
+        }
     }
 
     func enqueue(_ tracks: [Track], alone: Bool = false) -> [Track] {
@@ -337,9 +441,6 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         }
         save()
         pumpAgain()
-        if waitingForWifi, !accepted.isEmpty {
-            player?.showToast(tr("Téléchargement au retour du Wi-Fi (réglage « Wi-Fi seulement »)."), seconds: 4)
-        }
         return accepted
     }
 
@@ -373,9 +474,6 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         }
         save()
         pumpAgain()
-        if waitingForWifi, !accepted.isEmpty {
-            player?.showToast(tr("Téléchargement au retour du Wi-Fi (réglage « Wi-Fi seulement »)."), seconds: 4)
-        }
         return accepted
     }
 
@@ -395,6 +493,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         for id in cancelled {
             preparations.removeValue(forKey: id)?.cancel()
             tasks.removeValue(forKey: id)?.cancel()
+            parked.remove(id)
             dropResume(id)
             fromResume.remove(id)
             if let path = jobs[id]?.incomingPath { try? FileManager.default.removeItem(atPath: path) }
@@ -421,6 +520,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         preparations.removeAll()
         tasks.values.forEach { $0.cancel() }
         tasks.removeAll()
+        parked.removeAll()
         core?.cancelDownloads()
         let cancelled = order
         jobs.removeAll()
@@ -438,6 +538,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         save()
         try? FileManager.default.removeItem(at: Self.storageDirectory.appendingPathComponent("Incoming", isDirectory: true))
         player?.downloadsStopped(cancelled)
+        updatePause()
     }
 
     private func restore(_ sessionTasks: [URLSessionTask]) {
@@ -447,6 +548,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                 continue
             }
             tasks[id] = task
+            if task.state == .suspended { parked.insert(id) }
         }
         restoring = false
         restoredAt = Date()
@@ -481,13 +583,17 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
 
     private func pump() {
         guard !restoring, !storageFull, core != nil else { return }
+        defer {
+            balance()
+            updatePause()
+        }
         for id in order {
             // Déjà téléchargé : retiré de la file, sauf s'il y est pour une mise à jour de la qualité.
             if !finishing.contains(id), jobs[id]?.upgrade != true, player?.downloadedIds.contains(id) == true {
                 removeRecoveredJob(id)
                 continue
             }
-            guard preparations.count + tasks.count + finishing.count < Self.maximumActive else { break }
+            guard preparations.count + finishing.count < Self.maximumActive else { break }
             // Wi-Fi sans Internet, Deezer injoignable : les titres suivants échoueraient pareil. Avant, toute la file était
             // essayée d'un coup (1 000 titres, 1 000 demandes), à chaque nouvel essai.
             let unreachable = waitingNetwork.count >= Self.maximumWaiting
@@ -495,6 +601,8 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                   tasks[id] == nil, let job = jobs[id], !awaitingLateDelivery(job) else { continue }
             if job.incomingPath != nil {
                 finish(job)
+            } else if tasks.count + preparations.count >= Self.maximumHanded {
+                continue // assez de titres d'avance ; la suite de la file peut encore avoir un fichier reçu à ranger
             } else if resumable.contains(id), job.preparedURL != nil {
                 // Coupé en cours de route : repris là où il en était (adresse déjà préparée, pas besoin de Deezer).
                 if networkUp, !waitingForWifi, !unreachable { resumeDownload(job) }
@@ -524,8 +632,8 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         }
         task.taskDescription = String(id)
         tasks[id] = task
+        parked.insert(id) // lancée par `balance`
         fromResume.insert(id)
-        task.resume()
     }
 
     private func prepare(_ job: Job) {
@@ -533,7 +641,10 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         let id = job.id
         dropResume(id) // nouvelle adresse : l'ancienne reprise ne vaut plus
         player?.downloadUpdated(DownloadUpdate(id: id, state: .queued, progress: 0, error: nil))
+        // Écran verrouillé juste après « Télécharger » : iOS laisse le temps de préparer la suite et de la lui confier.
+        let done = keepAwake("download-prepare")
         preparations[id] = Task { [weak self] in
+            defer { done() }
             do {
                 let prepared = try await core.prepareDownload(id: id, replace: job.upgrade == true, alone: job.alone == true)
                 guard let self, !Task.isCancelled, self.jobs[id] != nil else {
@@ -543,6 +654,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                 }
                 self.preparations[id] = nil
                 self.start(prepared, job: job)
+                self.pump()
                 // Relance en arrière-plan : iOS attend ce signal pour suspendre l'app. Une préparation en cours le
                 // retardait, et personne ne le redonnait une fois finie : il n'était jamais envoyé.
                 self.finishBackgroundEventsIfPossible()
@@ -604,7 +716,21 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         let task = session.downloadTask(with: request)
         task.taskDescription = String(job.id)
         tasks[job.id] = task
-        task.resume()
+        parked.insert(job.id) // lancée par `balance`
+    }
+
+    /// Demande à iOS de laisser l'app finir une étape si elle passe en arrière-plan à ce moment-là ; l'action rendue dit que
+    /// c'est fait. Temps écoulé avant : rendu tout de suite, sinon iOS tue l'app.
+    private func keepAwake(_ name: String) -> @MainActor () -> Void {
+        final class Ticket { var id = UIBackgroundTaskIdentifier.invalid }
+        let ticket = Ticket()
+        let done: @MainActor () -> Void = {
+            guard ticket.id != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(ticket.id)
+            ticket.id = .invalid
+        }
+        ticket.id = UIApplication.shared.beginBackgroundTask(withName: name) { MainActor.assumeIsolated { done() } }
+        return done
     }
 
     private func received(id: Int64, task: URLSessionDownloadTask, file: URL?, error: Error?) {
@@ -623,6 +749,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
             return
         }
         tasks[id] = nil
+        parked.remove(id)
         progressStamps.withLock { $0[id] = nil }
         guard var job = jobs[id] else {
             if let file { try? FileManager.default.removeItem(at: file) }
@@ -700,23 +827,10 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         let id = job.id
         finishing.insert(id)
         player?.downloadUpdated(DownloadUpdate(id: id, state: .downloading, progress: 1, error: nil))
-        // Rangement du titre : iOS laisse le temps de le finir si l'app passe en arrière-plan juste à ce moment (sinon il
-        // attendait le prochain réveil de l'app).
-        // Temps d'arrière-plan écoulé avant la fin : la tâche est rendue tout de suite. Avant, il n'y avait pas de fin
-        // d'urgence, et iOS tue alors l'app (relancée pour livrer une grosse série de téléchargements, par exemple).
-        final class Ticket { var id = UIBackgroundTaskIdentifier.invalid }
-        let ticket = Ticket()
-        ticket.id = UIApplication.shared.beginBackgroundTask(withName: "download-finish") {
-            UIApplication.shared.endBackgroundTask(ticket.id)
-            ticket.id = .invalid
-        }
+        // Sinon, le rangement attendait le prochain réveil de l'app.
+        let done = keepAwake("download-finish")
         Task { [weak self] in
-            defer {
-                if ticket.id != .invalid {
-                    UIApplication.shared.endBackgroundTask(ticket.id)
-                    ticket.id = .invalid
-                }
-            }
+            defer { done() }
             do {
                 let track = try await core.finishDownload(id: id, path: path)
                 guard let self else { return }
@@ -740,12 +854,23 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                     self.player?.markQualityUnavailable(id, wanted: target)
                 }
                 self.pump()
+                // Pochette et paroles encore en route : l'app reste éveillée jusque-là. Avant, suspendue tout de suite, elle les
+                // perdait jusqu'au lancement suivant.
+                self.settling += 1
+                await core.extrasSettled()
+                self.settling -= 1
                 self.finishBackgroundEventsIfPossible()
             } catch {
                 guard let self else { return }
                 self.finishing.remove(id)
                 if self.jobs[id]?.incomingPath != path {
                     if job.upgrade != true { try? core.removeDownload(id: id) }
+                    self.pump()
+                    self.finishBackgroundEventsIfPossible()
+                } else if case .Api("téléchargement annulé")? = error as? CoreError {
+                    // Le cœur ne l'attend plus (app tuée juste après l'avoir rangé, sa file perdue) : il est repréparé, et en sort
+                    // aussitôt s'il est déjà dans la bonne qualité. Avant, un titre bien mis à jour s'affichait en échec.
+                    self.requeue(id)
                     self.pump()
                     self.finishBackgroundEventsIfPossible()
                 } else {
@@ -766,6 +891,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
 
     private func fail(_ id: Int64, message: String) {
         tasks.removeValue(forKey: id)?.cancel()
+        parked.remove(id)
         dropResume(id)
         fromResume.remove(id)
         core?.cancelDownload(id: id)
@@ -916,8 +1042,11 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     }
 
     private func finishBackgroundEventsIfPossible() {
-        guard !restoring, backgroundEventsFinished, finishing.isEmpty, preparations.isEmpty,
+        guard !restoring, backgroundEventsFinished, finishing.isEmpty, preparations.isEmpty, settling == 0,
               let completion = backgroundCompletion else { return }
+        // App relancée pour livrer des fichiers : la suite de la file se prépare une fois la session Deezer ouverte. Avant, iOS
+        // était prévenu dès les fichiers rangés et suspendait l'app : plus rien ne se téléchargeait jusqu'à son ouverture.
+        if !sessionTried, jobs.values.contains(where: { $0.preparedURL == nil && !failed.contains($0.id) }) { return }
         backgroundCompletion = nil
         backgroundEventsFinished = false
         // iOS suspend l'app juste après ce signal : la file est écrite avant.
@@ -941,7 +1070,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         let progress = totalBytesExpectedToWrite > 0
             ? min(1, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)) : 0
         Task { @MainActor in
-            guard let current = self.tasks[id], current === downloadTask else { return }
+            guard let current = self.tasks[id], current === downloadTask, !self.parked.contains(id) else { return }
             self.player?.downloadUpdated(DownloadUpdate(id: id, state: .downloading, progress: progress, error: nil))
         }
     }

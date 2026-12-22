@@ -8,7 +8,9 @@ struct DownloadsView: View {
     @State private var shuffleTaps = false
 
     private var isEmpty: Bool {
-        player.downloadCollections.isEmpty && player.downloads.isEmpty
+        // Titres sans liste compris (playlist supprimée, mise à jour en cours…). Avant, « Aucun téléchargement » alors que des Go
+        // étaient occupés, sans moyen de les effacer.
+        player.downloadCollections.isEmpty && player.downloadedIds.isEmpty
     }
 
     /// Nom affiché dans la file (« de Téléchargements »).
@@ -200,9 +202,12 @@ private struct DownloadActivity: View {
         if busy {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(tr("Téléchargements en cours")).font(.title3.bold())
+                    Text(player.downloadPause == nil ? tr("Téléchargements en cours") : tr("Téléchargements en pause")).font(.title3.bold())
                     if queued > 0 {
                         Text(tr("%@ en attente", "\(queued)")).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    if let pause = player.downloadPause {
+                        Text(reason(pause)).font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
@@ -236,6 +241,15 @@ private struct DownloadActivity: View {
             }
         }
 
+    }
+
+    private func reason(_ pause: DownloadPause) -> String {
+        switch pause {
+        case .wifi: tr("Attend le Wi-Fi (réglage « Wi-Fi seulement »)")
+        case .space: tr("Plus assez de place sur l'iPhone")
+        case .offline: tr("Attend le retour du réseau")
+        case .server: tr("Deezer ne répond pas, nouvel essai bientôt")
+        }
     }
 
     private func retryFailed() {

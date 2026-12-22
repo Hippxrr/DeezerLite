@@ -160,6 +160,13 @@ impl ResolveError {
         use dz_api::DeezerError::{EmptyResults, MediaRefused, NoMediaSource};
         matches!(self, ResolveError::Api(NoMediaSource | MediaRefused(_) | EmptyResults))
     }
+
+    /// Réseau coupé ou Deezer injoignable : un titre du téléphone, lui, se lit. Session refusée : non, l'app doit se
+    /// reconnecter. Autre erreur : non plus, elle peut ne toucher que ce titre, et ceux d'après seraient sautés pour rien.
+    fn is_unreachable(&self) -> bool {
+        use dz_api::DeezerError::{Http, Unreachable};
+        matches!(self, ResolveError::Api(Http(_) | Unreachable))
+    }
 }
 
 /// Titres refusés sautés à la suite, au plus : un refus de tout le compte ne fait pas défiler la file entière.
@@ -423,7 +430,7 @@ fn not_delivered(e: &DeezerError) -> bool {
             h.is_connect() || portal_page || h.status().is_some_and(|s| matches!(s.as_u16(), 429 | 502 | 503 | 504))
         }
         DeezerError::Gateway(g) => g.to_ascii_uppercase().contains("QUOTA"),
-        DeezerError::InvalidArl | DeezerError::SessionExpired => true,
+        DeezerError::InvalidArl | DeezerError::SessionExpired | DeezerError::Unreachable => true,
         _ => false,
     }
 }
@@ -1548,9 +1555,9 @@ impl Actor {
     /// « suivant ».
     async fn play_current(&mut self) {
         self.skipped = 0;
-        while let Some(next) = self.load_current().await {
-            self.skipped += 1;
-            self.error("Titre indisponible sur Deezer, passage au suivant");
+        while let Some((next, why)) = self.load_current().await {
+            self.skipped += (next + self.queue.len() - self.index) % self.queue.len();
+            self.error(why);
             self.index = next;
             self.emit_index();
         }
@@ -1574,6 +1581,14 @@ impl Actor {
         after(self.index + 1).filter(|&i| i != self.index)
     }
 
+    /// Premier titre de la file téléchargé sur le téléphone, à partir de la place `from`.
+    fn next_on_phone(&self, from: usize) -> Option<usize> {
+        let store = self.offline.as_ref()?;
+        let len = self.queue.len();
+        let end = if self.repeat == RepeatMode::All { from + len } else { len };
+        (from..end).map(|i| i % len).find(|&i| i != self.index && store.contains(self.queue[i]))
+    }
+
     /// Place dans la file du titre qu'on entend encore, s'il n'est pas celui demandé.
     fn still_playing(&self) -> Option<usize> {
         let sh = &self.engine.shared;
@@ -1588,8 +1603,10 @@ impl Actor {
         if self.queue.get(before) == Some(&playing) { Some(before) } else { self.queue.iter().position(|&q| q == playing) }
     }
 
-    /// Charge le titre de la file. Refusé par Deezer : la place du titre à essayer à la place (voir `after_refusal`).
-    async fn load_current(&mut self) -> Option<usize> {
+    /// Charge le titre de la file. Impossible : la place du titre à essayer à la place, et ce qu'il faut en dire. Refusé par
+    /// Deezer : le suivant (voir `after_refusal`). Réseau coupé : le prochain qui est sur le téléphone ; avant, la musique
+    /// s'arrêtait au premier titre pas téléchargé, et « suivant » revenait toujours dessus.
+    async fn load_current(&mut self) -> Option<(usize, &'static str)> {
         let &id = self.queue.get(self.index)?;
         // Relance après coupure encore prévue (précédent, lecture, suivant pendant l'attente) : ce chargement la remplace.
         // Avant, elle rechargeait le titre une 2e fois, à la position d'avant la coupure (précédent → retour à 2:05).
@@ -1614,8 +1631,14 @@ impl Actor {
                 }
             }
             Err(e) => {
-                if let Some(next) = e.is_refusal().then(|| self.after_refusal()).flatten() {
-                    return Some(next);
+                if e.is_refusal() {
+                    if let Some(next) = self.after_refusal() {
+                        return Some((next, "Titre indisponible sur Deezer, passage au suivant"));
+                    }
+                } else if e.is_unreachable() {
+                    if let Some(next) = self.after_refusal().and_then(|from| self.next_on_phone(from)) {
+                        return Some((next, "Réseau trop faible, passage au prochain titre téléchargé"));
+                    }
                 }
                 // Même titre deux fois de suite, « suivant » raté : le moteur ne l'ouvre plus. Avant, lecture ne le retentait pas.
                 if self.opening == Some(id) {
@@ -1683,6 +1706,10 @@ impl Actor {
         #[cfg(test)]
         if tests::REFUSED.contains(&id) {
             return Err(dz_api::DeezerError::NoMediaSource.into());
+        }
+        #[cfg(test)]
+        if tests::OFFLINE.contains(&id) && !self.offline.as_ref().is_some_and(|store| store.contains(id)) {
+            return Err(dz_api::DeezerError::Unreachable.into());
         }
         if let Some(local) = self.offline.as_ref().and_then(|store| store.local(id)) {
             self.infos.insert(id, local.info.clone());
@@ -2314,6 +2341,8 @@ mod tests {
 
     /// Titres que `resolve` refuse dans les tests, comme Deezer (aucun réseau ici : les autres échouent par le réseau).
     pub const REFUSED: std::ops::RangeInclusive<i64> = -499..=-400;
+    /// Titres que `resolve` ne peut pas joindre dans les tests, réseau coupé (sauf ceux du téléphone).
+    pub const OFFLINE: std::ops::RangeInclusive<i64> = -599..=-500;
 
     /// File lue après l'échec : place, et nombre de titres sautés.
     async fn skips(a: &mut Actor) -> (usize, usize) {
@@ -2342,6 +2371,51 @@ mod tests {
         let mut a = actor(vec![-400, -1], 0);
         a.reload_id = Some(-400);
         assert_eq!(skips(&mut a).await, (0, 0));
+    }
+
+    /// Réseau coupé : la file passe au prochain titre téléchargé.
+    #[tokio::test]
+    async fn without_network_the_queue_goes_on_with_downloaded_tracks() {
+        let root = std::env::temp_dir().join(format!("dz-core-mixed-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("audio")).unwrap();
+        let mut saved = serde_json::Map::new();
+        for id in [-500, -504] {
+            std::fs::write(root.join("audio").join(format!("{id}.mp3")), b"audio").unwrap();
+            saved.insert(id.to_string(), serde_json::json!({ "info": track(id), "ext": "mp3", "bytes": 5, "downloaded_at": 1, "cover": null }));
+        }
+        std::fs::write(root.join("downloads.json"), serde_json::Value::Object(saved).to_string()).unwrap();
+        let store = OfflineStore::open(root.clone()).unwrap();
+        let file = |index| {
+            let mut a = actor(vec![-500, -501, -502, -503, -504, -505], index);
+            a.offline = Some(store.clone());
+            a
+        };
+        let place = |mut a: Actor| async move { a.play_current().await; a.index };
+        // Fin d'un titre : les trois suivants ne sont pas sur le téléphone, celui d'après si.
+        assert_eq!(place(file(1)).await, 4);
+        // « Suivant » pendant que -500 joue encore : pareil.
+        let a = file(1);
+        a.engine.shared.current_id.store(-500, Ordering::Relaxed);
+        a.engine.shared.idle.store(false, Ordering::Relaxed);
+        assert_eq!(place(a).await, 4);
+        // Plus rien de téléchargé après : arrêt là, sauf « Répéter tout », qui repart du début.
+        assert_eq!(place(file(5)).await, 5);
+        let mut a = file(5);
+        a.repeat = RepeatMode::All;
+        assert_eq!(place(a).await, 0);
+        // Session refusée (ici, sans compte) : pas de saut, l'app doit se reconnecter.
+        let mut a = file(1);
+        a.queue[1] = -1;
+        assert_eq!(place(a).await, 1);
+        // Erreur propre à un titre, réseau normal : pas prise pour une coupure.
+        assert!(!ResolveError::from(DeezerError::Gateway("DATA_ERROR".into())).is_unreachable());
+        // Rechargement d'un titre coupé à sa position : jamais un autre titre.
+        let mut a = file(1);
+        a.reload_id = Some(-501);
+        assert_eq!(place(a).await, 1);
+        // Rien de téléchargé du tout : arrêt sur le titre demandé, comme avant.
+        assert_eq!(place(actor(vec![-501, -502], 0)).await, 0);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// Reprise au lancement sur un titre refusé : sa position n'est pas donnée au suivant.
