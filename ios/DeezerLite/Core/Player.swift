@@ -367,6 +367,7 @@ final class Player {
 
     func download(_ detail: Detail) {
         guard core != nil, loggedIn == true, !loggingOut, !detail.tracks.isEmpty else { return }
+        let stops = downloadStops
         // Dans la file des modifications : passe après une suppression de cette collection demandée juste avant.
         editDownloads {
             // Déconnexion commencée entre-temps : avant, la collection était enregistrée et téléchargée pour le compte suivant.
@@ -375,6 +376,9 @@ final class Player {
                 let missing = try await self.storeDownloadCollection(detail)
                 if missing.isEmpty {
                     self.showToast(tr("%@ est disponible hors ligne", detail.title))
+                } else if stops != self.downloadStops {
+                    // « Tout arrêter » pendant la préparation : ses titres aussi. Avant, ils partaient quand même juste après.
+                    self.skipDownloads(missing.map(\.id))
                 } else {
                     self.download(missing)
                 }
@@ -710,7 +714,11 @@ final class Player {
         BackgroundDownloadManager.shared.cancel(id)
     }
 
+    /// Change à chaque « Tout arrêter » (voir `download`).
+    @ObservationIgnored private var downloadStops = 0
+
     func cancelAllDownloads() {
+        downloadStops += 1
         // « Tout arrêter » : rien n'est relancé tout seul (titres déjà téléchargés en mise à jour : gardés, voir plus haut).
         skipDownloads(BackgroundDownloadManager.shared.queueOrder.filter { !downloadedIds.contains($0) })
         BackgroundDownloadManager.shared.stopAll()
@@ -1372,6 +1380,8 @@ final class Player {
     /// La même, gardée jusqu'à ce que le cœur ait vraiment une file. Avant, « suivant » pendant la reprise (réseau lent) visait
     /// une file encore vide et annulait la reprise : titre affiché, aucun son, et plus rien ne répondait.
     @ObservationIgnored private var unsentSession: LastSession?
+    /// Demande de lecture de cette reprise (voir `playRequests`), pour savoir si c'est bien elle qui est en route.
+    @ObservationIgnored private var restoreRequest = 0
     /// Sortie audio arrêtée par iOS (appel, redémarrage du service audio) : à rouvrir au prochain appui sur lecture.
     @ObservationIgnored private var needsReopen = false
 
@@ -1601,7 +1611,9 @@ final class Player {
     private func saveLastSession(atStart: Bool = false) {
         noteEpisodeProgress() // pause, arrière-plan, fermeture : la position de l'épisode aussi
         guard resumeOnLaunch else { LastSession.clear(); return }
-        if pendingRestore != nil { return } // déjà gardée, pas encore relancée
+        // Déjà gardée, pas encore relancée, ou reprise en route (le moteur est encore à 0:00). Avant, verrouiller pendant une
+        // reprise lente écrivait 0:00 : si elle échouait puis qu'iOS fermait l'app, le titre repartait du début.
+        if pendingRestore != nil || unsentSession != nil { return }
         let positionMs = atStart ? 0 : UInt64(max(0, position(at: Date())) * 1000)
         guard current != nil, var last = LastSession(queue: queue, index: queueIndex, positionMs: positionMs) else {
             LastSession.clear()
@@ -1628,6 +1640,7 @@ final class Player {
         queueFrom = last.fromTitle // un mix demandé puis abandonné avait mis le sien
         startLoading()
         let request = playRequests
+        restoreRequest = request
         let ids = last.tracks.map(\.id)
         // Épisodes de la file reprise : chacun repart où il en était (le titre gardé, lui, à la position gardée).
         resumeEpisodes(queue.indices.filter { $0 != index || index != last.index }.map { queue[$0] })
@@ -2585,9 +2598,10 @@ final class Player {
     /// Dernière playlist écoutée (raccourci de l'icône, voir `QuickAction`). Les titres aimés, une playlist aussi chez Deezer,
     /// ont leur propre raccourci.
     private func notePlaylist(_ from: PlayFrom?) {
-        guard let from, from.kind == "playlist", from.id != account?.lovedPlaylistId,
-              let title = details.values.first(where: { $0.kind == "playlist" && $0.id == from.id })?.title else { return }
-        UserDefaults.standard.set(["\(from.id)", title], forKey: ProfileData.key("lastPlaylist"))
+        // Nom donné par la page. Avant, cherché dans les pages gardées en mémoire, vidées en arrière-plan : au retour sur une
+        // playlist restée ouverte, le raccourci gardait l'ancienne. Numéro 0 : titres aimés, compte pas encore chargé.
+        guard let from, from.kind == "playlist", from.id != 0, from.id != account?.lovedPlaylistId, !from.title.isEmpty else { return }
+        UserDefaults.standard.set(["\(from.id)", from.title], forKey: ProfileData.key("lastPlaylist"))
     }
 
     var lastPlaylist: (id: UInt64, title: String)? {
@@ -2779,7 +2793,7 @@ final class Player {
     /// Le moteur audio d'iOS a refusé de redémarrer : pause côté cœur, sans effacer les reprises automatiques prévues
     /// (ce n'est pas un choix de l'utilisateur). Un appui sur lecture relance le moteur.
     func outputGaveUp() {
-        attempt { try $0.pause() }
+        core?.audioInterrupted() // et pas `pause` : Flow encore attendu de Deezer partirait en pause (voir `Core.launch`)
         refreshStatus()
     }
 
@@ -3066,7 +3080,7 @@ final class Player {
     /// est remplacée). Rien en cours (ou dernière écoute pas encore relancée, Flow en chargement) : la liste est lancée là.
     func continueFrom(_ tracks: [Track], at index: Int, from: PlayFrom?) {
         guard tracks.indices.contains(index), let core else { return }
-        guard current != nil, current?.id != 0, pendingRestore == nil else { play(tracks, at: index, from: from); return }
+        guard current != nil, current?.id != 0, unsentSession == nil else { play(tracks, at: index, from: from); return }
         // Titres pas encore sortis ou retirés : hors de la file, comme pour une lecture (Deezer les refuse).
         let rest = tracks[index...].filter { !blocked($0) }
         guard let first = rest.first else { return }
@@ -3320,7 +3334,7 @@ final class Player {
         status = Status(playing: status.playing, positionMs: UInt64(max(0, enginePosition(at: Date()) * 1000)), durationMs: status.durationMs)
         statusAt = Date()
         playRate = rate
-        core?.setFast(on: rate > 1)
+        core?.setRate(rate: Float(rate))
         AudioOutput.setSpeed(Float(rate))
         showOnLockScreen(lockScreenStatus)
         if sleepTimer == .trackEnd { scheduleSleep() }
@@ -3669,9 +3683,13 @@ final class Player {
     /// Dernière écoute pas encore relancée : le cœur n'a pas encore de file, la modification est faite sur la file
     /// affichée et gardée pour la reprise. Avant, un ajout lançait le titre ajouté pendant que l'app restait affichée
     /// en pause, et le bouton lecture relançait ensuite l'ancienne file. `false` : pas de reprise en attente.
+    /// Reprise déjà en route : renvoyée avec la file modifiée. Avant, elle arrivait sans le titre ajouté.
     private func editPendingQueue(_ change: (inout [Track], inout Int) -> Void) -> Bool {
-        guard var last = pendingRestore else { return false }
-        var tracks = queue, index = queueIndex
+        let sent = pendingRestore == nil && loading && restoreRequest == playRequests ? unsentSession : nil
+        guard var last = pendingRestore ?? sent else { return false }
+        // Titre visé (« suivant » pendant la reprise) : il part de son début, seul le titre gardé a une position.
+        if shownIndex != last.index { last.positionMs = 0 }
+        var tracks = queue, index = shownIndex
         change(&tracks, &index)
         guard tracks.indices.contains(index) else { return true }
         queue = tracks
@@ -3680,7 +3698,7 @@ final class Player {
         last.tracks = tracks.map { LastSession.SavedTrack($0) }
         last.index = index
         last.save()
-        pendingRestore = last
+        if sent != nil { restoreLastSession(last, index: index, position: last.positionMs) } else { pendingRestore = last }
         return true
     }
 
@@ -3798,15 +3816,10 @@ final class Player {
     func handle(_ event: Event) {
         // Dernière écoute pas encore relancée : le premier état envoyé par le moteur (« en pause, 0:00 ») est ignoré,
         // sinon la reprise partirait du début.
-        if pendingRestore != nil {
-            switch event {
-            case .state: return
-            // Moteur encore vide : la file vide qu'il renvoie (aléatoire activé avant de relancer) effaçait la file
-            // gardée, et lecture, suivant, précédent ne faisaient plus rien.
-            case .queue(let tracks, _) where tracks.isEmpty: return
-            default: break
-            }
-        }
+        if pendingRestore != nil, case .state = event { return }
+        // Moteur encore vide : la file vide qu'il renvoie (aléatoire activé avant de relancer, ou pendant la reprise) effaçait
+        // la file gardée, et lecture, suivant, précédent ne faisaient plus rien.
+        if pendingRestore != nil || unsentSession != nil, case .queue(let tracks, _) = event, tracks.isEmpty { return }
         switch event {
         case .track(var track):
             // Rafale de suivant / précédent : un titre intermédiaire encore annoncé par le cœur (il traite les demandes une
@@ -3940,7 +3953,9 @@ final class Player {
         // Comparé avant d'écrire : avec @Observable, même une valeur identique redessine tout ce qui la lit
         // (carrousels du mini-lecteur et du grand lecteur, file d'attente, CarPlay).
         // Titre demandé pas encore confirmé : l'affichage reste dessus (le cœur peut d'abord renvoyer l'ancien index).
-        if skipTarget == nil, awaitedIndex == nil, shownIndex != queueIndex { shownIndex = queueIndex }
+        // Reprise en route après « suivant » : l'affichage reste aussi sur le titre visé. Avant, le moindre événement du cœur le
+        // ramenait au titre gardé, et un 2e appui redemandait le même titre.
+        if skipTarget == nil, awaitedIndex == nil, unsentSession == nil, shownIndex != queueIndex { shownIndex = queueIndex }
         NowPlaying.setSkips(next: hasNext, previous: hasPrevious)
     }
 

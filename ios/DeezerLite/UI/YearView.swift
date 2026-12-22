@@ -188,11 +188,11 @@ struct YearView: View {
             if let rank = s.rank {
                 Text(rank).font(.footnote.weight(.bold))
                     .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(.white.opacity(0.2), in: Capsule())
+                    .background(Theme.onAccent.opacity(0.2), in: Capsule())
                     .padding(.top, 6)
             }
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(Theme.onAccent) // avant, blanc : illisible sur les accents très clairs (Graphite, Ambre…)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(20)
         .background(LinearGradient(colors: [Theme.accent, Theme.accent.opacity(0.55)], startPoint: .topLeading, endPoint: .bottomTrailing),

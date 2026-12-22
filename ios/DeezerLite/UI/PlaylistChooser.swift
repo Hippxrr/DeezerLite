@@ -60,11 +60,13 @@ struct PlaylistChooser: View {
             }
         }
         .task { await player.loadLibrary(0, force: false) }
+        .toastOverlay() // création refusée : avant, le message restait caché sous cette fenêtre
     }
 }
 
 /// Feuille de création d'une playlist : nom, privée ou publique, et sa pochette (facultative, envoyée chez Deezer).
 private struct NewPlaylistSheet: View {
+    @Environment(Player.self) private var player
     @Environment(\.dismiss) private var dismiss
     @Binding var name: String
     let create: (String, Bool, Data?) -> Void
@@ -144,7 +146,8 @@ private struct NewPlaylistSheet: View {
             Task {
                 guard let data = try? await item.loadTransferable(type: Data.self) else { return }
                 let image = await Task.detached(priority: .userInitiated) { CoverCropView.load(data) }.value
-                if let image { crop = CropRequest(image: image) }
+                guard let image else { player.showToast(tr("Image illisible : choisis une autre photo."), seconds: 4); return }
+                crop = CropRequest(image: image)
             }
         }
         .fullScreenCover(item: $crop) { c in
@@ -153,6 +156,7 @@ private struct NewPlaylistSheet: View {
                 preview = UIImage(data: data)
             }
         }
+        .toastOverlay()
     }
 
     private func done() {

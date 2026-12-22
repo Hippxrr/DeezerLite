@@ -1472,7 +1472,7 @@ impl DeezerClient {
                 let r = r?;
                 let d = r.get("DATA").cloned().unwrap_or(Value::Null);
 
-                let raw: Vec<Value> = match &disco {
+                let mut raw: Vec<Value> = match &disco {
                     Ok(v) => v.get("data").and_then(Value::as_array).cloned().unwrap_or_default(),
                     // Repli : les albums de la page (onglet 0).
                     Err(_) => {
@@ -1480,6 +1480,15 @@ impl DeezerClient {
                         take_data(&mut self.gw::<Value>("deezer.pageArtist", &body).await.unwrap_or_default(), "ALBUMS")
                     }
                 };
+                // Plus de 500 sorties (compositeurs classiques) : la suite aussi. Avant, elles s'arrêtaient là, sans le dire.
+                if raw.len() >= 500 {
+                    let total = disco.as_ref().map_or(0, |v| vn(v, "total") as usize);
+                    collect_pages(&mut raw, total, 5_000, |start| {
+                        let body = json!({ "art_id": sid.clone(), "discography_mode": "all", "nb": 500, "nb_songs": 0, "start": start });
+                        async move { self.gw::<Value>("album.getDiscography", &body).await.ok().map(|v| rows(&v)) }.boxed()
+                    })
+                    .await;
+                }
                 // Ses sorties d'un côté, les albums d'autres artistes où il est en featuring de l'autre ; les
                 // compilations d'autres artistes (« Hits 2024 »…) ne sont plus mélangées à sa discographie.
                 let mut releases = Vec::new();

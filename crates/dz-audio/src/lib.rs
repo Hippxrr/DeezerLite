@@ -43,9 +43,6 @@ pub enum AudioError {
     /// Flux réseau coupé pendant un saut (et non un fichier abîmé).
     #[error("décodage: {0}")]
     Cut(String),
-    /// Flux annulé par le lecteur (titre quitté) pendant qu'on l'attendait.
-    #[error("décodage: {0}")]
-    Cancelled(String),
 }
 
 /// Événements remontés au `Player`.
@@ -99,6 +96,8 @@ pub struct Shared {
     /// Le titre suivant est le titre en cours (« Répéter le titre ») : à la fin, le moteur le rejoue lui-même depuis le
     /// début, avec ce qu'il a déjà reçu (voir `Engine::set_loop`).
     pub loop_current: AtomicBool,
+    /// Saut vers le suivant préparé demandé, pas encore traité par le moteur (voir `Engine::skip_next`).
+    skip_asked: AtomicBool,
 }
 
 impl Default for Shared {
@@ -119,6 +118,7 @@ impl Default for Shared {
             levels: [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)],
             idle: AtomicBool::new(false),
             loop_current: AtomicBool::new(false),
+            skip_asked: AtomicBool::new(false),
         }
     }
 }
@@ -180,7 +180,10 @@ impl Engine {
     /// « Répéter le titre » : à la fin du titre, rejoué depuis le début sans rien redemander (s'il n'y a pas de suivant
     /// préparé). Avant, il était redemandé et retéléchargé en entier à chaque tour (environ 30 Mo en FLAC).
     pub fn set_loop(&self, on: bool) { self.shared.loop_current.store(on, Ordering::Relaxed); }
-    pub fn skip_next(&self) { let _ = self.tx.send(Cmd::SkipNext); }
+    pub fn skip_next(&self) {
+        self.shared.skip_asked.store(true, Ordering::Relaxed);
+        let _ = self.tx.send(Cmd::SkipNext);
+    }
     /// Fondu enchaîné entre deux pistes (0 à 12 s ; 0 = enchaînement sans coupure classique).
     pub fn set_crossfade(&self, ms: u64) { self.shared.crossfade_ms.store(ms.min(12_000), Ordering::Relaxed); }
     /// Gain en décibels (−10 à +12 dB) : négatif = son plus faible. Au-delà de 0 dB, le limiteur de crête évite l'écrêtage.
@@ -1051,9 +1054,6 @@ impl Track {
                     return Ok(Step::Eof)
                 }
                 Err(SymError::ResetRequired) => return Ok(Step::Eof),
-                Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::ConnectionAborted => {
-                    return Err(AudioError::Cancelled(e.to_string()))
-                }
                 Err(e) => return Err(AudioError::Decode(e.to_string())),
             };
             if packet.track_id() != self.track_id {
@@ -1576,6 +1576,9 @@ impl Worker {
     }
 
     fn handle(&mut self, cmd: Cmd) {
+        if matches!(cmd, Cmd::SkipNext) {
+            self.shared.skip_asked.store(false, Ordering::Relaxed);
+        }
         match cmd {
             Cmd::Load { id, src, ext } => {
                 if !self.ensure_output() {
@@ -1790,7 +1793,13 @@ impl Worker {
     /// Pousse des échantillons dans le ring buffer. Renvoie `true` si quelque chose a été écrit.
     fn pump(&mut self) -> bool {
         let mut pushed_any = false;
+        let start = Instant::now();
         loop {
+            // Réseau à peine assez rapide : le tampon n'est jamais plein. Avant, le moteur ne rendait la main qu'une fois plein :
+            // départ annoncé jusqu'à 20 s après le son (roue qui tourne), position figée, sauts et pauses ignorés d'ici là.
+            if pushed_any && start.elapsed() > Duration::from_millis(50) {
+                return true;
+            }
             // 1) vider le reliquat dans le ring buffer
             if self.leftover_off < self.leftover.len() {
                 let Some(out) = self.out.as_mut() else { return pushed_any };
@@ -1929,8 +1938,9 @@ impl Worker {
                 self.cur = None;
                 // Le suivant préparé est lâché aussi : sinon le moteur ne voyait jamais la fin (ni « fini », ni suivant)
                 // et tournait sur du silence en gardant l'app éveillée. Le lecteur retente ou passe au suivant lui-même.
-                // Sauf titre quitté par « suivant » : le saut vers ce suivant arrive juste après (voir dz-core).
-                if !matches!(e, AudioError::Cancelled(_)) {
+                // Sauf titre quitté par « suivant » : le saut vers ce suivant arrive juste après (voir dz-core). Avant, gardé pour
+                // tout flux annulé : file modifiée à la toute fin d'un titre, la fin n'arrivait jamais (silence, « en lecture »).
+                if !self.shared.skip_asked.load(Ordering::Relaxed) {
                     self.next = None;
                 }
                 self.forget_unheard(id);
@@ -2271,11 +2281,16 @@ mod tests {
             assert_eq!((w.cur.is_none(), w.shared.idle.load(Ordering::Relaxed)), (kept, kept));
             let failed = std::iter::from_fn(|| rx_events.try_recv().ok()).filter(|e| matches!(e, EngineEvent::Error { id: 7, .. })).count();
             assert_eq!(failed, 1);
-            // Titre quitté (flux annulé) pendant sa lecture : le suivant déjà prêt est gardé, le saut vers lui arrive.
-            if kind == ConnectionAborted {
+            // Titre quitté (flux annulé) pendant sa lecture : le suivant déjà prêt est gardé si un saut vers lui arrive. Sinon il est
+            // lâché (file modifiée à la toute fin d'un titre) : la fin doit arriver.
+            for skip in if kind == ConnectionAborted { vec![true, false] } else { vec![] } {
+                w.shared.skip_asked.store(skip, Ordering::Relaxed);
+                cut.store(false, Ordering::Relaxed);
+                w.cur = Some(wav_of(7, Box::new(Breaks(Cursor::new(wav(48_000 * 60)), cut.clone(), kind))));
+                cut.store(true, Ordering::Relaxed);
                 w.next = Some(Pending { id: 8, src: Box::new(Cursor::new(wav(10))), ext: Some("wav".into()) });
                 while w.next_block(48_000, 2).is_some() {}
-                assert!(w.cur.is_none() && w.next.is_some());
+                assert_eq!((w.cur.is_none(), w.next.is_some()), (true, skip));
             }
         }
     }

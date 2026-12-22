@@ -89,7 +89,7 @@ struct PodcastView: View {
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 18)
                     .padding(.vertical, 9)
-                    .foregroundStyle(following ? Color.primary : Color.white)
+                    .foregroundStyle(following ? Color.primary : Theme.onAccent) // avant, blanc, même sur un accent très clair
                     .background(following ? AnyShapeStyle(Theme.card) : AnyShapeStyle(Theme.accent), in: Capsule())
             }
             .buttonStyle(.pressable)

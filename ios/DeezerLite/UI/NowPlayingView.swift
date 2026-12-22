@@ -3443,7 +3443,7 @@ private struct BreakDots: View {
 }
 
 /// Prévient quand l'utilisateur déplace une liste à la main (`true`) et quand il la lâche (`false`). iOS 17 n'a pas de
-/// suivi du défilement : un geste en parallèle, seulement au début du glissement.
+/// suivi du défilement : un geste en parallèle, seulement pendant le glissement (jamais `false`).
 struct ScrollWatch: ViewModifier {
     let onChange: (Bool) -> Void
 
@@ -3457,7 +3457,7 @@ struct ScrollWatch: ViewModifier {
                 }
             }
         } else {
-            content.simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { _ in onChange(false) })
+            content.simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { _ in onChange(true) })
         }
     }
 }
@@ -3507,6 +3507,9 @@ struct CreditsView: View {
                                 if let date = credits.releaseDate { LabeledContent(tr("Date"), value: formatDay(date)) }
                             }
                         }
+                    } else if credits == nil {
+                        // Pas de réponse (réseau) : avant, l'app disait que Deezer n'en donnait pas.
+                        RetryNote { await load() }
                     } else {
                         Label(tr("Deezer ne donne pas de crédits pour ce titre."), systemImage: "person.2.slash")
                             .font(.subheadline)
@@ -3524,12 +3527,15 @@ struct CreditsView: View {
             .task {
                 if let url = player.cover(track), let c = await CoverLoader.shared.color(url: url) { tint = Color(uiColor: c) }
             }
-            .task {
-                credits = await player.credits(track.id)
-                loaded = true
-            }
+            .task { await load() }
         }
         .preferredColorScheme(.dark)
+    }
+
+    private func load() async {
+        loaded = false
+        credits = await player.credits(track.id)
+        loaded = true
     }
 
     private var header: some View {

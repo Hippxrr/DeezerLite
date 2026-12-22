@@ -1321,14 +1321,16 @@ impl OfflineStore {
         Ok(self.unused_covers(replaced))
     }
 
-    fn update_collection_cover(&self, kind: &str, id: u64, cover: String) -> io::Result<()> {
+    /// `false` : collection supprimée, ou pochette changée depuis (`url` n'est plus la sienne) ; l'image n'y sert pas.
+    fn update_collection_cover(&self, kind: &str, id: u64, url: &str, cover: String) -> io::Result<bool> {
         let mut collections = self.collections.write().map_err(|_| io::Error::other("index des playlists verrouillé"))?;
-        if let Some(collection) = collections.get_mut(&collection_key(kind, id)) {
-            collection.cover = Some(cover);
-            drop(collections);
-            self.persist_collections()?;
-        }
-        Ok(())
+        let Some(collection) = collections.get_mut(&collection_key(kind, id)).filter(|c| c.cover_url.as_deref() == Some(url)) else {
+            return Ok(false);
+        };
+        collection.cover = Some(cover);
+        drop(collections);
+        self.persist_collections()?;
+        Ok(true)
     }
 }
 
@@ -1393,23 +1395,34 @@ pub async fn store_collection_removing(
     store.insert_collection(collection.clone())?;
     let removed = if suspicious || dropped.is_empty() { Vec::new() } else { store.remove_unused(&dropped)? };
     if !(same_url && previous_cover.is_some()) {
-        if let Some(url) = collection.cover_url.as_deref().filter(|url| is_remote(url)) {
-            let safe_kind: String = kind.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-            // Nom qui dépend de l'adresse de l'image : une nouvelle pochette a un nouveau fichier, et l'app ne garde plus
-            // l'ancienne affichée (mémoire des images rangée par chemin). L'ancien fichier part au rangement suivant.
-            let tag = {
-                use std::hash::{Hash, Hasher};
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                url.hash(&mut h);
-                h.finish()
-            };
-            let relative = PathBuf::from("covers").join(format!("collection-{safe_kind}-{id}-{tag:016x}.jpg"));
-            if let Ok(Some(cover)) = download_image(&api, &store.root, url, relative).await {
-                store.update_collection_cover(&kind, id, cover)?;
-            }
+        if let Some(url) = collection.cover_url.clone().filter(|url| is_remote(url)) {
+            fetch_collection_cover(api, store.clone(), kind.clone(), id, url);
         }
     }
     Ok((store.collection(&kind, id).map(|(collection, _)| collection).unwrap_or(collection), removed))
+}
+
+/// Pochette d'une collection, en arrière-plan. Avant, attendue : après « Télécharger », aucun titre ne partait tant qu'elle
+/// n'était pas arrivée (jusqu'à 20 s sur un réseau faible).
+fn fetch_collection_cover(api: Arc<DeezerClient>, store: OfflineStore, kind: String, id: u64, url: String) {
+    tokio::spawn(async move {
+        let safe_kind: String = kind.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        // Nom qui dépend de l'adresse de l'image : une nouvelle pochette a un nouveau fichier, et l'app ne garde plus
+        // l'ancienne affichée (mémoire des images rangée par chemin). L'ancien fichier part au rangement suivant.
+        let tag = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            url.hash(&mut h);
+            h.finish()
+        };
+        let relative = PathBuf::from("covers").join(format!("collection-{safe_kind}-{id}-{tag:016x}.jpg"));
+        if let Ok(Some(cover)) = download_image(&api, &store.root, &url, relative).await {
+            // Collection supprimée ou pochette changée pendant ce temps : l'image n'est plus utile.
+            if matches!(store.update_collection_cover(&kind, id, &url, cover.clone()), Ok(false)) {
+                let _ = tokio::fs::remove_file(store.root.join(cover)).await;
+            }
+        }
+    });
 }
 
 /// Copie déchiffrée d'un fichier téléchargé par iOS. Synchrone : appelée dans `spawn_blocking`, pour que le
@@ -2754,6 +2767,31 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// « Télécharger » n'attend pas la pochette ; elle arrive ensuite, sauf si la collection a été supprimée entre-temps.
+    #[tokio::test]
+    async fn a_collection_does_not_wait_for_its_cover() {
+        let root = root("collection-cover-later");
+        let store = OfflineStore::open(root.clone()).unwrap();
+        // Serveur d'images qui accepte sans jamais répondre.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let slow = format!("http://{}/x.jpg", silent.local_addr().unwrap());
+        let with = |id, url: String| OfflineCollection::new("playlist".into(), id, true, "P".into(), String::new(), Some(url), vec![]);
+        let saved = tokio::time::timeout(std::time::Duration::from_secs(3), store_collection(api(), store.clone(), with(10, slow))).await;
+        assert!(saved.is_ok());
+
+        let url = cover_url(&image_server(), "good");
+        store_collection(api(), store.clone(), with(11, url.clone())).await.unwrap();
+        let cover = || store.collections.read().unwrap().get("playlist:11").and_then(|c| c.cover.clone());
+        for _ in 0..100 {
+            if cover().is_some() { break }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(root.join(cover().unwrap()).is_file());
+        assert!(!store.update_collection_cover("playlist", 11, "http://autre", "x.jpg".into()).unwrap());
+        assert!(!store.update_collection_cover("playlist", 12, &url, "x.jpg".into()).unwrap());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[tokio::test]
     async fn preserves_collection_cover_when_refresh_fails() {
         let root = root("collection-cover");
@@ -2763,7 +2801,7 @@ mod tests {
         store.insert_collection(original).unwrap();
         let relative = "covers/collection-playlist-10-v1.jpg";
         std::fs::write(root.join(relative), [0xff, 0xd8, 0xff, 0xd9]).unwrap();
-        store.update_collection_cover("playlist", 10, relative.into()).unwrap();
+        assert!(store.update_collection_cover("playlist", 10, &original_url, relative.into()).unwrap());
         let api = Arc::new(DeezerClient::new().unwrap());
 
         let unchanged = OfflineCollection::new("playlist".into(), 10, true, "Ma playlist".into(), String::new(), Some(original_url), vec![]);
@@ -2785,7 +2823,7 @@ mod tests {
         store.insert_collection(original).unwrap();
         let relative = "covers/collection-playlist-10-v1.jpg";
         std::fs::write(root.join(relative), [0xff, 0xd8, 0xff, 0xd9]).unwrap();
-        store.update_collection_cover("playlist", 10, relative.into()).unwrap();
+        assert!(store.update_collection_cover("playlist", 10, &original_url, relative.into()).unwrap());
 
         // Fiche venue de la copie hors ligne : adresse de pochette locale.
         let local = root.join(relative).to_string_lossy().into_owned();

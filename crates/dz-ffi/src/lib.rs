@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -820,6 +820,8 @@ pub struct Core {
     start: SharedStart,
     /// Demande de renvoyer l'état réel à Swift au prochain tour, même s'il n'a pas changé (voir `refresh_state`).
     force_state: Arc<AtomicBool>,
+    /// Vitesse de lecture (`f32` en bits), voir `set_rate`.
+    rate: Arc<AtomicU32>,
     /// Dossier Caches de l'app : dernière copie de l'accueil et de la bibliothèque, affichée dès le lancement.
     cache_dir: PathBuf,
     /// Écoutes importées (un fichier par profil), à côté des téléchargements.
@@ -832,6 +834,8 @@ pub struct Core {
     last_user: AtomicU64,
     /// Numéro de la dernière demande de lecture (voir `new_play` / `still_wanted`).
     play_gen: AtomicU64,
+    /// Demande de lecture encore en attente de Deezer pendant laquelle une pause a été demandée (voir `launch`).
+    paused_play: AtomicU64,
     /// Dernière sortie de l'artiste cherché, demandée pendant la recherche (voir `search`).
     latest: LatestSlot,
 }
@@ -925,6 +929,8 @@ impl Core {
         let shared = player.shared.clone();
         let force_state = Arc::new(AtomicBool::new(false));
         let force = force_state.clone();
+        let rate = Arc::new(AtomicU32::new(1f32.to_bits()));
+        let speed = rate.clone();
         rt.spawn(async move {
             let mut last: Option<(Status, i64, Instant)> = None;
             let notified = changed.notified();
@@ -952,7 +958,9 @@ impl Core {
                         let send = forced || match last {
                             None => true,
                             Some((s, last_id, at)) => {
-                                let expected = if s.playing { s.position_ms + at.elapsed().as_millis() as u64 } else { s.position_ms };
+                                // À la vitesse de l'épisode. Avant, à la vitesse normale : l'app était réveillée toutes les 2 à 7 s.
+                                let elapsed = at.elapsed().as_secs_f32() * 1000.0 * f32::from_bits(speed.load(Ordering::Relaxed));
+                                let expected = if s.playing { s.position_ms + elapsed as u64 } else { s.position_ms };
                                 s.playing != now.playing
                                     || last_id != id
                                     || s.duration_ms != now.duration_ms
@@ -1023,9 +1031,10 @@ impl Core {
         });
 
         Ok(Arc::new(Self {
-            rt, api, player, known, start, force_state, cache_dir, history_dir, offline, download_quality, listener,
+            rt, api, player, known, start, force_state, rate, cache_dir, history_dir, offline, download_quality, listener,
             last_user: AtomicU64::new(0),
             play_gen: AtomicU64::new(0),
+            paused_play: AtomicU64::new(0),
             latest: LatestSlot::default(),
         }))
     }
@@ -2088,6 +2097,7 @@ impl Core {
         let missing: Vec<i64> = missing.into_iter().filter(|id| !self.offline.contains(*id)).collect();
         // Fiches reçues gardées ici : le cache peut en oublier une partie pendant une très longue file.
         let mut fetched: HashMap<i64, TrackInfo> = HashMap::new();
+        let mut failed = None;
         for group in missing.chunks(400) {
             // Autre lecture demandée entre-temps : rien de plus n'est demandé à Deezer (avant, toute la file l'était).
             if !self.still_wanted(play) {
@@ -2103,9 +2113,13 @@ impl Core {
                 .collect();
             for ask in asks {
                 // Un paquet qui échoue n'empêche pas la reprise : ses titres sont sautés.
-                if let Ok(Ok(found)) = ask.await {
-                    fetched.extend(found.iter().cloned().map(|t| (t.id, t)));
-                    remember(&self.known, found);
+                match ask.await {
+                    Ok(Ok(found)) => {
+                        fetched.extend(found.iter().cloned().map(|t| (t.id, t)));
+                        remember(&self.known, found);
+                    }
+                    Ok(Err(e)) => failed = failed.or(Some(e)),
+                    Err(_) => {}
                 }
             }
         }
@@ -2125,15 +2139,15 @@ impl Core {
             tracks.push(t);
         }
         if tracks.is_empty() {
-            return Err(CoreError::UnknownTrack);
+            // La vraie cause (pas de réseau…). Avant, toujours « Titre inconnu : recharge la page. »
+            return Err(failed.map_or(CoreError::UnknownTrack, CoreError::from));
         }
         let start = start.unwrap_or(0);
         let same_track = target == Some(tracks[start].id);
         if !self.still_wanted(play) {
             return Ok(());
         }
-        self.mark_play();
-        self.send(PlayerCmd::PlayQueue { tracks, index: start, context: context(from) })?;
+        self.launch(play, PlayerCmd::PlayQueue { tracks, index: start, context: context(from) })?;
         // Saut envoyé juste après : le lecteur le traite une fois le titre chargé (les commandes passent dans l'ordre).
         if same_track && position_ms > 0 {
             self.send(PlayerCmd::Seek { ms: position_ms })?;
@@ -2167,8 +2181,7 @@ impl Core {
         if !self.still_wanted(play) {
             return Ok(());
         }
-        self.mark_play();
-        self.send(PlayerCmd::PlayQueue { tracks: vec![info], index: 0, context: None })
+        self.launch(play, PlayerCmd::PlayQueue { tracks: vec![info], index: 0, context: None })
     }
 
     /// Styles de « Personnaliser Flow » : `all` pour tous ceux proposés (« Tout voir »).
@@ -2224,8 +2237,7 @@ impl Core {
         let api = self.api.clone();
         let user = self.run(async move { api.session().await.map_or(0, |s| s.user_id) }).await?;
         // Seulement une fois Flow reçu : si la requête échoue, aucun `Started` parasite au titre suivant.
-        self.mark_play();
-        self.send(PlayerCmd::PlayFlow { tracks, context: ListenContext::from_page("flow", user as i64) })
+        self.launch(play, PlayerCmd::PlayFlow { tracks, context: ListenContext::from_page("flow", user as i64) })
     }
 
     /// Lance le mix inspiré d'un titre (« Mixes inspirés par » de l'accueil).
@@ -2240,8 +2252,7 @@ impl Core {
         if !self.still_wanted(play) {
             return Ok(());
         }
-        self.mark_play();
-        self.send(PlayerCmd::PlayQueue { tracks: list, index: 0, context: ListenContext::from_page("trackmix", id) })
+        self.launch(play, PlayerCmd::PlayQueue { tracks: list, index: 0, context: ListenContext::from_page("trackmix", id) })
     }
 
     /// Titre lancé seul depuis la recherche (voir `play`) : suivi de son mix, des titres du même style comme dans l'app
@@ -2294,6 +2305,7 @@ impl Core {
     }
 
     pub fn pause(&self) -> Result<(), CoreError> {
+        self.paused_play.store(self.play_gen.load(Ordering::SeqCst), Ordering::SeqCst);
         self.player.pause().map_err(|_| CoreError::Player)
     }
 
@@ -2304,6 +2316,7 @@ impl Core {
     }
 
     pub fn resume(&self) -> Result<(), CoreError> {
+        self.paused_play.store(0, Ordering::SeqCst);
         self.player.resume().map_err(|_| CoreError::Player)
     }
 
@@ -2341,9 +2354,11 @@ impl Core {
         self.player.set_volume(volume);
     }
 
-    /// Épisode de podcast écouté plus vite que la normale : le moteur prépare le son plus souvent (voir `dz_audio::set_fast`).
-    pub fn set_fast(&self, on: bool) {
-        dz_audio::set_fast(on);
+    /// Vitesse d'un épisode de podcast. Plus vite que la normale : le moteur prépare le son plus souvent (voir
+    /// `dz_audio::set_fast`).
+    pub fn set_rate(&self, rate: f32) {
+        self.rate.store(rate.to_bits(), Ordering::Relaxed);
+        dz_audio::set_fast(rate > 1.0);
     }
 
     /// Fondu enchaîné entre deux titres, en secondes (0 = désactivé, 12 au plus) ; effet dès la prochaine transition.
@@ -2388,7 +2403,7 @@ impl Core {
     pub fn audio_resumed(&self, should_resume: bool) {
         let _ = self.player.send(PlayerCmd::ReopenOutput);
         if should_resume {
-            let _ = self.player.resume();
+            let _ = self.resume();
         }
     }
 }
@@ -2487,6 +2502,17 @@ impl Core {
 
     fn still_wanted(&self, play: u64) -> bool {
         self.play_gen.load(Ordering::SeqCst) == play
+    }
+
+    /// Lance la file de la demande `play`, reçue de Deezer ; en pause si l'utilisateur l'a demandée pendant l'attente (bouton,
+    /// écouteurs retirés). Avant, la musique partait quand même, sur le haut-parleur.
+    fn launch(&self, play: u64, cmd: PlayerCmd) -> Result<(), CoreError> {
+        self.mark_play();
+        self.send(cmd)?;
+        if self.paused_play.load(Ordering::SeqCst) == play {
+            return self.pause();
+        }
+        Ok(())
     }
 
     fn mark_play(&self) {
@@ -2735,6 +2761,33 @@ mod tests {
         std::fs::write(dir.join("8.json"), "").unwrap();
         assert_eq!(history_file(&dir, 0), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Pause demandée pendant qu'on attend Deezer : la file arrive en pause ; pas celle d'une demande faite après.
+    #[test]
+    fn a_pause_asked_while_deezer_answers_is_kept() {
+        struct Quiet;
+        impl Listener for Quiet {
+            fn on_event(&self, _: Event) {}
+        }
+        let dir = std::env::temp_dir().join(format!("dz-pause-{}", std::process::id()));
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let core = Core::new(Box::new(Quiet), path("cache"), path("downloads")).unwrap();
+        // File vide : ignorée par le lecteur, seule la pause compte ici.
+        let paused_after = |play| {
+            core.player.shared.paused.store(false, Ordering::Relaxed);
+            core.launch(play, PlayerCmd::PlayQueue { tracks: vec![], index: 0, context: None }).unwrap();
+            core.player.shared.paused.load(Ordering::Relaxed)
+        };
+        let play = core.new_play();
+        core.pause().unwrap();
+        assert!(paused_after(play));
+        assert!(!paused_after(core.new_play()), "demande plus récente que la pause");
+        core.pause().unwrap();
+        core.resume().unwrap();
+        assert!(!paused_after(core.play_gen.load(Ordering::SeqCst)), "lecture redemandée");
+        drop(core);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn info(id: i64) -> TrackInfo {

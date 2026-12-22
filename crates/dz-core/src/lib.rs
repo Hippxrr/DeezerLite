@@ -1617,6 +1617,10 @@ impl Actor {
                 if let Some(next) = e.is_refusal().then(|| self.after_refusal()).flatten() {
                     return Some(next);
                 }
+                // Même titre deux fois de suite, « suivant » raté : le moteur ne l'ouvre plus. Avant, lecture ne le retentait pas.
+                if self.opening == Some(id) {
+                    self.opening = None;
+                }
                 // Erreur annoncée avant le retour au titre qui joue : l'app oublie alors le titre demandé, puis affiche
                 // celui qu'on entend. Avant, annoncée après : l'app (iPhone) attendait encore le titre demandé, ignorait
                 // le retour, et gardait le nom et la pochette du titre raté pendant que l'ancien continuait.
@@ -1769,6 +1773,20 @@ impl Actor {
                     return;
                 }
                 self.loading = None;
+                // Relance prévue de ce même titre, coupé avant sa première demi-seconde (le moteur annonce l'erreur, puis le départ) :
+                // gardée. Avant, elle était oubliée et la file passait au suivant.
+                if self.prefetched == Some(id) || self.queue.get(self.index) != Some(&id) {
+                    self.recover_at = None;
+                }
+                // Retiré de la file (ou file remplacée) alors que le moteur l'enchaînait déjà : le vrai suivant part tout de suite.
+                // Avant, il jouait en entier, sous le nom du titre d'avant.
+                if id != LOCAL_ID && !self.queue.is_empty() && !self.queue.contains(&id) {
+                    if self.next_index().is_none() {
+                        self.engine.stop();
+                        self.cancel_streams();
+                    }
+                    return Box::pin(self.on_engine(EngineEvent::Finished { id })).await;
+                }
                 // Épisode préparé d'avance (enchaîné après le précédent) : il reprend aussi où il en était.
                 if let Some(ms) = self.resume_at.remove(&id).filter(|&ms| ms > 0) {
                     self.engine.seek(ms);
@@ -1790,7 +1808,6 @@ impl Actor {
                         self.index = pos;
                     }
                 }
-                self.recover_at = None;
                 // Flux d'un titre qui n'est plus ni joué ni préparé : le moteur les a lâchés, on oublie leur poignée.
                 let next = self.prefetched;
                 self.streams.retain(|(s, _)| *s == id || Some(*s) == next);
@@ -2072,6 +2089,51 @@ mod tests {
         a.on_cmd(PlayerCmd::Next).await;
         a.on_cmd(PlayerCmd::Next).await;
         assert!(!std::iter::from_fn(|| rx.try_recv().ok()).any(|e| matches!(e, CoreEvent::Error(_))));
+    }
+
+    /// Coupure avant la première demi-seconde : erreur, départ, fin. Le titre est retenté, pas sauté.
+    #[tokio::test]
+    async fn a_track_cut_before_it_is_heard_is_tried_again() {
+        let mut a = actor(vec![-1, -2], 0);
+        a.on_engine(EngineEvent::Error { id: -1, msg: "coupé".into() }).await;
+        a.on_engine(EngineEvent::TrackStarted { id: -1 }).await;
+        a.on_engine(EngineEvent::Finished { id: -1 }).await;
+        assert!(a.index == 0 && a.recover_at.is_some());
+        // Suivant enchaîné entre-temps : plus rien à retenter.
+        (a.prefetched, a.prefetched_idx) = (Some(-2), Some(1));
+        a.on_engine(EngineEvent::TrackStarted { id: -2 }).await;
+        assert!(a.index == 1 && a.recover_at.is_none());
+    }
+
+    /// Suivant retiré de la file alors que le moteur l'enchaînait déjà : le vrai suivant part, ou la lecture s'arrête.
+    #[tokio::test]
+    async fn a_removed_track_that_starts_anyway_gives_way_to_the_next_one() {
+        let mut a = actor(vec![-1, -400], 0);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        a.events = tx;
+        a.on_engine(EngineEvent::TrackStarted { id: -9 }).await;
+        assert_eq!(a.index, 1);
+        while rx.try_recv().is_ok() {}
+        a.loading = None;
+        a.on_engine(EngineEvent::TrackStarted { id: -9 }).await;
+        assert!(matches!(rx.try_recv(), Ok(CoreEvent::Stopped)));
+    }
+
+    /// Même titre deux fois de suite, réseau coupé : lecture retente à chaque appui.
+    #[tokio::test]
+    async fn the_same_track_twice_can_still_be_retried() {
+        let mut a = actor(vec![-400, -400], 0);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        a.events = tx;
+        a.seed_infos(vec![track(-400)]);
+        (a.prefetched, a.prefetched_idx) = (Some(-400), Some(1));
+        a.engine.shared.current_id.store(-400, Ordering::Relaxed);
+        a.engine.shared.idle.store(true, Ordering::Relaxed);
+        a.on_cmd(PlayerCmd::Next).await;
+        a.on_engine(EngineEvent::SkipFailed).await;
+        while rx.try_recv().is_ok() {}
+        a.on_cmd(PlayerCmd::Resume).await;
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|e| matches!(e, CoreEvent::Error(_))));
     }
 
     /// Fin de l'ancien titre pendant le chargement du nouveau : la file n'avance pas.
