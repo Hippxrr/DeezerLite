@@ -586,6 +586,7 @@ struct TrackRow: View {
                         }
                         Text(number.map { "\($0). \(track.title)" } ?? track.title)
                             .font(.body.weight(.medium)).lineLimit(1).foregroundStyle(isCurrent ? Theme.accent : .primary)
+                        ExplicitBadge(track.explicit).font(.footnote)
                     }
                     Text(blocked ? unavailableLabel : track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -645,6 +646,36 @@ struct TrackRow: View {
                              subtitle: blocked ? unavailableLabel : track.artist, album: blocked ? "" : track.album)
         }))
         .task(id: track.id) { player.observeDownloads(downloadStatus, for: track.id) }
+    }
+}
+
+/// Contenu explicite, présenté comme dans l'app Deezer : « E » au contour après le titre dans les listes, « E » plein devant
+/// lui dans les lecteurs, « EXPLICIT » sur la page d'un album. Réglages › Général, éteint par défaut. L'information arrive
+/// déjà avec les titres : rien n'est demandé de plus à Deezer.
+struct ExplicitBadge: View {
+    enum Style { case outline, filled, word }
+    nonisolated static let key = "explicitBadges"
+    private let explicit: Bool
+    private let style: Style
+    @AppStorage(ExplicitBadge.key) private var shown = false
+
+    init(_ explicit: Bool, _ style: Style = .outline) {
+        self.explicit = explicit
+        self.style = style
+    }
+
+    var body: some View {
+        if explicit, shown {
+            switch style {
+            case .outline: Image(systemName: "e.square")
+            case .filled: Image(systemName: "e.square.fill")
+            case .word:
+                Text(verbatim: "EXPLICIT")
+                    .font(.caption.weight(.bold))
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .overlay { RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(.primary, lineWidth: 1.5) }
+            }
+        }
     }
 }
 

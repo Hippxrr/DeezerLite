@@ -18,7 +18,7 @@ mod genius;
 mod personal;
 mod recognize;
 pub use recognize::Recognized;
-pub use personal::{cut_mp3, is_mp3, read_mp3_tags, tag_mp3};
+pub use personal::{cut_mp3, is_mp3, read_mp3_cover, read_mp3_tags, tag_mp3};
 mod cover;
 mod flow;
 mod history;
@@ -319,7 +319,12 @@ impl DeezerClient {
     }
 
     fn build_http(jar: Arc<CookieStoreMutex>) -> Result<Client> {
-        Ok(Client::builder()
+        Ok(Self::http_builder(jar).read_timeout(std::time::Duration::from_secs(20)).build()?)
+    }
+
+    /// Réglages communs. Sans délai de lecture : il court dès l'envoi, et couperait un long envoi (voir `upload_personal_song`).
+    fn http_builder(jar: Arc<CookieStoreMutex>) -> reqwest::ClientBuilder {
+        Client::builder()
             .cookie_provider(jar)
             .user_agent(UA)
             .use_rustls_tls()
@@ -331,7 +336,6 @@ impl DeezerClient {
             // (les requêtes suivantes arrivent de toute façon des minutes plus tard, sur une connexion neuve).
             .pool_idle_timeout(std::time::Duration::from_secs(10))
             .connect_timeout(std::time::Duration::from_secs(10))
-            .read_timeout(std::time::Duration::from_secs(20))
             // Changement de réseau (Wi-Fi <-> 4G/5G, mise en veille) : une connexion restée sur l'ancien réseau est
             // repérée en quelques secondes (ping HTTP/2 et keepalive TCP) au lieu d'attendre la fin du délai de lecture.
             .http2_keep_alive_interval(std::time::Duration::from_secs(15))
@@ -339,7 +343,6 @@ impl DeezerClient {
             .http2_keep_alive_while_idle(false)
             // Plus long que la vie d'une connexion inactive (10 s) : il ne sert que pendant un long téléchargement.
             .tcp_keepalive(std::time::Duration::from_secs(75))
-            .build()?)
     }
 
     /// Client HTTP partagé (pool + HTTP/2) à réutiliser pour le streaming. Copie légère (compteur de références).
@@ -1127,6 +1130,14 @@ pub struct TrackInfo {
     /// Numéro du CD dans son album (« DISK_NUMBER », 1 pour le premier) : la page d'un album sépare ses CD. 0 : inconnu.
     #[serde(default)]
     pub disk: u32,
+    /// Paroles explicites, selon Deezer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explicit: bool,
+}
+
+/// « Explicite » d'après `EXPLICIT_TRACK_CONTENT` ou `EXPLICIT_ALBUM_CONTENT` : 1 (tout) ou 4 (album en partie), comme l'app Deezer.
+pub(crate) fn is_explicit(content: Option<&Value>) -> bool {
+    matches!(content.and_then(|c| c.get("EXPLICIT_LYRICS_STATUS")).and_then(Value::as_u64), Some(1 | 4))
 }
 
 /// Un artiste crédité sur un titre.
@@ -1176,6 +1187,11 @@ pub(crate) struct RawTrack {
     /// Deezer ne met que le PREMIER artiste dans ART_NAME : les feats sont dans cette liste.
     #[serde(rename = "ARTISTS", default, deserialize_with = "null_default")]
     artists: Vec<Value>,
+    #[serde(rename = "EXPLICIT_TRACK_CONTENT", default)]
+    explicit: Option<Value>,
+    /// Même information (« 1 »), pour les listes qui n'ont pas l'autre champ.
+    #[serde(rename = "EXPLICIT_LYRICS", default)]
+    explicit_lyrics: Option<Value>,
 }
 
 /// Artistes d'un titre, dans l'ordre de Deezer, sans doublon ni artiste « factice ».
@@ -1236,6 +1252,7 @@ impl From<RawTrack> for TrackInfo {
             id: r.id, title, artist, album: r.album,
             duration_s: r.duration, cover_url, track_token: r.token, quality: None, added_at, release_date, fallback_id, restricted,
             artist_id, album_id: r.album_id, artists, disk: u32::try_from(r.disk).unwrap_or(0),
+            explicit: is_explicit(r.explicit.as_ref()) || r.explicit_lyrics.is_some_and(|v| v == "1" || v == 1 || v == true),
         }
     }
 }
@@ -1477,6 +1494,15 @@ mod tests {
         assert_eq!((t.id, t.duration, t.artist_id, t.album_id, t.disk), (42, 0, 0, 0, 0));
         let t: RawTrack = serde_json::from_value(serde_json::json!({ "SNG_ID": 1, "DISK_NUMBER": "2" })).unwrap();
         assert_eq!(TrackInfo::from(t).disk, 2, "numéro du CD");
+        // Explicite : 1 (oui) et 4 (en partie), pas 0, 2 (inconnu) ni 3 (version corrigée) ; « EXPLICIT_LYRICS » seul suffit.
+        for (extra, explicit) in [(serde_json::json!({}), false), (serde_json::json!({ "EXPLICIT_LYRICS": "1" }), true), (serde_json::json!({ "EXPLICIT_LYRICS": "0" }), false)]
+            .into_iter()
+            .chain([(0, false), (1, true), (2, false), (3, false), (4, true)].map(|(n, e)| (serde_json::json!({ "EXPLICIT_TRACK_CONTENT": { "EXPLICIT_LYRICS_STATUS": n } }), e)))
+        {
+            let mut row = extra.clone();
+            row["SNG_ID"] = 1.into();
+            assert_eq!(TrackInfo::from(serde_json::from_value::<RawTrack>(row).unwrap()).explicit, explicit, "{extra}");
+        }
         let t: RawTrack = serde_json::from_value(serde_json::json!({ "SNG_ID": 7, "SNG_TITLE": null, "VERSION": null, "ART_NAME": null,
             "ALB_TITLE": null, "ALB_PICTURE": null, "ARTISTS": null })).unwrap();
         assert!(t.id == 7 && t.title.is_empty() && t.artist.is_empty() && t.picture.is_empty() && t.artists.is_empty());

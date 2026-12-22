@@ -61,7 +61,7 @@ func trCard(_ subtitle: String) -> String {
     // En français, seulement « 1 titres » à corriger.
     guard LanguageStore.shared.current != .fr || subtitle.hasSuffix("1 titres") else { return subtitle }
     return subtitle.components(separatedBy: " · ").map { part in
-        if ["Artiste", "Album", "Single", "Compilation"].contains(part) { return tr(part) }
+        if ["Artiste", "Album", "Single", "Compilation", "Genre", "Podcast"].contains(part) { return tr(part) }
         if let mid = part.range(of: " titres chargés sur ") {
             return tr("%@ titres chargés sur %@", String(part[..<mid.lowerBound]), String(part[mid.upperBound...]))
         }

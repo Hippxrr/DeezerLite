@@ -60,7 +60,10 @@ final class UpdateCheck {
               !checked else { return }
         checked = true
         Task {
-            guard case .newer(let version) = await check(), defaults.string(forKey: Self.toldKey) != version
+            let found = await check()
+            // Sans réseau : refaite au prochain retour dans l'app. Avant, plus rien jusqu'au lancement suivant.
+            if found == .failed { checked = false }
+            guard case .newer(let version) = found, defaults.string(forKey: Self.toldKey) != version
                     || Date().timeIntervalSince1970 >= defaults.double(forKey: Self.remindKey) else { return }
             announced = version
         }

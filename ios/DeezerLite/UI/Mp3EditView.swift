@@ -43,6 +43,8 @@ struct Mp3Edit: Identifiable {
     let title: String
     let artist: String
     let album: String
+    /// Pochette rangée dans le fichier (import) : montrée, et gardée par le cœur à l'envoi si aucune autre n'est choisie.
+    var picture: UIImage?
 }
 
 /// Fenêtre nom (obligatoire), artiste et pochette d'un MP3. À l'import, nom, artiste et pochette sont écrits dans le
@@ -88,6 +90,7 @@ struct Mp3EditView: View {
         _title = State(initialValue: edit.title)
         _artist = State(initialValue: edit.artist)
         _album = State(initialValue: edit.album)
+        _preview = State(initialValue: edit.picture)
     }
 
     var body: some View {

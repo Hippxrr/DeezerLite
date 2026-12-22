@@ -46,6 +46,7 @@ enum Translations {
         // Sous-titres des cartes, qualités et rôles des crédits (assemblés par le cœur, voir `trCard`)
         "Single": ("Single", "Sencillo"),
         "Compilation": ("Compilation", "Recopilatorio"),
+        "Genre": ("Genre", "Género"),
         "%@ titres chargés sur %@": ("%@ of %@ tracks loaded", "%@ de %@ canciones cargadas"),
         "MP3 importé": ("Imported MP3", "MP3 importado"),
         "Aperçu 30 s": ("30 s preview", "Vista previa de 30 s"),
@@ -247,6 +248,10 @@ enum Translations {
         "Fais glisser pour changer l'ordre. Les traits séparent les groupes d'actions.": ("Drag to reorder. Separators split the actions into groups.", "Arrastra para cambiar el orden. Los separadores dividen las acciones en grupos."),
         "Rétablir le menu d'origine": ("Restore default menu", "Restablecer el menú original"),
         "Aucun": ("None", "Ninguno"),
+        // Contenu explicite
+        "Contenu explicite": ("Explicit content", "Contenido explícito"),
+        "Signaler les titres explicites": ("Label explicit tracks", "Señalar las canciones explícitas"),
+        "Sur les titres, les albums et les lecteurs, comme dans Deezer": ("On tracks, albums and players, like in Deezer", "En las canciones, los álbumes y los reproductores, como en Deezer"),
         // Podcasts
         "Podcasts": ("Podcasts", "Pódcasts"),
         "Podcast": ("Podcast", "Pódcast"),

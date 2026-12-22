@@ -72,10 +72,7 @@ struct LibraryView: View {
             .padding(.vertical, 8)
         }
         .toolbar(.hidden, for: .navigationBar)
-        .refreshable {
-            await player.loadLibrary(0, force: true)
-            await player.refreshLoved(fresh: true)
-        }
+        .refreshable { await player.refreshLibrary() }
         // Relancé aussi au changement de profil.
         .task(id: player.profileEpoch) { await player.loadLibrary(0, force: false) }
         .newPlaylistPrompt(isPresented: $creating, name: $newName) { title, isPublic, cover in
@@ -393,6 +390,8 @@ struct SettingsView: View {
     @AppStorage("settingsTab") private var tab = SettingsTab.general
     /// Onglets du bas sans leur nom (voir `MainTabs`).
     @AppStorage("tabLabelsHidden") private var tabLabelsHidden = false
+    /// « E » sur les titres explicites (voir `ExplicitBadge`).
+    @AppStorage(ExplicitBadge.key) private var explicitBadges = false
     @AppStorage("tabBarSearchApart") private var tabBarSearchApart = false
     /// Onglet ouvert au lancement (voir `MainTabs.launchTab`).
     @AppStorage("startTab") private var startTab = "home"
@@ -524,6 +523,9 @@ struct SettingsView: View {
         group(tr("Podcasts")) {
             toggle("mic", tr("Podcasts"), Binding(get: { player.podcastsOn }, set: { player.podcastsOn = $0 }),
                    detail: tr("Dans la recherche, l'accueil et la Bibliothèque"))
+        }
+        group(tr("Contenu explicite")) {
+            toggle("e.square", tr("Signaler les titres explicites"), $explicitBadges, detail: tr("Sur les titres, les albums et les lecteurs, comme dans Deezer"))
         }
         account
         updates

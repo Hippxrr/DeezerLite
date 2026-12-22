@@ -43,6 +43,9 @@ pub enum AudioError {
     /// Flux réseau coupé pendant un saut (et non un fichier abîmé).
     #[error("décodage: {0}")]
     Cut(String),
+    /// Attente du réseau interrompue par un saut, qui arrive juste après (voir `StreamCancel::interrupt` dans dz-stream).
+    #[error("attente interrompue par un saut")]
+    Interrupted,
 }
 
 /// Événements remontés au `Player`.
@@ -1056,6 +1059,7 @@ impl Track {
                     return Ok(Step::Eof)
                 }
                 Err(SymError::ResetRequired) => return Ok(Step::Eof),
+                Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::WouldBlock => return Err(AudioError::Interrupted),
                 Err(e) => return Err(AudioError::Decode(e.to_string())),
             };
             if packet.track_id() != self.track_id {
@@ -1136,6 +1140,7 @@ impl Track {
         .map_err(|e| match &e {
             // `Other` : le flux (voir `StreamReader`) ; fin de fichier et format : le fichier ; annulé : un autre titre arrive.
             SymError::IoError(io) if io.kind() == std::io::ErrorKind::Other => AudioError::Cut(format!("seek: {e}")),
+            SymError::IoError(io) if io.kind() == std::io::ErrorKind::WouldBlock => AudioError::Interrupted,
             _ => AudioError::Decode(format!("seek: {e}")),
         })?;
         self.decoder.reset();
@@ -1770,6 +1775,7 @@ impl Worker {
                         self.shared.position_ms.store(actual, Ordering::Relaxed);
                         let _ = self.events.send(EngineEvent::StateChanged);
                     }
+                    Err(AudioError::Interrupted) => {} // un saut plus récent attend, lui seul compte
                     Err(e) => {
                         let id = track.id;
                         // Réseau coupé : arrêt à l'endroit demandé, où le lecteur recharge le titre (voir `maybe_recover` dans
@@ -1897,12 +1903,18 @@ impl Worker {
                 return Some(Vec::new());
             };
             if let Err(e) = cur.fill(ch, want) {
+                if matches!(e, AudioError::Interrupted) {
+                    return None;
+                }
                 let id = cur.id;
                 self.cur = self.incoming.take();
                 self.fail(id, e);
                 return Some(Vec::new());
             }
             if let Err(e) = inc.fill(ch, want) {
+                if matches!(e, AudioError::Interrupted) {
+                    return None;
+                }
                 let id = inc.id;
                 self.incoming = None;
                 self.forget_unheard(id);
@@ -1938,6 +1950,11 @@ impl Worker {
         let track = self.cur.as_mut()?;
         if track.pending.is_empty() {
             if let Err(e) = track.fill(ch, 1) {
+                // Saut demandé pendant l'attente du réseau : rien n'est perdu, il est traité juste après. Avant, il attendait la
+                // suite du titre (jusqu'à ~50 s), même vers un endroit déjà reçu.
+                if matches!(e, AudioError::Interrupted) {
+                    return None;
+                }
                 let id = track.id;
                 self.cur = None;
                 // Le suivant préparé est lâché aussi : sinon le moteur ne voyait jamais la fin (ni « fini », ni suivant)
@@ -2316,6 +2333,37 @@ mod tests {
                 assert_eq!((w.cur.is_none(), w.next.is_some()), (true, skip));
             }
         }
+    }
+
+    /// Saut pendant que le moteur attend le réseau : l'attente interrompue n'est pas une erreur, le titre reste, et le saut
+    /// suivant y joue.
+    #[test]
+    fn an_interrupted_wait_keeps_the_track() {
+        struct Waits(Cursor<Vec<u8>>, Arc<AtomicBool>);
+        impl Read for Waits {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.1.load(Ordering::Relaxed) { Err(std::io::ErrorKind::WouldBlock.into()) } else { self.0.read(buf) }
+            }
+        }
+        impl Seek for Waits {
+            fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> { self.0.seek(to) }
+        }
+        impl MediaSource for Waits {
+            fn is_seekable(&self) -> bool { true }
+            fn byte_len(&self) -> Option<u64> { self.0.byte_len() }
+        }
+        let (_tx, rx) = mpsc::channel();
+        let (events, mut rx_events) = tokio::sync::mpsc::unbounded_channel();
+        let mut w = Worker::new(rx, events, Arc::new(Shared::default()));
+        let wait = Arc::new(AtomicBool::new(false));
+        w.cur = Some(wav_of(7, Box::new(Waits(Cursor::new(wav(48_000 * 60)), wait.clone()))));
+        w.next = Some(Pending { id: 8, src: Box::new(Cursor::new(wav(10))), ext: Some("wav".into()), can_fade: Box::new(|| true) });
+        wait.store(true, Ordering::Relaxed);
+        while w.next_block(48_000, 2).is_some() {}
+        assert!(w.cur.is_some() && w.next.is_some() && rx_events.try_recv().is_err());
+        wait.store(false, Ordering::Relaxed);
+        assert!((900..=1_000).contains(&w.cur.as_mut().unwrap().seek(1_000).unwrap())); // début de bloc
+        assert!(w.next_block(48_000, 2).is_some());
     }
 
     /// Changement de sortie : on reprend le titre réellement entendu, pas celui que le décodeur prépare.

@@ -29,16 +29,29 @@ enum TrackSort: String, CaseIterable {
 
     /// `reversed` : le second sens de `directions`.
     func apply(_ tracks: [Track], reversed: Bool) -> [Track] {
+        if self == .added { return Self.byDate(tracks, reversed) { $0.addedAt } }
+        if self == .release { return Self.byDate(tracks, reversed) { $0.releaseDate == "" ? nil : $0.releaseDate } }
         let sorted: [Track] = switch self {
-        case .standard: tracks
-        case .added: tracks.sorted { ($0.addedAt ?? 0) > ($1.addedAt ?? 0) }
-        case .release: tracks.sorted { ($0.releaseDate ?? "") > ($1.releaseDate ?? "") }
+        case .standard, .added, .release: tracks
         case .title: tracks.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         case .artist: tracks.sorted { $0.artist.localizedStandardCompare($1.artist) == .orderedAscending }
         case .album: tracks.sorted { $0.album.localizedStandardCompare($1.album) == .orderedAscending }
         case .duration: tracks.sorted { $0.durationS < $1.durationS }
         }
         return reversed ? Array(sorted.reversed()) : sorted
+    }
+
+    /// Du plus récent au plus ancien, ou l'inverse. Sans date (MP3 importés…) : à la fin dans les deux sens. Avant, « Plus anciens
+    /// d'abord » commençait par eux.
+    private static func byDate<D: Comparable>(_ tracks: [Track], _ reversed: Bool, _ date: (Track) -> D?) -> [Track] {
+        var known: [(track: Track, date: D)] = []
+        var unknown: [Track] = []
+        for track in tracks {
+            if let d = date(track) { known.append((track, d)) } else { unknown.append(track) }
+        }
+        known.sort { $0.date > $1.date }
+        if reversed { known.reverse() }
+        return known.map { $0.track } + unknown
     }
 }
 
@@ -562,6 +575,8 @@ struct DetailView: View {
                 if let card = coverCard(d) { CoverMenu(card: card) }
             }
             VStack(spacing: 4) {
+                // Un seul titre explicite suffit, comme chez Deezer.
+                if d.kind == "album" { ExplicitBadge(d.tracks.contains { $0.explicit }, .word).padding(.bottom, 4) }
                 Text(d.kind == "loved" ? player.lovedTitle : d.kind == "mp3" ? player.mp3Title : d.title)
                     .font(.title2.bold()).multilineTextAlignment(.center)
                     // Son bas : passé sous la barre du haut, le nom s'y affiche (voir `titleShown`).
@@ -766,6 +781,11 @@ struct DetailView: View {
             tracks.insert(track, at: min(at, tracks.count))
         }
         unliked.removeAll { new.contains($0.track.id) }
+        // Aimé pendant que la page est ouverte (lecteur, recherche…) : en tête, comme chez Deezer. Avant, il n'y apparaissait
+        // qu'une fois la page rouverte.
+        for id in new.subtracting(old) where !tracks.contains(where: { $0.id == id }) {
+            if let track = player.justLoved[id] { tracks.insert(track, at: 0) }
+        }
         // Du dernier au premier : remis dans l'ordre inverse, chacun retrouve sa place.
         for at in tracks.indices.reversed() where left.contains(tracks[at].id) {
             unliked.append((at: at, track: tracks.remove(at: at)))

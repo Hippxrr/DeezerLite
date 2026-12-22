@@ -255,12 +255,15 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
 
     /// En données mobiles, un téléchargement en cours qui ne suit plus le réglage repart de zéro avec le bon : autorisé en
     /// données mobiles alors que « Wi-Fi seulement » est activé (arrêté, il attendra le Wi-Fi), ou l'inverse (il restait
-    /// bloqué jusqu'au Wi-Fi). En Wi-Fi, rien ne change : ils continuent. Puis la file repart (Wi-Fi retrouvé…).
+    /// bloqué jusqu'au Wi-Fi). En Wi-Fi, « Wi-Fi seulement » activé compte aussi : la règle est fixée à la création de la tâche,
+    /// et iOS les continue sans réveiller l'app. Avant, jusqu'à 30 titres déjà confiés passaient en données mobiles une fois
+    /// sorti, écran verrouillé. Désactivé en Wi-Fi : seuls ceux pas encore commencés sont refaits. Puis la file repart.
     private func applyCellularRule() {
-        if onCellular {
-            let stale = tasks.filter { $0.value.originalRequest?.allowsCellularAccess == wifiOnly }.map(\.key)
-            stale.forEach(requeue)
-        }
+        let stale = tasks.filter { id, task in
+            task.originalRequest?.allowsCellularAccess == wifiOnly
+                && (onCellular || wifiOnly || (parked.contains(id) && task.countOfBytesReceived == 0))
+        }.map(\.key)
+        stale.forEach(requeue)
         pump()
     }
 
@@ -623,8 +626,9 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         }
         let task = session.downloadTask(withResumeData: data)
         // Commencé avant un changement de « Wi-Fi seulement » : la reprise garde la règle de la requête d'origine. En
-        // données mobiles, il restait alors bloqué jusqu'au Wi-Fi malgré le réglage désactivé : il repart de zéro.
-        if onCellular, task.originalRequest?.allowsCellularAccess == wifiOnly {
+        // données mobiles, il restait alors bloqué jusqu'au Wi-Fi malgré le réglage désactivé : il repart de zéro. Pareil en Wi-Fi
+        // si « Wi-Fi seulement » est activé (voir `applyCellularRule`).
+        if onCellular || wifiOnly, task.originalRequest?.allowsCellularAccess == wifiOnly {
             task.cancel()
             requeue(id)
             pump()

@@ -581,6 +581,27 @@ impl OfflineStore {
         Ok(changed)
     }
 
+    /// Titres explicites vus dans une liste de Deezer : notés sur leur fiche, pour ceux téléchargés avant que l'app le garde.
+    /// Renvoie le nombre de fiches changées ; aucune : rien n'est écrit.
+    pub fn mark_explicit(&self, ids: &[i64]) -> io::Result<usize> {
+        let _guard = self.persist_lock.lock().map_err(|_| io::Error::other("écriture des manifests verrouillée"))?;
+        let changed = {
+            let mut entries = self.entries.write().map_err(|_| io::Error::other("index verrouillé"))?;
+            let mut changed = 0;
+            for id in ids {
+                if let Some(entry) = entries.get_mut(id).filter(|entry| !entry.info.explicit) {
+                    entry.info.explicit = true;
+                    changed += 1;
+                }
+            }
+            changed
+        };
+        if changed > 0 {
+            self.persist_entries_locked()?;
+        }
+        Ok(changed)
+    }
+
     /// Fiche d'un titre téléchargé.
     pub fn entry(&self, id: i64) -> Option<OfflineTrack> {
         self.entries.read().ok().and_then(|entries| entries.get(&id).cloned())
@@ -609,7 +630,7 @@ impl OfflineStore {
                     .values()
                     .map(|collection| {
                         let count = collection.track_ids.iter().filter(|id| available.contains(*id)).count();
-                        let grey: BTreeSet<i64> = collection.unavailable.iter().copied().collect();
+                        let grey: BTreeSet<i64> = collection.unavailable.iter().chain(&collection.hidden).copied().collect();
                         let total = collection.track_ids.iter().filter(|id| available.contains(*id) || !grey.contains(*id)).count();
                         (self.display_collection(collection), count, total)
                     })
@@ -1501,7 +1522,12 @@ pub async fn store_collection_removing(
     let gone = if dropped.is_empty() { Some(BTreeSet::new()) } else { withdrawn(&api, &dropped).await };
     // Pas de réponse sur ces titres : aucun n'est supprimé cette fois.
     let unsure = gone.is_none();
-    let gone = gone.unwrap_or_default();
+    let mut gone = gone.unwrap_or_default();
+    // Gardés pour leur fichier : ceux qui n'en ont pas partent comme les autres. Avant, un titre grisé jamais téléchargé, enlevé
+    // de la playlist, y restait compté pour toujours (« 100/101 »), et elle était relue en entier à chaque lancement.
+    if let Ok(entries) = store.entries.read() {
+        gone.retain(|id| entries.contains_key(id));
+    }
     let dropped: Vec<i64> = dropped.into_iter().filter(|id| !gone.contains(id)).collect();
     let mut dropped_sorted = dropped.clone();
     dropped_sorted.sort_unstable();
@@ -2166,6 +2192,7 @@ mod tests {
             artists: vec![],
             full_artists: false,
             disk: 0,
+            explicit: false,
         }
     }
 
@@ -2253,6 +2280,20 @@ mod tests {
         let reopened = OfflineStore::open(root.clone()).unwrap();
         let local = reopened.local(-42).expect("le fichier reste lisible");
         assert_eq!((local.info.title.as_str(), local.info.artist.as_str(), local.info.album.as_str()), ("Nouveau", "Moi", "MP3"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn explicit_downloads_are_marked_once_and_survive_a_restart() {
+        let root = root("explicit");
+        let store = OfflineStore::open(root.clone()).unwrap();
+        insert_file(&store, 42);
+        insert_file(&store, 43);
+        assert_eq!(store.mark_explicit(&[42, 99]).unwrap(), 1, "seulement les titres téléchargés");
+        assert_eq!(store.mark_explicit(&[42]).unwrap(), 0, "déjà noté : rien n'est réécrit");
+        drop(store);
+        let reopened = OfflineStore::open(root.clone()).unwrap();
+        assert!(reopened.saved_info(42).unwrap().explicit && !reopened.saved_info(43).unwrap().explicit);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2480,6 +2521,29 @@ mod tests {
         // Playlist supprimée : lui aussi.
         store.remove_collection("playlist", 10).unwrap();
         assert!(store.local(WITHDRAWN).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Titre grisé jamais téléchargé, enlevé de la playlist : il en sort. Gardé puis supprimé à la main : plus compté non plus.
+    #[tokio::test]
+    async fn a_withdrawn_track_without_a_file_is_not_counted() {
+        let root = root("withdrawn-absent");
+        let store = OfflineStore::open(root.clone()).unwrap();
+        let mut list = playlist(10, vec![1, WITHDRAWN]);
+        list.unavailable = vec![WITHDRAWN];
+        store_collection(api(), store.clone(), list).await.unwrap();
+        insert_file(&store, 1);
+        let counts = || { let (_, there, total) = store.collections().remove(0); (there, total) };
+        assert_eq!(counts(), (1, 1));
+        let (saved, _) = store_collection_removing(api(), store.clone(), playlist(10, vec![1])).await.unwrap();
+        assert_eq!((saved.track_ids, counts()), (vec![1], (1, 1)));
+        assert!(store.complete_collection("playlist", 10, &[]).is_some(), "pas relue en entier");
+        // Gardé pour son fichier, puis supprimé à la main.
+        store_collection(api(), store.clone(), playlist(11, vec![1, WITHDRAWN])).await.unwrap();
+        insert_file(&store, WITHDRAWN);
+        store_collection_removing(api(), store.clone(), playlist(11, vec![1])).await.unwrap();
+        store.remove(WITHDRAWN).unwrap();
+        assert!(store.collections().iter().all(|(_, there, total)| (*there, *total) == (1, 1)));
         std::fs::remove_dir_all(root).unwrap();
     }
 

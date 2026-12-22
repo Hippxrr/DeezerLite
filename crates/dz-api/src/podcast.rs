@@ -42,6 +42,7 @@ pub(crate) fn podcast_card(v: &Value) -> Option<Card> {
         date: String::new(),
         group: "",
         key: String::new(),
+        explicit: false,
     })
 }
 
@@ -71,6 +72,7 @@ pub(crate) fn episode(v: &Value) -> Option<TrackInfo> {
         artists: Vec::new(),
         full_artists: true,
         disk: 0,
+        explicit: false,
     })
 }
 

@@ -12,6 +12,8 @@ struct LastSession: Codable {
         var coverUrl: String?
         var artistId: UInt64
         var albumId: UInt64
+        /// Absent des reprises gardées avant son ajout.
+        var explicit: Bool?
 
         init(_ t: Track) {
             id = t.id
@@ -22,11 +24,13 @@ struct LastSession: Codable {
             coverUrl = t.coverUrl
             artistId = t.artistId
             albumId = t.albumId
+            explicit = t.explicit
         }
 
         var track: Track {
             Track(id: id, title: title, artist: artist, album: album, durationS: durationS, coverUrl: coverUrl,
-                  quality: nil, artistId: artistId, albumId: albumId, addedAt: nil, releaseDate: nil, artists: [])
+                  quality: nil, artistId: artistId, albumId: albumId, addedAt: nil, releaseDate: nil, artists: [],
+                  explicit: explicit ?? false)
         }
     }
 

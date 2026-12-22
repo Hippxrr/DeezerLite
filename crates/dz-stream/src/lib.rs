@@ -178,6 +178,10 @@ struct State {
     cancelled: bool,
     /// Le lecteur attend des octets : plus rien d'avance.
     hungry: bool,
+    /// `read` attend le réseau en ce moment, et numéro de cette attente (voir `StreamCancel::interrupt`).
+    waiting: bool,
+    waits: u64,
+    interrupted: bool,
     err: Option<String>,
 }
 
@@ -196,6 +200,9 @@ impl Default for State {
             closed: false,
             cancelled: false,
             hungry: false,
+            waiting: false,
+            waits: 0,
+            interrupted: false,
             err: None,
         }
     }
@@ -286,6 +293,11 @@ impl StreamCancel {
         self.check(|st| st.headers && st.total.is_none_or(|t| st.ranges.last().is_some_and(|r| r.1 >= t)))
     }
 
+    /// Le titre entier est là, du premier au dernier octet (contrairement à `received`, faux si le flux a échoué).
+    pub fn complete(&self) -> bool {
+        self.0.upgrade().is_some_and(|inner| inner.state.lock().is_ok_and(|st| st.total.is_some_and(|t| t > 0 && st.available_at(0) >= t)))
+    }
+
     /// Le début du titre est arrivé : il peut s'ouvrir tout de suite.
     pub fn started(&self) -> bool {
         self.check(|st| st.available_at(0) >= OPENABLE)
@@ -294,6 +306,24 @@ impl StreamCancel {
     /// Flux fini ou fermé : vrai aussi, rien à attendre.
     fn check(&self, ready: impl Fn(&State) -> bool) -> bool {
         self.0.upgrade().is_none_or(|inner| inner.state.lock().map_or(true, |st| st.done || ready(&st)))
+    }
+
+    /// Numéro de l'attente du réseau en cours dans `read`, s'il y en a une.
+    pub fn waiting(&self) -> Option<u64> {
+        let inner = self.0.upgrade()?;
+        let st = inner.state.lock().ok()?;
+        st.waiting.then_some(st.waits)
+    }
+
+    /// Fait rendre la main à `read` (erreur `WouldBlock`), sans arrêter le téléchargement, s'il est toujours dans l'attente
+    /// `wait`. À appeler une fois le saut envoyé au moteur, avec l'attente relevée juste avant : le moteur, sourd pendant
+    /// cette attente, trouve le saut en se réveillant, et une attente plus récente (celle du saut lui-même) n'est pas coupée.
+    pub fn interrupt(&self, wait: u64) {
+        let Some(inner) = self.0.upgrade() else { return };
+        if let Ok(mut st) = inner.state.lock() {
+            st.interrupted |= st.waiting && st.waits == wait;
+        }
+        inner.cv.notify_all();
     }
 
     pub fn cancel(&self) {
@@ -721,11 +751,15 @@ impl Read for StreamReader {
             return Ok(0);
         }
         let mut st = self.inner.lock_io()?;
+        let mut waited = false;
         loop {
             // Annulée : rend la main tout de suite. Pas `Interrupted` (`read_exact` réessaierait sans fin), ni `Other` :
             // une coupure du réseau, que le moteur relance (voir `AudioError::Cut`).
             if st.cancelled {
                 return Err(io::Error::new(io::ErrorKind::ConnectionAborted, CANCELLED));
+            }
+            if std::mem::take(&mut st.interrupted) {
+                return Err(io::ErrorKind::WouldBlock.into());
             }
             let avail = st.available_at(self.pos);
             st.hungry = avail == 0;
@@ -753,7 +787,12 @@ impl Read for StreamReader {
                 st.want = Some(self.pos);
                 self.inner.wake.notify_one();
             }
+            if !std::mem::replace(&mut waited, true) {
+                st.waits += 1;
+            }
+            st.waiting = true;
             st = self.inner.cv.wait(st).map_err(|_| io::Error::other("condvar empoisonnée"))?;
+            st.waiting = false;
         }
     }
 }
@@ -897,6 +936,43 @@ mod tests {
         assert_eq!(all, data);
     }
 
+    /// Réseau figé : un saut fait rendre la main au lecteur, qui relit alors ce qui est déjà reçu. Une attente plus récente
+    /// que celle relevée n'est pas coupée.
+    #[test]
+    fn a_waiting_read_can_be_interrupted() {
+        use std::{io::Write, time::Duration};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/t", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut conn = listener.accept().unwrap().0;
+            let _ = conn.read(&mut [0; 1024]);
+            let _ = conn.write_all(&[b"HTTP/1.1 200 OK\r\nContent-Length: 8192\r\n\r\n".as_slice(), &[7; 4096]].concat());
+            std::thread::sleep(Duration::from_secs(20)); // plus rien n'arrive
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut reader = StreamReader::spawn(rt.handle(), reqwest::Client::new(), url, Arc::new(Passthrough));
+        let cancel = reader.cancel_handle();
+        reader.read_exact(&mut [0; 4096]).unwrap();
+        assert_eq!(cancel.waiting(), None);
+        cancel.interrupt(0); // personne n'attend : sans effet
+        let waiter = std::thread::spawn(move || {
+            let e = reader.read(&mut [0; 8]).unwrap_err();
+            (reader, e.kind())
+        });
+        let wait = loop {
+            if let Some(n) = cancel.waiting() { break n }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        cancel.interrupt(wait - 1);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!waiter.is_finished(), "autre attente : pas coupée");
+        cancel.interrupt(wait);
+        let (mut reader, kind) = waiter.join().unwrap();
+        assert_eq!(kind, io::ErrorKind::WouldBlock);
+        reader.seek(SeekFrom::Start(0)).unwrap();
+        assert_eq!(reader.read(&mut [0; 8]).unwrap(), 8, "déjà reçu : lu tout de suite");
+    }
+
     /// Coupure en plein titre, puis une relance refusée par un 503 (réseau pas encore revenu) : la relance suivante
     /// réussit et le titre arrive en entier.
     #[test]
@@ -959,7 +1035,7 @@ mod tests {
         let mut reader = StreamReader::spawn(rt.handle(), reqwest::Client::new(), url, Arc::new(Passthrough));
         let cancel = reader.cancel_handle();
         reader.read_exact(&mut [0; 1024]).unwrap();
-        assert!(!cancel.received());
+        assert!(!cancel.received() && !cancel.complete());
         while !cancel.received() {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }

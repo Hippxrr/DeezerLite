@@ -88,7 +88,7 @@ fn hits(search: &Value) -> Vec<Hit> {
         .collect()
 }
 
-/// Premier résultat qui est vraiment le bon morceau : même titre (sans les mentions entre parenthèses) et artiste crédité.
+/// Résultat qui est vraiment le bon morceau, d'abord dans la même version (voir `without_feat`) : même titre (sans les mentions entre parenthèses) et artiste crédité.
 /// Genius ne donne pas la durée : rien plutôt qu'un autre morceau (traduction, reprise, autre titre du même artiste).
 /// L'artiste doit être l'un des crédités, nom entier : avant, il suffisait que son nom soit contenu dans les crédits, et
 /// « Baby » de Zed recevait les paroles de « Baby » de Zedidiah Word.
@@ -98,7 +98,29 @@ fn pick(hits: Vec<Hit>, q: &LyricsQuery) -> Option<Hit> {
     if want_title.is_empty() {
         return None;
     }
-    hits.into_iter().find(|h| norm(&clean_title(&h.title)) == want_title && (want_artist.is_empty() || credited(&h.artists, &want_artist)))
+    let mut same: Vec<Hit> = hits
+        .into_iter()
+        .filter(|h| norm(&clean_title(&h.title)) == want_title && (want_artist.is_empty() || credited(&h.artists, &want_artist)))
+        .collect();
+    // Avant, le premier de la liste : l'original recevait les paroles du remix, ou l'inverse.
+    let version = norm(&without_feat(&q.title));
+    let at = same.iter().position(|h| norm(&without_feat(&h.title)) == version).unwrap_or(0);
+    (!same.is_empty()).then(|| same.swap_remove(at))
+}
+
+/// Titre sans ses feats entre parenthèses, mais avec sa version (« Remix », « Live »…), qui a souvent d'autres paroles.
+fn without_feat(title: &str) -> String {
+    let (mut out, mut rest) = (String::with_capacity(title.len()), title);
+    while let Some(start) = rest.find(['(', '[']) {
+        let end = rest[start..].find([')', ']']).map_or(rest.len(), |n| start + n + 1);
+        let inside = rest[start + 1..end].trim_start().to_lowercase();
+        out.push_str(&rest[..start]);
+        if !["feat", "ft.", "ft ", "with "].iter().any(|word| inside.starts_with(word)) {
+            out.push_str(&rest[start..end]);
+        }
+        rest = &rest[end..];
+    }
+    out + rest
 }
 
 /// `artist` est l'un des artistes crédités par Genius (« A, B & C », « A x B »), sans les précisions entre parenthèses qui
@@ -374,6 +396,13 @@ mod tests {
         let duo = json!({ "response": { "sections": [{ "hits": [hit("Dommage", "Bigflo & Oli & Vald", "https://genius.com/h")] }] } });
         assert_eq!(pick(hits(&duo), &q("Dommage", "Bigflo & Oli")).unwrap().url, "https://genius.com/h");
         assert!(pick(hits(&duo), &q("Dommage", "Oli & Bigflo")).is_none());
+        // Original et remix : chacun les siennes, quel que soit l'ordre de Genius. Une seule version connue : elle.
+        for (first, second) in [("Song", "Song (Remix)"), ("Song (Remix)", "Song")] {
+            let both = json!({ "response": { "sections": [{ "hits": [hit(first, "Zed", "https://genius.com/1"), hit(second, "Zed", "https://genius.com/2")] }] } });
+            assert_eq!(pick(hits(&both), &q(&format!("{second} (feat. Al)"), "Zed")).unwrap().url, "https://genius.com/2");
+            assert_eq!(pick(hits(&both), &q(first, "Zed")).unwrap().url, "https://genius.com/1");
+            assert_eq!(pick(hits(&both), &q("Song [Live", "Zed")).unwrap().url, "https://genius.com/1");
+        }
         // Instrumental, paroles pas encore publiées, ou adresse hors de genius.com : écartés.
         let odd = json!({ "response": { "sections": [{ "hits": [
             { "result": { "title": "X", "artist_names": "A", "url": "https://genius.com/x", "lyrics_state": "complete", "instrumental": true } },

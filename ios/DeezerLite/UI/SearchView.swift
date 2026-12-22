@@ -218,6 +218,12 @@ struct SearchView: View {
         .modifier(ScrollWatch { _ in typing = false })
         // Page vide (rien de tapé, pas d'historique) : rien ne défile. Seulement clavier ouvert, pour ne rien gêner sinon.
         .background(KeyboardDrag(active: typing) { typing = false })
+        // Autre profil : sa recherche commence vide. Podcasts montrés ou masqués : les résultats affichés suivent.
+        .onChange(of: player.profileEpoch) {
+            query = ""
+            active = false
+        }
+        .onChange(of: player.podcastsOn) { run(after: .zero) }
     }
 
     private func remember(_ card: Card) { player.remember(.card(card)) }
@@ -350,7 +356,10 @@ private struct TopArtist: View {
                                 .foregroundStyle(Color(uiColor: .systemBackground))
                                 .padding(.horizontal, 8).padding(.vertical, 3)
                                 .background(.primary, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            Text(latest.title).font(.headline).lineLimit(2)
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(latest.title).font(.headline).lineLimit(2)
+                                ExplicitBadge(latest.explicit, .filled).font(.subheadline).foregroundStyle(.secondary)
+                            }
                             if !latest.subtitle.isEmpty {
                                 Text(trCard(latest.subtitle)).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                             }

@@ -639,7 +639,10 @@ private struct MiniInfo: View {
                     Color.clear.frame(width: side, height: side)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(track?.title ?? placeholder).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    HStack(spacing: 5) {
+                        ExplicitBadge(track?.explicit ?? false, .filled).font(.footnote)
+                        Text(track?.title ?? placeholder).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    }
                     Text(track?.artist ?? " ").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
@@ -1406,7 +1409,11 @@ struct NowPlayingView: View {
     /// Titre (réduit pour tenir sur la ligne plutôt que coupé par « … ») et artiste, sous la pochette.
     private func titleTexts(_ t: Track) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(t.title).font(.title3.weight(.bold)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.5)
+            HStack(spacing: 7) {
+                ExplicitBadge(t.explicit, .filled).font(.body)
+                Text(t.title).font(.title3.weight(.bold)).lineLimit(1).minimumScaleFactor(0.5)
+            }
+            .foregroundStyle(.white)
             Text(t.artist).font(.title3).foregroundStyle(.white.opacity(0.65)).lineLimit(1).minimumScaleFactor(0.6)
         }
     }
@@ -1420,7 +1427,10 @@ struct NowPlayingView: View {
                     // Place de la vignette : la pochette du lecteur vient s'y poser (voir `toThumb`).
                     Color.clear.frame(width: Self.thumb, height: Self.thumb)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(player.current?.title ?? "").font(.headline).lineLimit(1).minimumScaleFactor(0.6)
+                        HStack(spacing: 6) {
+                            ExplicitBadge(player.current?.explicit ?? false, .filled).font(.subheadline)
+                            Text(player.current?.title ?? "").font(.headline).lineLimit(1).minimumScaleFactor(0.6)
+                        }
                         Text(player.current?.artist ?? "").font(.subheadline).foregroundStyle(.white.opacity(0.65)).lineLimit(1).minimumScaleFactor(0.7)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -2243,6 +2253,11 @@ private struct Backdrop: View {
     @State private var layers: [Layer]
     /// Les fonds de pochette, ensemble : 0 = fond noir (titre sans pochette, ou pochette introuvable).
     @State private var shown: Double = 1
+    /// Ce que montre le fond affiché (voir `key`).
+    @State private var shownKey: String?
+
+    /// Avec les mesures : un fond fait avec d'autres mesures (rotation, première mise en page) est refait.
+    private var key: String { "\(url ?? "")|\(tall ?? 0)|\(inset)|\(zoom)|\(classic)|\(center)|\(blurKey)" }
 
     init(url: String?, tall: CGFloat? = nil, inset: CGFloat = 0, zoom: CGFloat = 1, classic: Bool = false,
          center: CGFloat = 0.5, blurred: Bool = false, blurKey: String = "") {
@@ -2281,9 +2296,12 @@ private struct Backdrop: View {
             }
         }
         .ignoresSafeArea()
-        // Avec les mesures : un fond fait avec d'autres mesures (rotation, première mise en page) est refait.
-        .task(id: "\(url ?? "")|\(phase == .background)|\(tall ?? 0)|\(inset)|\(zoom)|\(classic)|\(center)|\(blurKey)") {
+        .task(id: "\(key)|\(phase == .background)") {
             guard phase != .background else { return }
+            // Retour dans l'app, même fond déjà là : gardé. Avant, il était refait à chaque retour (image retéléchargée, flou,
+            // fondu), et passait au noir sans réseau.
+            let key = self.key
+            if shownKey == key, shown == 1, !layers.isEmpty { return }
             // Titre sans pochette (image de secours) : fondu vers le noir.
             guard let url else { fadeToBlack(); return }
             func make() async -> UIImage? {
@@ -2297,17 +2315,21 @@ private struct Backdrop: View {
             // Titre changé pendant la préparation : le fond de l'ancien ne s'affiche pas sous le nouveau.
             guard !Task.isCancelled else { return }
             // Échec (réseau faible) : fondu vers le noir (pas le fond du titre d'avant), puis nouvel essai après 2, 5 puis
-            // 15 s. Avant, le fond restait noir jusqu'au titre suivant ou au relancement de l'app.
-            if image == nil {
-                fadeToBlack()
+            // 15 s, puis au retour du réseau (comme `CoverView`). Avant, le fond restait noir jusqu'au titre suivant.
+            if image == nil { fadeToBlack() }
+            while image == nil {
                 for delay in [2, 5, 15] where image == nil {
                     try? await Task.sleep(for: .seconds(delay))
                     guard !Task.isCancelled else { return }
                     image = await make()
                 }
+                guard image == nil else { break }
+                _ = await NotificationCenter.default.notifications(named: CoverLoader.networkBack).first { _ in true }
                 guard !Task.isCancelled else { return }
+                image = await make()
             }
-            guard let img = image else { fadeToBlack(); return }
+            guard !Task.isCancelled, let img = image else { return }
+            shownKey = key
             guard img !== layers.last?.image || shown < 1 else { return }
             let new = Layer(image: img)
             if shown < 1 {
@@ -2858,7 +2880,11 @@ private struct QueueList: UIViewRepresentable {
                     HStack(spacing: 12) {
                         CoverView(url: cover, side: 44, radius: 6)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(t.title).font(.subheadline.weight(.medium)).foregroundStyle(.white).lineLimit(1)
+                            HStack(spacing: 5) {
+                                Text(t.title).font(.subheadline.weight(.medium)).lineLimit(1)
+                                ExplicitBadge(t.explicit).font(.caption)
+                            }
+                            .foregroundStyle(.white)
                             Text(t.artist).font(.caption).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
                         }
                         Spacer(minLength: 0)
@@ -2943,7 +2969,9 @@ private struct QueueList: UIViewRepresentable {
             // refaites à chaque titre.
             let covers = (fixes: player.coverFixes, custom: player.customCovers, saved: player.savedCovers)
             if covers.fixes != drawnCovers.fixes || covers.custom != drawnCovers.custom || covers.saved != drawnCovers.saved
-                || !queue.elementsEqual(drawnQueue, by: { $0.title == $1.title && $0.artist == $1.artist && $0.coverUrl == $1.coverUrl }) {
+                || !queue.elementsEqual(drawnQueue, by: {
+                    $0.title == $1.title && $0.artist == $1.artist && $0.coverUrl == $1.coverUrl && $0.explicit == $1.explicit
+                }) {
                 snapshot.reconfigureItems(snapshot.itemIdentifiers.filter { dataSource.indexPath(for: $0) != nil })
             }
             drawnQueue = queue
@@ -3165,6 +3193,8 @@ private struct LyricsPanel: View {
             LyricsShareSheet(request: request).environment(player)
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: share?.id)
+        // Réseau revenu : les paroles en échec sont redemandées. Avant, l'erreur restait jusqu'à un appui sur « Réessayer ».
+        .onReceive(NotificationCenter.default.publisher(for: CoverLoader.networkBack)) { _ in if failed { attempt += 1 } }
         .task(id: "\(player.current?.id ?? 0)-\(player.showFullPlayer)-\(attempt)-\(phase == .background)-\(chosen?.rawValue ?? "")-\(player.lyricsRetry)") {
             let key = "\(player.current?.id ?? 0)-\(attempt)-\(chosen?.rawValue ?? "")-\(player.lyricsRetry)"
             // Lecteur fermé : les paroles restent (rouvert sur le même titre, elles sont là, à leur place ; avant, « Pas de

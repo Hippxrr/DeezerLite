@@ -86,7 +86,11 @@ final class Player {
     private(set) var statusAt = Date()
     /// Titre demandé, son pas encore arrivé (affiché tout de suite pour que l'appui réponde immédiatement).
     private(set) var loading = false {
-        didSet { syncMiniShown() }
+        didSet {
+            syncMiniShown()
+            // Titre raté, écran verrouillé : `status` ne change pas. Avant, les téléchargements remis en attente pour lui y restaient.
+            if oldValue, !loading { BackgroundDownloadManager.shared.balance() }
+        }
     }
     /// Mini-lecteur à montrer (un titre, ou un chargement). Ne change que quand sa valeur change : avant, les onglets et
     /// chaque page lisaient `hasTrack || loading`, et `loading`, qui bascule à chaque lecture demandée (et même quand il
@@ -507,7 +511,8 @@ final class Player {
     /// Ajoute un titre à une collection téléchargée et lance son téléchargement, sans recharger toute la collection.
     /// Hors du fil principal : avec des milliers de titres téléchargés, l'écriture sur le disque et la relecture des
     /// listes figeaient l'écran à chaque cœur (0,05 à 0,3 s).
-    private func addDownloadedTrack(kind: String, id: UInt64, track: Track) {
+    /// `many` : relecture regroupée. Avant, 100 titres aimés d'un coup relisaient 100 fois tous les téléchargements.
+    private func addDownloadedTrack(kind: String, id: UInt64, track: Track, many: Bool = false) {
         guard let core, downloadedCollection(kind: kind, id: id) != nil else { return }
         let (did, tid, gen) = (Self.downloadId(kind: kind, id: id), track.id, profileGeneration)
         collectionEdits += 1
@@ -517,7 +522,7 @@ final class Player {
             guard kind != "loved" || (gen == self.profileGeneration && !self.switchingProfile) else { return }
             do {
                 let added = try await Task.detached(priority: .userInitiated) { try core.addDownloadTrackToCollection(kind: kind, id: did, trackId: tid) }.value
-                await self.refreshDownloadsInBackground()
+                if many { self.scheduleDownloadsRefresh() } else { await self.refreshDownloadsInBackground() }
                 // Collection retirée entre-temps : le titre n'y est pas, il ne doit pas devenir un téléchargement seul.
                 guard added else { return }
                 // Titre grisé (pas encore sorti, retiré) : Deezer le refuse, et l'échec revenait à chaque lancement. La synchro le
@@ -529,7 +534,7 @@ final class Player {
         }
     }
 
-    private func removeDownloadedTracks(kind: String, id: UInt64, trackIds: [Int64]) {
+    private func removeDownloadedTracks(kind: String, id: UInt64, trackIds: [Int64], many: Bool = false) {
         guard let core, downloadedCollection(kind: kind, id: id) != nil else { return }
         let (did, gen) = (Self.downloadId(kind: kind, id: id), profileGeneration)
         collectionEdits += 1
@@ -540,7 +545,7 @@ final class Player {
                     try core.removeDownloadTracksFromCollection(kind: kind, id: did, trackIds: trackIds)
                 }.value
                 if !removed.isEmpty { BackgroundDownloadManager.shared.cancelLeftCollection(removed) }
-                await self.refreshDownloadsInBackground()
+                if many { self.scheduleDownloadsRefresh() } else { await self.refreshDownloadsInBackground() }
             } catch {
                 self.showToast(tr("La copie hors ligne n'a pas pu être actualisée"), seconds: 4)
             }
@@ -1209,11 +1214,17 @@ final class Player {
             found = try await core.geniusLyrics(title: track.title, artist: track.artist)
         } else {
             found = try await core.lyrics(id: key.id)
-            // En secours, Genius injoignable compte comme « pas de paroles » : Deezer, lui, a répondu.
+            // En secours, Genius en échec compte comme « pas de paroles » (Deezer, lui, a répondu), mais rien n'est noté : avant,
+            // une coupure à ce moment-là valait 30 min sans nouvel essai. Sans réseau, c'est une erreur, avec « Réessayer ».
             if found == nil, key.source == nil, geniusLyrics {
                 // Titre passé entre-temps : Genius n'est pas cherché pour lui, et rien n'est noté.
                 guard current?.id == track.id else { throw CancellationError() }
-                found = try? await core.geniusLyrics(title: track.title, artist: track.artist)
+                do {
+                    found = try await core.geniusLyrics(title: track.title, artist: track.artist)
+                } catch {
+                    if networkSignature == "none" { throw error }
+                    return nil
+                }
             }
         }
         guard let lyrics = found else {
@@ -1929,6 +1940,7 @@ final class Player {
             }
             if ok {
                 UserDefaults.standard.set(true, forKey: Self.sessionSavedKey)
+                sessionFailed = false
                 sessionRetries = 0
                 sessionRetryTask?.cancel()
                 sessionRetryTask = nil
@@ -1944,8 +1956,13 @@ final class Player {
             // Réseau absent : on garde la copie locale si on en a une, sans message (l'erreur n'apparaît que si l'on
             // demande quelque chose qui a besoin du réseau). La session est rouverte dès que le réseau revient.
             // Réseau là mais Deezer injoignable (Wi-Fi lent, portail) : le type de réseau ne change pas, donc rien ne
-            // la relançait. Nouvel essai après 5 s, 15 s puis 60 s, et à chaque retour dans l'app.
-            if loggedIn == true { scheduleSessionRetry() }
+            // la relançait. Nouvel essai après 5 s, 15 s, 60 s, puis toutes les 5 min, et à chaque retour dans l'app.
+            if loggedIn == true {
+                sessionFailed = true
+                scheduleSessionRetry()
+                if home == nil, homeWanted { setLoadFailed("home", true) }
+                for tab in libraryWaiting where library[tab] == nil { setLoadFailed("library\(tab)", true) }
+            }
             if loggedIn != true {
                 loggedIn = false
                 // iPhone verrouillé (trousseau illisible) : pas de message, nouvel essai au déverrouillage.
@@ -1976,13 +1993,16 @@ final class Player {
         UserDefaults.standard.set(false, forKey: Self.sessionSavedKey)
     }
 
+    /// Dernière ouverture de la session ratée : sans copie, les pages proposent « Réessayer » (voir `loadLibrary`).
+    @ObservationIgnored private var sessionFailed = false
     @ObservationIgnored private var sessionRetries = 0
     @ObservationIgnored private var sessionRetryTask: Task<Void, Never>?
 
     private func scheduleSessionRetry() {
-        guard sessionRetryTask == nil, sessionRetries < 3, networkSignature != "none" else { return }
+        guard sessionRetryTask == nil, networkSignature != "none" else { return }
         let delays: [Duration] = [.seconds(5), .seconds(15), .seconds(60)]
-        let delay = delays[sessionRetries]
+        // Avant, plus rien après le 3e : les téléchargements annonçaient « nouvel essai bientôt » pour toujours.
+        let delay = sessionRetries < delays.count ? delays[sessionRetries] : .seconds(300)
         sessionRetries += 1
         sessionRetryTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
@@ -2281,6 +2301,7 @@ final class Player {
     /// que rien n'avait été demandé. L'accueil affiché reste.
     func loadHome(force: Bool, quiet: Bool = false) async {
         if force, !quiet { await reopenSession() }
+        if !sessionReady, home == nil, homeWanted, sessionFailed || networkSignature == "none" { setLoadFailed("home", true) }
         guard sessionReady, homeWanted, force || homeStale || !refreshed.contains("home") else { return }
         // Hors ligne : rien n'est demandé (l'erreur s'afficherait à chaque visite) ; sans copie, « Réessayer » s'affiche.
         guard force || networkSignature != "none" else { if home == nil { setLoadFailed("home", true) }; return }
@@ -2344,6 +2365,8 @@ final class Player {
         // relancées à l'ouverture de la session).
         guard sessionReady else {
             libraryWaiting.insert(tab)
+            // Avant, sans réseau ni copie : des blocs gris sans fin, sans « Réessayer ».
+            if library[tab] == nil, sessionFailed || networkSignature == "none" { setLoadFailed(key, true) }
             return
         }
         guard force || !refreshed.contains(key) else { return }
@@ -2366,6 +2389,19 @@ final class Player {
             }
             self.setLoadFailed(key, fresh == nil)
         }
+    }
+
+    /// Bibliothèque tirée pour actualiser : playlists et titres aimés en même temps. Avant, l'un après l'autre.
+    func refreshLibrary() async {
+        // Session pas ouverte : `loadLibrary` l'ouvre d'abord, les titres aimés en ont besoin.
+        guard sessionReady else {
+            await loadLibrary(0, force: true)
+            await refreshLoved(fresh: true)
+            return
+        }
+        async let p: Void = loadLibrary(0, force: true)
+        async let l: Void = refreshLoved(fresh: true)
+        _ = await (p, l)
     }
 
     private func localDetail(_ route: Route) -> Detail? {
@@ -2568,21 +2604,41 @@ final class Player {
         }
     }
 
+    /// Titres aimés depuis l'ouverture de l'app, avec leur date : la page Titres aimés ouverte les ajoute (voir
+    /// `DetailView.followHearts`), elle n'a sinon que leur numéro.
+    @ObservationIgnored private(set) var justLoved: [Int64: Track] = [:]
     /// Dernier envoi « j'aime » de chaque titre (voir `setLiked`).
     @ObservationIgnored private var likeTasks: [Int64: Task<Void, Never>] = [:]
     /// Numéro du dernier appui sur « j'aime » de chaque titre : un envoi refusé ne défait l'affichage que s'il est le
     /// dernier (sinon il effaçait le choix plus récent, pourtant bien enregistré chez Deezer).
     @ObservationIgnored private var likeGeneration: [Int64: Int] = [:]
 
-    func setLiked(_ track: Track, _ liked: Bool) {
+    /// `many` : un parmi plusieurs à la suite (voir plus bas), les listes des téléchargements sont relues une fois pour tous.
+    func setLiked(_ track: Track, _ liked: Bool, many: Bool = false) {
         guard let core, !track.isEpisode else { return } // pas de « J'aime » pour un épisode de podcast
         let gen = profileGeneration
         let heart = "\(gen)|track|\(track.id)" // par profil
         heartSending(heart, now: lovedIds.contains(track.id))
+        // Fiche incomplète (historique, dernière écoute : ni artistes, ni durée ou date) : pas gardée, la page sera relue.
+        // Sinon le titre y restait à « 0:00 ».
+        justLoved[track.id] = nil
+        if liked, !track.artists.isEmpty {
+            var added = track
+            added.addedAt = UInt64(Date().timeIntervalSince1970)
+            justLoved[track.id] = added
+        }
         // Tout de suite à l'écran ; annulé si Deezer refuse.
         if liked { lovedIds.insert(track.id) } else { lovedIds.remove(track.id) }
         lovedEdits += 1
-        details[.loved] = nil // la page Titres aimés sera rechargée
+        // Page Titres aimés gardée en mémoire : corrigée sur place (en tête, comme chez Deezer). Avant, elle était oubliée, et
+        // toute la liste redemandée à la visite suivante.
+        if liked, justLoved[track.id] == nil {
+            details[.loved] = nil
+        } else if var page = details[.loved] {
+            page.tracks.removeAll { $0.id == track.id }
+            if liked, let added = justLoved[track.id] { page.tracks.insert(added, at: 0) }
+            details[.loved] = page
+        }
         // Appuis rapides (j'aime puis plus) : envoyés à Deezer l'un après l'autre, dans l'ordre, pour que le dernier
         // choix soit bien celui gardé.
         let previous = likeTasks[track.id]
@@ -2598,9 +2654,9 @@ final class Player {
                 // le profil n'a pas changé entre-temps.
                 if gen == profileGeneration {
                     if liked {
-                        addDownloadedTrack(kind: "loved", id: 0, track: track)
+                        addDownloadedTrack(kind: "loved", id: 0, track: track, many: many)
                     } else {
-                        removeDownloadedTracks(kind: "loved", id: 0, trackIds: [track.id])
+                        removeDownloadedTracks(kind: "loved", id: 0, trackIds: [track.id], many: many)
                     }
                 }
             } catch {
@@ -2608,6 +2664,7 @@ final class Player {
                 // seul, voir `heartSent` (avant, l'échec d'un ancien envoi éteignait le cœur d'un titre aimé juste après, chez Deezer).
                 if let real = heartSent(heart, accepted: nil), gen == profileGeneration {
                     if real { lovedIds.insert(track.id) } else { lovedIds.remove(track.id) }
+                    details[.loved] = nil // sa place et sa date d'avant ne sont plus connues : relue
                     showToast(describe(error), seconds: 4)
                 }
             }
@@ -2628,7 +2685,7 @@ final class Player {
             for start in stride(from: 0, to: todo.count, by: 4) {
                 guard gen == profileGeneration else { return }
                 let group = todo[start..<min(start + 4, todo.count)]
-                for track in group { setLiked(track, liked) }
+                for track in group { setLiked(track, liked, many: true) }
                 for track in group { await likeTasks[track.id]?.value }
                 guard group.allSatisfy({ lovedIds.contains($0.id) == liked }) else { return }
             }
@@ -2989,7 +3046,7 @@ final class Player {
     private static func sameTrack(_ a: Track, _ b: Track) -> Bool {
         a.id == b.id && a.title == b.title && a.artist == b.artist && a.album == b.album && a.durationS == b.durationS
             && a.coverUrl == b.coverUrl && a.quality == b.quality && a.artistId == b.artistId && a.albumId == b.albumId
-            && a.artists.count == b.artists.count
+            && a.artists.count == b.artists.count && a.explicit == b.explicit
     }
 
     /// Mise à jour d'un seul titre de la file (artistes complétés, pochette réparée) : remplacé là où il apparaît.
@@ -3483,21 +3540,24 @@ final class Player {
     /// Fichier choisi : nom et artiste lus dans le fichier pour préremplir la fenêtre.
     /// `url` : copie du fichier faite pour l'app ; la fenêtre la garde (lue à l'envoi) et la supprime en se fermant.
     func importMp3(from url: URL) async {
-        // Seul le début est lu ici (nom, artiste, album), hors du fil principal.
+        // Seul le début est lu ici (nom, artiste, album, pochette), hors du fil principal.
         let head: Data? = await Task.detached(priority: .userInitiated) {
             guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
             defer { try? handle.close() }
-            return try? handle.read(upToCount: 1 << 20)
+            return try? handle.read(upToCount: 4 << 20)
         }.value
         guard let head, !head.isEmpty else {
             try? FileManager.default.removeItem(at: url)
             showToast(tr("Fichier illisible."), seconds: 4)
             return
         }
-        let tags = core?.mp3Tags(head: head)
+        let (tags, picture) = await Task.detached(priority: .userInitiated) { [core] in
+            let tags = core?.mp3Tags(head: head)
+            return (tags, tags?.cover.flatMap { CoverCropView.load($0) })
+        }.value
         mp3Editor = Mp3Edit(track: nil, file: url, fileName: url.lastPathComponent,
                             title: tags?.title ?? url.deletingPathExtension().lastPathComponent, artist: tags?.artist ?? "",
-                            album: tags?.album ?? "")
+                            album: tags?.album ?? "", picture: picture)
     }
 
     /// Import (envoi sur le compte) ou modification d'un MP3.
@@ -3512,7 +3572,8 @@ final class Player {
         let album = album.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             if let url = edit.file {
-                showToast(tr("Envoi du MP3…"), seconds: 30)
+                // Affiché pendant tout l'envoi (jusqu'à 5 min) ; le résultat le remplace.
+                showToast(tr("Envoi du MP3…"), seconds: 300)
                 // Lu seulement maintenant, hors du fil principal.
                 guard let file = await Task.detached(priority: .userInitiated, operation: { try? Data(contentsOf: url, options: .alwaysMapped) }).value else {
                     showToast(tr("Fichier illisible."), seconds: 4)

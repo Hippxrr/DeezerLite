@@ -65,8 +65,10 @@ impl DeezerClient {
         );
         let body = crate::cover::multipart_body(&boundary, "file", &name, "audio/mpeg", &mp3);
         drop(mp3); // déjà copié dans le formulaire : une copie de moins en mémoire pendant l'envoi
-        let answer: Value = self
-            .http()
+        // Client à part, sans délai de lecture : Deezer ne répond qu'une fois tout reçu. Avec celui de la session, un envoi de plus
+        // de 20 s (gros MP3, réseau lent) échouait toujours.
+        let answer: Value = Self::http_builder(self.jar.clone())
+            .build()?
             .post(url)
             .header(reqwest::header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
             .body(body)
@@ -141,9 +143,9 @@ pub fn is_mp3(mp3: &[u8]) -> bool {
     (start..end.saturating_sub(3)).any(|at| frame_at(mp3, at, None).is_some())
 }
 
-/// MP3 prêt à envoyer : titre, artiste, album et pochette (JPEG) écrits dans son étiquette ID3 (v2.3, lue partout),
+/// MP3 prêt à envoyer : titre, artiste, album et pochette (JPEG ou PNG) écrits dans son étiquette ID3 (v2.3, lue partout),
 /// à la place de celle d'origine. Le son n'est pas touché.
-pub fn tag_mp3(mp3: &[u8], title: &str, artist: &str, album: &str, cover_jpeg: Option<&[u8]>) -> Vec<u8> {
+pub fn tag_mp3(mp3: &[u8], title: &str, artist: &str, album: &str, cover: Option<&[u8]>) -> Vec<u8> {
     let audio = &mp3[id3_len(mp3).min(mp3.len())..];
     let mut frames = Vec::new();
     for (id, text) in [(b"TIT2", title), (b"TPE1", artist), (b"TALB", album)] {
@@ -155,12 +157,12 @@ pub fn tag_mp3(mp3: &[u8], title: &str, artist: &str, album: &str, cover_jpeg: O
         body.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
         frame(&mut frames, id, &body);
     }
-    if let Some(jpeg) = cover_jpeg {
-        // Encodage 0, type « image/jpeg », image de type 3 (pochette avant), description vide.
+    if let Some(image) = cover {
+        // Encodage 0, type de l'image, image de type 3 (pochette avant), description vide.
         let mut body = vec![0u8];
-        body.extend_from_slice(b"image/jpeg\0");
+        body.extend_from_slice(if image.starts_with(PNG) { b"image/png\0" } else { b"image/jpeg\0" });
         body.extend_from_slice(&[3, 0]);
-        body.extend_from_slice(jpeg);
+        body.extend_from_slice(image);
         frame(&mut frames, b"APIC", &body);
     }
     let size = frames.len() as u32;
@@ -192,37 +194,95 @@ fn id3_len(mp3: &[u8]) -> usize {
 
 /// Titre, artiste et album lus dans l'étiquette ID3v2 d'un MP3 (pour préremplir la fenêtre d'import), s'il y en a une.
 pub fn read_mp3_tags(mp3: &[u8]) -> (Option<String>, Option<String>, Option<String>) {
+    let (mut title, mut artist, mut album) = (None, None, None);
+    id3_frames(mp3, |id, body| match id {
+        b"TIT2" => title = decode_text(body),
+        b"TPE1" => artist = decode_text(body),
+        b"TALB" => album = decode_text(body),
+        _ => {}
+    });
+    (title, artist, album)
+}
+
+const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF];
+const PNG: &[u8] = b"\x89PNG";
+
+/// Pochette (JPEG ou PNG) rangée dans l'étiquette d'un MP3 : celle de face si elle est indiquée, sinon la première. À lire avant
+/// de couper le fichier (`cut_mp3` retire l'étiquette). Avant, l'import l'effaçait sans rien dire.
+pub fn read_mp3_cover(mp3: &[u8]) -> Option<Vec<u8>> {
+    let mut found: Option<(bool, Vec<u8>)> = None;
+    id3_frames(mp3, |id, body| {
+        // Encodage de la description, format (texte terminé par un zéro ; 3 lettres en v2.2), genre d'image, description, image.
+        let kind = match id {
+            b"APIC" => body.iter().skip(1).position(|&b| b == 0).map(|n| n + 2),
+            b"PIC" => Some(4),
+            _ => None,
+        };
+        let Some(kind) = kind.filter(|&k| k < body.len()) else { return };
+        // Début de l'image cherché juste après la description (terminée par un ou deux zéros selon l'encodage).
+        let rest = &body[kind + 1..];
+        let text_end = if matches!(body[0], 1 | 2) {
+            rest.chunks_exact(2).position(|c| c == [0, 0]).map(|n| n * 2 + 2)
+        } else {
+            rest.iter().position(|&b| b == 0).map(|n| n + 1)
+        };
+        let Some(image) = text_end.map(|n| &rest[n..]).filter(|i| i.starts_with(JPEG) || i.starts_with(PNG)) else { return };
+        let front = body[kind] == 3;
+        if found.as_ref().is_none_or(|(was_front, _)| front && !was_front) {
+            found = Some((front, image.to_vec()));
+        }
+    });
+    found.map(|(_, image)| image)
+}
+
+/// Lit chaque champ de l'étiquette ID3v2 (nom, contenu) : v2.2 à v2.4, « désynchronisée » ou non. Champs compressés ou
+/// chiffrés (rares) : sautés.
+fn id3_frames(mp3: &[u8], mut each: impl FnMut(&[u8], &[u8])) {
     let end = id3_len(mp3).min(mp3.len());
     if end == 0 {
-        return (None, None, None);
+        return;
     }
-    let v3 = mp3[3] >= 3;
-    let (mut title, mut artist, mut album) = (None, None, None);
-    let mut at = 10;
-    while at + 10 <= end {
-        let id = &mp3[at..at + 4];
-        if id[0] == 0 {
-            break;
-        }
-        let raw = [mp3[at + 4], mp3[at + 5], mp3[at + 6], mp3[at + 7]];
-        let len = if mp3[3] >= 4 {
-            raw.iter().fold(0usize, |acc, b| (acc << 7) | (*b as usize & 0x7F))
-        } else {
-            u32::from_be_bytes(raw) as usize
-        };
-        let start = at + 10;
-        let Some(body) = mp3.get(start..start + len) else { break };
-        if v3 {
-            match id {
-                b"TIT2" => title = decode_text(body),
-                b"TPE1" => artist = decode_text(body),
-                b"TALB" => album = decode_text(body),
-                _ => {}
-            }
-        }
+    let (version, flags) = (mp3[3], mp3[5]);
+    let safe = |raw: &[u8]| raw.iter().fold(0usize, |acc, b| (acc << 7) | (*b as usize & 0x7F));
+    let plain = |raw: &[u8]| raw.iter().fold(0usize, |acc, b| (acc << 8) | *b as usize);
+    let all = flags & 0x80 != 0;
+    let whole = if all && version < 4 { Some(resync(&mp3[10..end])) } else { None };
+    let tag = whole.as_deref().unwrap_or(&mp3[10..end]);
+    let mut at = match tag.get(..4) {
+        // En-tête facultatif : sa taille ne se compte pas elle-même en v2.3, mais si en v2.4.
+        Some(raw) if flags & 0x40 != 0 && version == 3 => 4 + plain(raw),
+        Some(raw) if flags & 0x40 != 0 && version >= 4 => safe(raw),
+        _ => 0,
+    };
+    let (name, head) = if version < 3 { (3, 6) } else { (4, 10) };
+    while let Some(h) = tag.get(at..at + head).filter(|h| h[0] != 0) {
+        let len = if version >= 4 { safe(&h[4..8]) } else { plain(&h[name..2 * name]) };
+        let start = at + head;
+        let Some(mut body) = tag.get(start..start + len) else { break };
         at = start + len;
+        let format = if version < 3 { 0 } else { h[9] };
+        if version == 3 && format & 0xC0 != 0 || version >= 4 && format & 0x0C != 0 {
+            continue;
+        }
+        if version >= 4 && format & 1 != 0 {
+            body = body.get(4..).unwrap_or(&[]); // taille réelle, répétée devant le contenu
+        }
+        if version >= 4 && (all || format & 2 != 0) {
+            each(&h[..name], &resync(body));
+        } else {
+            each(&h[..name], body);
+        }
     }
-    (title, artist, album)
+}
+
+/// Retire les zéros ajoutés après chaque 0xFF par une étiquette « désynchronisée ».
+fn resync(data: &[u8]) -> Vec<u8> {
+    let mut after_ff = false;
+    data.iter().copied().filter(|&b| {
+        let added = after_ff && b == 0;
+        after_ff = b == 0xFF;
+        !added
+    }).collect()
 }
 
 fn decode_text(body: &[u8]) -> Option<String> {
@@ -454,6 +514,44 @@ mod tests {
         assert!(out.windows(10).any(|w| w == b"image/jpeg"));
         assert_eq!(read_mp3_tags(&out), (Some("Mon titre é 🎵".into()), Some("Moi".into()), Some("Mes MP3".into())));
         assert_eq!(read_mp3_tags(b"\xFF\xFBson"), (None, None, None));
+    }
+
+    /// Pochette du fichier retrouvée dans chaque version d'étiquette, et gardée à l'envoi, même si le son est coupé.
+    #[test]
+    fn the_cover_inside_the_file_is_kept() {
+        let jpeg: &[u8] = &[0xFF, 0xD8, 0xFF, 0x00, 0xE0, 1, 2];
+        let png: &[u8] = b"\x89PNG\r\n\x1a\nimage";
+        for image in [jpeg, png] {
+            let file = tag_mp3(&fake_mp3(100, false), "Titre", "", "", Some(image));
+            assert_eq!(read_mp3_cover(&file).as_deref(), Some(image));
+            assert!(read_mp3_cover(&cut_mp3(&file, 1000, None).unwrap()).is_none(), "à lire avant de couper");
+        }
+        let tag = |version: u8, flags: u8, content: &[u8]| {
+            let n = content.len();
+            [b"ID3".as_slice(), &[version, 0, flags, 0, 0, (n >> 7) as u8 & 0x7F, n as u8 & 0x7F], content, b"\xFF\xFBson"].concat()
+        };
+        let field = |head: &[u8], body: &[u8]| [head, body].concat();
+        // v2.2 : noms de 3 lettres, tailles sur 3 octets.
+        let body = [&[0u8], b"JPG".as_slice(), &[3], b"face\0", jpeg].concat();
+        assert_eq!(read_mp3_cover(&tag(2, 0, &field(&[b'P', b'I', b'C', 0, 0, body.len() as u8], &body))).as_deref(), Some(jpeg));
+        // v2.4 désynchronisée, description en UTF-16, taille répétée devant ; et une image du dos avant celle de face.
+        let picture = |kind: u8, image: &[u8]| [&[1u8], b"image/jpeg\0".as_slice(), &[kind, 0xFF, 0xFE, b'a', 0, 0, 0], image].concat();
+        let unsync = |data: &[u8]| data.iter().flat_map(|&b| if b == 0xFF { vec![b, 0] } else { vec![b] }).collect::<Vec<u8>>();
+        let frames: Vec<u8> = [picture(4, &[0xFF, 0xD8, 0xFF, 9]), picture(3, jpeg)].iter().flat_map(|p| {
+            let body = [&[0, 0, 0, p.len() as u8], unsync(p).as_slice()].concat();
+            field(&[b'A', b'P', b'I', b'C', 0, 0, 0, body.len() as u8, 0, 3], &body)
+        }).collect();
+        assert_eq!(read_mp3_cover(&tag(4, 0x80, &frames)).as_deref(), Some(jpeg));
+        // v2.3 désynchronisée en entier, avec un en-tête facultatif.
+        let p = picture(0, jpeg);
+        let whole = [&[0, 0, 0, 6, 0, 0, 0, 0, 0, 0], field(&[b'A', b'P', b'I', b'C', 0, 0, 0, p.len() as u8, 0, 0], &p).as_slice()].concat();
+        assert_eq!(read_mp3_cover(&tag(3, 0xC0, &unsync(&whole))).as_deref(), Some(jpeg));
+        // Lien vers une image, étiquette coupée, pas d'étiquette : aucune pochette, aucun plantage.
+        let link = [&[0u8], b"-->\0".as_slice(), &[3, 0], b"http://x"].concat();
+        assert!(read_mp3_cover(&tag(3, 0, &field(&[b'A', b'P', b'I', b'C', 0, 0, 0, link.len() as u8, 0, 0], &link))).is_none());
+        let full = tag_mp3(b"son", "Titre", "", "", Some(jpeg));
+        (0..full.len()).for_each(|n| { read_mp3_cover(&full[..n]); });
+        assert!(read_mp3_cover(b"\xFF\xFBson").is_none());
     }
 
     #[test]

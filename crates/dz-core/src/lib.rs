@@ -263,7 +263,7 @@ pub fn spawn_player(
     let actor = Actor {
         cmd_tx, flow: false, flow_fetching: false,
         api, decryptors, offline, engine, events, changed, snap: snapshot,
-        quality: Quality::Flac, shuffle: false, repeat: RepeatMode::Off, original: Vec::new(), rng: seed(), prefetched_idx: None, retries: 0, recover_at: None, queue: Vec::new(), index: 0, infos: HashMap::new(), prefetched: None, enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(),
+        quality: Quality::Flac, shuffle: false, repeat: RepeatMode::Off, original: Vec::new(), rng: seed(), prefetched_idx: None, retries: 0, recover_at: None, cut_at: 0, prefetch_after: None, queue: Vec::new(), index: 0, infos: HashMap::new(), prefetched: None, enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(),
         skipped: 0,
         formats: HashMap::new(), listen: None, restart: false, reload_id: None, loading: None, opening: None, resume_at: HashMap::new(), end_listen: false, no_listen_for: None, streams: Vec::new(),
         context: None, added: std::collections::HashSet::new(),
@@ -295,6 +295,10 @@ struct Actor {
     /// Reprises automatiques déjà tentées pour le titre en cours (coupure réseau).
     retries: u8,
     recover_at: Option<Instant>,
+    /// Position (ms) de la dernière coupure du titre en cours.
+    cut_at: u64,
+    /// Préparation du titre suivant ratée faute de réseau : pas retentée avant cet instant.
+    prefetch_after: Option<Instant>,
     queue: Vec<i64>,
     index: usize,
     infos: HashMap<i64, TrackInfo>,
@@ -838,12 +842,13 @@ impl Actor {
     }
 
     /// Commandes arrivées pendant un chargement. Le titre chargé a été sauté : une position demandée (reprise au lancement)
-    /// était pour lui, le suivant part de son début.
+    /// était pour lui, le suivant part de son début. Pareil s'il a été remplacé (`by`) : avant, un autre titre touché pendant la
+    /// reprise du lancement sautait à la position de l'ancien.
     /// « Lecture » appuyé pendant ce chargement : il le demandait déjà, rien n'est rechargé. Avant, un 2e appui sur réseau
     /// faible rechargeait l'ancien titre, et celui touché ensuite attendait jusqu'à 10 s. `by` : la demande qui a remplacé le
     /// chargement ; « précédent » d'avant elle ne vaut plus rien, sauf suivi de « suivant ».
     async fn run_later(&mut self, mut later: Vec<PlayerCmd>, by: Option<&PlayerCmd>) {
-        if self.skipped > 0 {
+        if self.skipped > 0 || by.is_some() {
             later.retain(|c| !matches!(c, PlayerCmd::Seek { .. }));
         }
         for c in later {
@@ -907,8 +912,11 @@ impl Actor {
                     // Fiche complète déjà reçue : pas redemandée seule à son lancement (avant, une requête de plus par
                     // titre joué, pour la même réponse). Seules celles qui ont un feat changent quelque chose.
                     self.enriched.insert(info.id);
-                    if info.artists.len() > 1 {
+                    if info.artists.len() > 1 || info.explicit {
                         self.apply_enrich(info);
+                    } else {
+                        // Gardée aussi, pour son jeton de lecture : avant, il était jeté puis redemandé seul à Deezer au « suivant ».
+                        self.seed_infos(vec![info]);
                     }
                 }
             }
@@ -1113,16 +1121,27 @@ impl Actor {
                     self.engine.resume();
                 }
             }
-            PlayerCmd::Seek { ms } => self.engine.seek(ms),
+            PlayerCmd::Seek { ms } => {
+                // Moteur bloqué sur un réseau figé : il lâche son attente pour ce saut. Avant, le saut l'attendait (jusqu'à ~50 s
+                // sans son), même vers un endroit déjà reçu. Pas pendant l'ouverture du titre : elle échouerait.
+                let now = self.queue.get(self.index).copied().filter(|_| self.opening.is_none());
+                let stuck: Vec<_> = self.streams.iter().filter(|(s, _)| Some(*s) == now).filter_map(|(_, c)| Some((c.clone(), c.waiting()?))).collect();
+                self.engine.seek(ms);
+                stuck.iter().for_each(|(c, wait)| c.interrupt(*wait));
+            }
             PlayerCmd::Volume(v) => self.engine.set_volume(v),
             PlayerCmd::Quality { quality: q, reload } => {
                 if q == self.quality {
                     return;
                 }
                 self.quality = q;
-                self.prefetched = None;
-                // Suivant déjà préparé dans l'ancienne qualité : lâché, il sera refait dans la nouvelle.
-                self.engine.clear_next();
+                // Suivant déjà préparé dans l'ancienne qualité : lâché, il sera refait dans la nouvelle. Sauf changement de réseau
+                // (`reload` faux) s'il est déjà entièrement reçu : avant, jusqu'à 30 Mo jetés puis retéléchargés en 4G.
+                let ready = !reload && self.prefetched.is_some_and(|id| self.streams.iter().any(|(s, c)| *s == id && c.complete()));
+                if !ready {
+                    self.prefetched = None;
+                    self.engine.clear_next();
+                }
                 // Titre Deezer qui joue : rechargé dans la nouvelle qualité, à la même position. En pause (ou coupé par
                 // un appel), il n'est pas rechargé : le rechargement relançait la musique toute seule, par exemple en
                 // passant du Wi-Fi à la 4G. La nouvelle qualité vaut alors à partir du titre suivant.
@@ -1238,10 +1257,10 @@ impl Actor {
     /// Fiche plus complète d'un titre (artistes en feat) : gardée, puis envoyée à la file et, s'il est affiché, au lecteur.
     fn apply_enrich(&mut self, info: TrackInfo) {
         let id = info.id;
-        let before = self.infos.get(&id).map(|i| i.artist.clone());
+        let before = self.infos.get(&id).map(|i| (i.artist.clone(), i.explicit));
         self.seed_infos(vec![info]); // la liste d'artistes la plus complète l'emporte
         let Some(now) = self.infos.get(&id).cloned() else { return };
-        if before.as_deref() == Some(now.artist.as_str()) {
+        if before.is_some_and(|(artist, explicit)| artist == now.artist && explicit == now.explicit) {
             return; // rien de nouveau
         }
         // Titre affiché en ce moment : le lecteur, la barre et la zone de lecture du système se mettent à jour. Celui de la file,
@@ -1301,7 +1320,15 @@ impl Actor {
         self.ahead_asked.extend(ids.iter().copied());
         let (api, tx) = (self.api.clone(), self.cmd_tx.clone());
         tokio::spawn(async move {
-            // Pas de session (lancement hors ligne) : rien à demander, le lancement de chaque titre s'en charge comme avant.
+            // Session pas encore ouverte (lecture relancée dès l'ouverture de l'app) : attendue 10 s. Avant, la demande était oubliée,
+            // et chaque titre refaisait la sienne à son lancement. Jamais ouverte d'ici : sur un réseau figé, cette demande de fond
+            // ferait attendre la vraie ouverture au retour du réseau.
+            for _ in 0..20 {
+                if api.session().await.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
             if api.session().await.is_none() {
                 return;
             }
@@ -1354,6 +1381,7 @@ impl Actor {
                     t.artist_id = old.artist_id;
                 }
                 t.full_artists |= old.full_artists;
+                t.explicit |= old.explicit;
                 t.release_date = t.release_date.or_else(|| old.release_date.clone());
                 t.added_at = t.added_at.or_else(|| old.added_at.clone());
                 t.cover_url = t.cover_url.or_else(|| old.cover_url.clone());
@@ -1421,10 +1449,12 @@ impl Actor {
         if len == 0 {
             return None;
         }
+        // Flow, podcast : pas de bouton « répéter ». Avant, « répéter le titre » resté allumé y rejouait sans fin le même titre.
+        let episode = self.queue.get(self.index).copied().is_some_and(dz_api::is_episode);
         match self.repeat {
-            RepeatMode::One => Some(self.index),
-            RepeatMode::All => Some((self.index + 1) % len),
-            RepeatMode::Off => (self.index + 1 < len).then_some(self.index + 1),
+            RepeatMode::One if !self.flow && !episode => Some(self.index),
+            RepeatMode::All if !self.flow && !(episode && len == 1) => Some((self.index + 1) % len),
+            _ => (self.index + 1 < len).then_some(self.index + 1),
         }
     }
 
@@ -1500,7 +1530,7 @@ impl Actor {
         self.prefetched = None;
         let info = TrackInfo {
             id: LOCAL_ID, title, artist: "Source locale".into(), album: String::new(),
-            duration_s: 0, cover_url: None, track_token: None, quality: None, added_at: None, release_date: None, fallback_id: None, restricted: false, artist_id: 0, album_id: 0, artists: Vec::new(), full_artists: true, disk: 0,
+            duration_s: 0, cover_url: None, track_token: None, quality: None, added_at: None, release_date: None, fallback_id: None, restricted: false, artist_id: 0, album_id: 0, artists: Vec::new(), full_artists: true, disk: 0, explicit: false,
         };
         self.infos.insert(LOCAL_ID, info);
         self.cancel_streams();
@@ -1896,6 +1926,15 @@ impl Actor {
             EngineEvent::Error { id, msg } => {
                 // Titre Deezer en cours interrompu (coupure réseau…) : on retente, 2 fois au plus.
                 let current = self.queue.get(self.index) == Some(&id);
+                // Le titre a avancé depuis la coupure d'avant : ses tentatives repartent. Avant, la 3e coupure d'un titre ou d'un
+                // long épisode, même bien plus tard, passait au suivant. Un fichier abîmé, lui, échoue toujours au même endroit.
+                if current {
+                    let pos = self.engine.shared.position_ms.load(Ordering::Relaxed);
+                    if pos.abs_diff(self.cut_at) > 10_000 {
+                        self.retries = 0;
+                    }
+                    self.cut_at = pos;
+                }
                 // Les MP3 importés (identifiant négatif) aussi : avant, `id > 0` les excluait alors qu'ils passent par le
                 // même flux.
                 if current && id != 0 && self.retries < 2 && self.recover_at.is_none() {
@@ -1977,8 +2016,12 @@ impl Actor {
         if self.streams.iter().any(|(s, c)| Some(*s) == now && !c.received()) {
             return;
         }
-        self.prefetched = Some(next); // même en cas d'échec : pas de boucle de retry
+        if self.prefetch_after.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        self.prefetched = Some(next); // même s'il est refusé : pas redemandé à chaque tour
         self.prefetched_idx = Some(next_i);
+        let failed_before = self.prefetch_after.take().is_some();
         match self.resolve(next).await {
             Ok(r) => {
                 // Un ancien préchargement (autre titre) est remplacé par celui-ci dans le moteur.
@@ -2002,7 +2045,18 @@ impl Actor {
                 // réveille moins souvent.
                 self.maybe_enrich(next);
             }
-            Err(e) => self.error(format!("préchargement: {e}")),
+            Err(e) => {
+                // Réseau coupé : retentée 5 s plus tard. Avant, une seule fois : même revenu avant la fin du titre, le réseau ne
+                // servait à rien (blanc entre les deux titres, pas de fondu, ou musique arrêtée).
+                if e.is_unreachable() {
+                    self.prefetched = None;
+                    self.prefetched_idx = None;
+                    self.prefetch_after = Some(Instant::now() + Duration::from_secs(5));
+                }
+                if !failed_before {
+                    self.error(format!("préchargement: {e}"));
+                }
+            }
         }
     }
 }
@@ -2293,6 +2347,8 @@ mod tests {
             prefetched_idx: None,
             retries: 0,
             recover_at: None,
+            cut_at: 0,
+            prefetch_after: None,
             queue,
             index,
             infos: HashMap::new(),
@@ -2337,6 +2393,99 @@ mod tests {
         a.index = 0;
         a.repeat = RepeatMode::Off;
         assert_eq!(a.next_index(), Some(1));
+        // Flow et podcasts : jamais le même en boucle, même réglage resté allumé.
+        let episode = dz_api::EPISODE_BASE + 1;
+        for mode in [RepeatMode::One, RepeatMode::All] {
+            a.repeat = mode;
+            (a.flow, a.queue, a.index) = (true, vec![1, 2, 3], 0);
+            assert_eq!(a.next_index(), Some(1));
+            (a.flow, a.queue) = (false, vec![episode]);
+            assert_eq!(a.next_index(), None);
+            a.queue = vec![episode, 2];
+            assert_eq!(a.next_index(), Some(1));
+        }
+    }
+
+    /// Titre remplacé pendant son chargement : la position demandée pour lui ne s'applique pas au nouveau.
+    #[tokio::test]
+    async fn a_position_does_not_outlive_its_track() {
+        for by in [None, Some(PlayerCmd::Next)] {
+            let mut a = actor(vec![1, 2], 0);
+            a.run_later(vec![PlayerCmd::Seek { ms: 5000 }], by.as_ref()).await;
+            for _ in 0..100 {
+                if a.engine.shared.position_ms.load(Ordering::Relaxed) == 5000 { break }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(a.engine.shared.position_ms.load(Ordering::Relaxed), if by.is_none() { 5000 } else { 0 });
+        }
+    }
+
+    /// Réseau coupé pendant la préparation du suivant : retentée un peu plus tard, sans répéter le message.
+    #[tokio::test]
+    async fn a_failed_preparation_is_tried_again() {
+        let mut a = actor(vec![1, -500], 0);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        a.events = tx;
+        let sh = a.engine.shared.clone();
+        sh.playing.store(true, Ordering::Relaxed);
+        sh.duration_ms.store(100_000, Ordering::Relaxed);
+        sh.position_ms.store(90_000, Ordering::Relaxed);
+        let mut errors = || std::iter::from_fn(|| rx.try_recv().ok()).filter(|e| matches!(e, CoreEvent::Error(_))).count();
+        a.maybe_prefetch().await;
+        let first = a.prefetch_after.expect("nouvel essai prévu");
+        assert_eq!((a.prefetched, errors()), (None, 1));
+        a.maybe_prefetch().await;
+        assert_eq!(a.prefetch_after, Some(first), "pas avant 5 s");
+        a.prefetch_after = Some(Instant::now());
+        a.maybe_prefetch().await;
+        assert!(a.prefetch_after.is_some_and(|at| at > first) && errors() == 0);
+        // Refusé par Deezer : pas retenté.
+        (a.queue, a.prefetch_after) = (vec![1, -400], None);
+        a.maybe_prefetch().await;
+        assert_eq!((a.prefetched, a.prefetch_after), (Some(-400), None));
+    }
+
+    /// Wi-Fi vers 4G : le suivant déjà entièrement reçu est gardé. Qualité changée à la main, ou titre incomplet : refait.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_received_next_track_survives_a_network_change() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || for conn in listener.incoming() {
+            let mut conn = conn.unwrap();
+            let mut head = [0; 1024];
+            let n = conn.read(&mut head).unwrap();
+            let sent = if head[..n].starts_with(b"GET /tout") { 100 } else { 50 };
+            let _ = conn.write_all(&[b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n".as_slice(), &vec![1; sent]].concat());
+            std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(5)); drop(conn) });
+        });
+        for (path, reload, kept) in [("tout", false, true), ("tout", true, false), ("moitie", false, false)] {
+            let reader = StreamReader::spawn(&Handle::current(), DeezerClient::new().unwrap().http(), format!("http://127.0.0.1:{port}/{path}"), Arc::new(Passthrough));
+            let cancel = reader.cancel_handle();
+            for _ in 0..200 {
+                if cancel.complete() || path != "tout" && reader.buffered() > 0 { break }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let mut a = actor(vec![1, 2], 0);
+            (a.prefetched, a.prefetched_idx) = (Some(2), Some(1));
+            a.streams.push((2, cancel));
+            a.on_cmd(PlayerCmd::Quality { quality: Quality::Mp3320, reload }).await;
+            assert_eq!(a.prefetched.is_some(), kept, "{path} {reload}");
+        }
+    }
+
+    /// Coupures réseau d'un même titre : 2 tentatives au même endroit, et de nouveau 2 s'il a avancé entre-temps.
+    #[tokio::test]
+    async fn retries_come_back_once_the_track_has_moved_on() {
+        let mut a = actor(vec![5], 0);
+        let mut cut = async |ms: u64| {
+            a.engine.shared.position_ms.store(ms, Ordering::Relaxed);
+            a.recover_at = None;
+            a.on_engine(EngineEvent::Error { id: 5, msg: "réseau".into() }).await;
+            a.recover_at.is_some()
+        };
+        assert!(cut(60_000).await && cut(60_500).await && !cut(61_000).await, "fichier abîmé : abandonné");
+        assert!(cut(120_000).await && cut(200_000).await && cut(300_000).await, "le titre avance : toujours relancé");
     }
 
     /// Titres que `resolve` refuse dans les tests, comme Deezer (aucun réseau ici : les autres échouent par le réseau).
@@ -2559,7 +2708,7 @@ mod tests {
     fn track(id: i64) -> TrackInfo {
         TrackInfo {
             id, title: format!("t{id}"), artist: String::new(), album: String::new(), duration_s: 1, cover_url: None, track_token: None,
-            quality: None, added_at: None, release_date: None, fallback_id: None, restricted: false, artist_id: 0, album_id: 0, artists: Vec::new(), full_artists: false, disk: 0,
+            quality: None, added_at: None, release_date: None, fallback_id: None, restricted: false, artist_id: 0, album_id: 0, artists: Vec::new(), full_artists: false, disk: 0, explicit: false,
         }
     }
 
@@ -2693,9 +2842,20 @@ mod tests {
         let mut feat = track(2);
         feat.artists = vec![dz_api::ArtistRef { id: 1, name: "A".into() }, dz_api::ArtistRef { id: 2, name: "B".into() }];
         feat.artist = "A, B".into();
-        a.on_cmd(PlayerCmd::EnrichMany { infos: vec![track(1), feat] }).await;
+        let mut solo = track(1);
+        solo.track_token = Some("jeton".into());
+        a.on_cmd(PlayerCmd::EnrichMany { infos: vec![solo, feat] }).await;
+        assert_eq!(a.infos[&1].track_token.as_deref(), Some("jeton"), "jeton gardé, même sans feat");
         assert!(a.enriched.contains(&1) && a.enriched.contains(&2), "plus redemandés à leur lancement");
         assert_eq!(a.infos[&2].artist, "A, B", "le feat est appliqué");
+        // Explicite appris pour un titre d'un seul artiste (file gardée par une version d'avant) : l'écran le reçoit, une fois.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        a.events = tx;
+        for told in [true, false] {
+            a.on_cmd(PlayerCmd::EnrichMany { infos: vec![TrackInfo { explicit: true, ..track(1) }] }).await;
+            assert_eq!(std::iter::from_fn(|| rx.try_recv().ok()).count() > 0, told);
+        }
+        assert!(a.infos[&1].explicit);
     }
 
     #[tokio::test]

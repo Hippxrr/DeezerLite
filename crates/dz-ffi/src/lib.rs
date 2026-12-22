@@ -470,6 +470,9 @@ pub struct Track {
     /// Numéro du CD dans son album (0 : inconnu), pour séparer les CD sur la page d'un album.
     #[uniffi(default = 0)]
     pub disk: u32,
+    /// Paroles explicites (réglage « Contenu explicite »).
+    #[uniffi(default = false)]
+    pub explicit: bool,
 }
 
 impl From<&TrackInfo> for Track {
@@ -490,6 +493,7 @@ impl From<&TrackInfo> for Track {
             artists: t.artists.iter().filter(|a| a.id != 0).map(|a| ArtistRef { id: a.id, name: a.name.clone() }).collect(),
             unavailable: t.restricted && t.fallback_id.is_none(),
             disk: t.disk,
+            explicit: t.explicit,
         }
     }
 }
@@ -515,6 +519,7 @@ impl From<Track> for TrackInfo {
             artists: t.artists.into_iter().map(|a| dz_api::ArtistRef { id: a.id, name: a.name }).collect(),
             full_artists: false,
             disk: t.disk,
+            explicit: t.explicit,
         }
     }
 }
@@ -536,11 +541,15 @@ pub struct Card {
     pub owned: bool,
     /// Identifiant texte des éléments sans identifiant numérique (mixes, pages de genre).
     pub key: String,
+    /// Paroles explicites : seulement pour la dernière sortie d'un artiste.
+    #[serde(default)]
+    #[uniffi(default = false)]
+    pub explicit: bool,
 }
 
 impl From<ApiCard> for Card {
     fn from(c: ApiCard) -> Self {
-        Self { kind: c.kind.to_owned(), id: c.id, title: c.title, subtitle: c.subtitle, cover_url: c.cover_url, owned: c.owned, key: c.key }
+        Self { kind: c.kind.to_owned(), id: c.id, title: c.title, subtitle: c.subtitle, cover_url: c.cover_url, owned: c.owned, key: c.key, explicit: c.explicit }
     }
 }
 
@@ -642,6 +651,8 @@ pub struct Mp3Tags {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
+    /// Pochette rangée dans le fichier (JPEG ou PNG).
+    pub cover: Option<Vec<u8>>,
 }
 
 /// Paroles d'un titre : celles de Deezer, ou celles de Genius en secours (`from_genius`).
@@ -1585,6 +1596,7 @@ impl Core {
         list.sort_by_key(|t| std::cmp::Reverse(t.added_at.unwrap_or(0)));
         let out = tracks(&list);
         self.persist(copies, "loved-ids.json", &list.iter().map(|t| t.id).collect::<Vec<_>>());
+        self.note_explicit(&list);
         remember(&self.known, list);
         Ok(out)
     }
@@ -2012,7 +2024,7 @@ impl Core {
     /// MP3 importés : titre et artiste écrits dans le fichier (son début suffit).
     pub fn mp3_tags(&self, head: Vec<u8>) -> Mp3Tags {
         let (title, artist, album) = dz_api::read_mp3_tags(&head);
-        Mp3Tags { title, artist, album }
+        Mp3Tags { title, artist, album, cover: dz_api::read_mp3_cover(&head) }
     }
 
     /// Envoie un MP3 sur le compte : nom, artiste et pochette (JPEG) écrits dans le fichier avant l'envoi (Deezer les
@@ -2035,6 +2047,8 @@ impl Core {
         if !dz_api::is_mp3(&mp3) {
             return Err(CoreError::Api("Ce fichier n'est pas un MP3.".into()));
         }
+        // Sans autre choix, la pochette du fichier reste (lue avant la coupe, qui retire l'étiquette). Avant, elle était effacée.
+        let cover = cover.or_else(|| dz_api::read_mp3_cover(&mp3));
         // Chaque copie est libérée dès que la suivante est faite : avant, le fichier d'origine, la partie coupée et la
         // version avec les infos restaient tous en mémoire pendant l'envoi (3 à 4 fois un gros MP3 : iOS fermait l'app).
         let audio = if start_ms > 0 || end_ms > 0 {
@@ -2639,6 +2653,20 @@ impl Core {
         ids.iter().map(|id| found.get(id).cloned()).collect::<Option<Vec<_>>>().ok_or(CoreError::UnknownTrack)
     }
 
+    /// Titres téléchargés avant que l'app garde « explicite » : notés dès qu'une liste de Deezer le dit, sans rien lui demander.
+    fn note_explicit(&self, list: &[TrackInfo]) {
+        let ids: Vec<i64> = list.iter().filter(|t| t.explicit).map(|t| t.id).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let (store, listener) = (self.offline.clone(), self.listener.clone());
+        self.rt.spawn_blocking(move || {
+            if store.mark_explicit(&ids).is_ok_and(|changed| changed > 0) {
+                listener.on_event(Event::DownloadsChanged);
+            }
+        });
+    }
+
     fn detail(&self, c: ApiCollection) -> Detail {
         let out = Detail {
             kind: c.kind,
@@ -2657,6 +2685,7 @@ impl Core {
             release_date: c.release_date,
             artists: cards(c.artists),
         };
+        self.note_explicit(&c.tracks);
         remember(&self.known, c.tracks);
         out
     }
@@ -2764,6 +2793,7 @@ fn loved_from_gw(id: u64, v: &serde_json::Value) -> Card {
         cover_url: (!md5.is_empty()).then(|| format!("https://cdn-images.dzcdn.net/images/{kind}/{md5}/500x500-000000-80-0-0.jpg")),
         owned: true,
         key: String::new(),
+        explicit: false,
     }
 }
 
@@ -2876,6 +2906,7 @@ mod tests {
             artists: vec![],
             full_artists: false,
             disk: 0,
+            explicit: false,
         }
     }
 
@@ -2946,7 +2977,7 @@ mod tests {
     /// Dernière sortie demandée pendant la recherche : jamais attendue par les résultats, jamais donnée à un autre artiste.
     #[tokio::test]
     async fn latest_release_is_asked_once_and_only_for_its_artist() {
-        let card = ApiCard { kind: "album", id: 70, title: "Z".into(), subtitle: String::new(), cover_url: None, owned: false, date: String::new(), group: "", key: String::new() };
+        let card = ApiCard { explicit: true, kind: "album", id: 70, title: "Z".into(), subtitle: String::new(), cover_url: None, owned: false, date: String::new(), group: "", key: String::new() };
         let slot = LatestSlot::default();
         let first = latest_cell(&slot, 7);
         assert!(latest_ready(&slot, 7).is_none(), "pas encore arrivée : les résultats ne l'attendent pas");
