@@ -81,7 +81,7 @@ async fn plays_seeks_and_chains_gaplessly() {
     assert!(wait_for(&mut rx, 2, |e| matches!(e, EngineEvent::StateChanged)).await.is_some(), "saut non annoncé");
     let at_notice = eng.shared.position_ms.load(std::sync::atomic::Ordering::Relaxed);
     assert!((1450..1700).contains(&at_notice), "position au moment de l'annonce du saut = {at_notice} ms");
-    eng.queue_next(2, Box::new(File::open(&b).unwrap()), Some("wav".into()));
+    eng.queue_next(2, Box::new(File::open(&b).unwrap()), Some("wav".into()), || true);
     tokio::time::sleep(Duration::from_millis(200)).await;
     let p2 = eng.shared.position_ms.load(std::sync::atomic::Ordering::Relaxed);
     assert!((1450..1900).contains(&p2), "position après seek = {p2} ms");

@@ -1,0 +1,4 @@
+/* Demandes d'accès d'iOS, dans la langue de l'iPhone. Mêmes textes que `info` dans project.yml ; sans le fichier français, iOS
+   prendrait l'anglais. */
+"NSMicrophoneUsageDescription" = "Reconnaître la musique jouée autour de toi. Le son reste sur l'iPhone : seule son empreinte est envoyée à Shazam.";
+"NSPhotoLibraryAddUsageDescription" = "Enregistrer tes images (ton mois, tes paroles, les pochettes, les musiques reconnues) dans Photos.";

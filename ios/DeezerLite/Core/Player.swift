@@ -386,6 +386,23 @@ final class Player {
         }
     }
 
+    /// « Télécharger le reste » : ces titres de la page, ajoutés à la collection s'ils n'y sont pas. Avant, toute la liste de la
+    /// page la remplaçait : un titre aimé ou ajouté depuis son ouverture était supprimé du téléphone.
+    func downloadRest(_ tracks: [Track], of detail: Detail) {
+        guard let core else { return }
+        let (kind, id, ids) = (detail.kind, Self.downloadId(kind: detail.kind, id: detail.id), tracks.map(\.id))
+        editDownloads {
+            guard self.downloadedCollection(kind: kind, id: id) != nil else { return } // supprimée entre-temps
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    // Chacun est mis en tête : dans l'ordre inverse, ils gardent celui de la page.
+                    for track in ids.reversed() { _ = try core.addDownloadTrackToCollection(kind: kind, id: id, trackId: track) }
+                }.value
+                self.download(tracks)
+            } catch { self.message = self.describe(error) }
+        }
+    }
+
     /// `refresh` : listes relues tout de suite (action de l'utilisateur) ; sinon hors du thread principal (synchro au
     /// lancement : une relecture complète par collection, avec un contrôle de fichier par titre téléchargé).
     private func storeDownloadCollection(_ detail: Detail, refresh: Bool = true) async throws -> [Track] {
@@ -403,8 +420,10 @@ final class Player {
     /// Change à chaque titre ajouté ou retiré d'une collection téléchargée (cœur, playlist).
     @ObservationIgnored private var collectionEdits = 0
 
-    private func syncDownloadedCollection(kind: String, id: UInt64) async {
+    /// `stops` : `downloadStops` au début de la synchro (voir `syncDownloadedCollections`).
+    private func syncDownloadedCollection(kind: String, id: UInt64, stops: Int? = nil) async {
         guard let core, downloadedCollection(kind: kind, id: id) != nil else { return }
+        let stops = stops ?? downloadStops
         let gen = profileGeneration
         let edits = collectionEdits
         // Playlist ou album inchangé et complet sur le téléphone : une petite requête (0,5 Ko) suffit à le savoir. Avant, tous
@@ -413,7 +432,7 @@ final class Player {
         let fresh: Detail
         do {
             fresh = kind == "loved"
-                ? try await core.lovedDetail()
+                ? try await core.lovedDetail(fresh: false)
                 : try await core.openDetail(kind: kind, id: id)
         } catch { return }
         // Deezer injoignable : le cœur a renvoyé la copie hors ligne, qu'il ne faut pas réenregistrer
@@ -431,15 +450,17 @@ final class Player {
                   let missing = try? await self.storeDownloadCollection(fresh, refresh: false) else { return }
             // Sauf ceux annulés ou supprimés à la main (voir `skippedDownloads`).
             let new = missing.filter { self.downloadStates[$0.id] == nil && !self.skippedDownloads.contains($0.id) }
-            if !new.isEmpty { self.download(new) }
+            guard !new.isEmpty else { return }
+            // « Tout arrêter » pendant la synchro : ses titres aussi. Avant, ils partaient quand même juste après.
+            if stops == self.downloadStops { self.download(new) } else { self.skipDownloads(new.map(\.id)) }
         }.value
     }
 
     /// Une collection qui échoue (playlist supprimée sur Deezer…) n'empêche plus la synchro des suivantes.
     private func syncDownloadedCollections() async {
-        let saved = downloadCollections
+        let (saved, stops) = (downloadCollections, downloadStops)
         for collection in saved {
-            await syncDownloadedCollection(kind: collection.kind, id: collection.id)
+            await syncDownloadedCollection(kind: collection.kind, id: collection.id, stops: stops)
         }
     }
 
@@ -582,8 +603,9 @@ final class Player {
         guard let core, let tab = favoriteTab(card.kind) else { return }
         let gen = profileGeneration
         // Liste pas encore lue (réseau, chargement en cours) : pas touchée ici, elle est relue après l'envoi. Avant, elle
-        // devenait une liste d'un seul élément, et la page Albums ou Artistes n'affichait plus que lui.
-        let known = library[tab] != nil
+        // devenait une liste d'un seul élément, et la page Albums ou Artistes n'affichait plus que lui. Copie affichée pendant que
+        // la liste arrive : relue aussi. Avant, la réponse, partie avant l'ajout, éteignait le cœur.
+        let known = library[tab] != nil && inFlight["library\(tab)#\(gen)"] == nil
         let key = "\(card.kind)|\(card.id)"
         let heart = "\(gen)|\(key)" // par profil
         heartSending(heart, now: library[tab]?.contains { $0.id == card.id } ?? !on)
@@ -597,7 +619,8 @@ final class Player {
                 try await core.setFavorite(kind: card.kind, id: card.id, on: on)
                 _ = heartSent(heart, accepted: on)
                 guard gen == profileGeneration else { return }
-                if !known { await loadLibrary(tab, force: true) }
+                // Autre appui sur ce cœur en route : c'est lui qui décide, la liste relue maintenant remettrait celui-ci.
+                if !known, heartsSent[heart] == nil { await loadLibrary(tab, force: true) }
                 showToast(on ? tr("Ajouté à ta bibliothèque") : tr("Retiré de ta bibliothèque"))
             } catch {
                 // Autre profil ouvert entre-temps : sa liste n'est pas touchée. Un appui plus récent décide seul.
@@ -743,6 +766,8 @@ final class Player {
                 try await Task.detached(priority: .userInitiated) { try core.removeDownloads(ids: ids) }.value
                 self.forgetOfflineDetails()
                 await self.refreshDownloadsInBackground()
+                // File arrêtée faute de place : elle repart. Avant, seulement au retour dans l'app.
+                BackgroundDownloadManager.shared.resumeAfterStorageFull()
             } catch { self.message = self.describe(error) }
         }
     }
@@ -762,6 +787,7 @@ final class Player {
                 self.forgetOfflineDetails()
                 await self.refreshDownloadsInBackground()
                 self.showToast(tr("%@ supprimé des téléchargements", collection.title))
+                BackgroundDownloadManager.shared.resumeAfterStorageFull() // voir `removeDownloads`
             } catch { self.message = self.describe(error) }
         }
     }
@@ -1613,7 +1639,8 @@ final class Player {
         guard resumeOnLaunch else { LastSession.clear(); return }
         // Déjà gardée, pas encore relancée, ou reprise en route (le moteur est encore à 0:00). Avant, verrouiller pendant une
         // reprise lente écrivait 0:00 : si elle échouait puis qu'iOS fermait l'app, le titre repartait du début.
-        if pendingRestore != nil || unsentSession != nil { return }
+        // Le cœur a la file mais pas encore le son : pareil.
+        if pendingRestore != nil || unsentSession != nil || (loading && restoreRequest == playRequests) { return }
         let positionMs = atStart ? 0 : UInt64(max(0, position(at: Date())) * 1000)
         guard current != nil, var last = LastSession(queue: queue, index: queueIndex, positionMs: positionMs) else {
             LastSession.clear()
@@ -1944,6 +1971,7 @@ final class Player {
     /// Session expirée : les copies affichées au lancement ne restent pas en mémoire (la connexion suivante peut être
     /// celle d'un autre compte). Les téléchargements ne sont pas concernés.
     private func forgetAccountCopies() {
+        noteEpisodeProgress() // avant l'arrêt du lecteur : l'avancée d'un épisode en cours était perdue
         // Plus de compte ouvert : la musique s'arrête et l'écran verrouillé se vide (avant, le son continuait derrière
         // l'écran de connexion). File du cœur fermée, pas seulement en pause : avant, l'ancien titre annoncé juste après
         // (session refusée pendant « suivant ») ou un « suivant » de l'écran verrouillé la relançait derrière cet écran.
@@ -2360,7 +2388,8 @@ final class Player {
         }.value
     }
 
-    func detail(_ route: Route, force: Bool) async -> Detail? {
+    /// `quiet` : un échec ne s'affiche pas (rien n'a été demandé par l'utilisateur).
+    func detail(_ route: Route, force: Bool, quiet: Bool = false) async -> Detail? {
         if !sessionReady || networkSignature == "none" {
             let asked = profileGeneration
             // Avant, sur le fil principal, juste après la même lecture faite pour afficher la page.
@@ -2378,19 +2407,21 @@ final class Player {
         if !force, let hit = details[route], !hit.offline, !hasNewReleases(hit, route: route), !route.isMp3 { return hit }
         let gen = profileGeneration
         let edits = lovedEdits
-        let result: Detail? = await load(nil as Detail?) { core in
+        let removals = playlistRemovals
+        let result: Detail? = await load(nil as Detail?, quiet: quiet) { core in
             switch route {
             case .detail(let kind, let id, _): return try await core.openDetail(kind: kind, id: id)
             case .mix(let key, _): return try await core.openMix(key: key)
             case .loved:
-                return try await core.lovedDetail()
+                return try await core.lovedDetail(fresh: force)
             }
         }
         // Profil changé pendant le chargement : la page s'affiche, mais n'est ni gardée ni reprise ailleurs.
         // Titres aimés demandés avant un « j'aime » : affichés, mais ni gardés ni repris pour les cœurs (le titre tout
         // juste aimé y manque encore).
-        let staleLoved = route == .loved && !lovedListCurrent(since: edits)
-        if let result, gen == profileGeneration, !staleLoved {
+        // Titre retiré d'une playlist entre-temps : pareil. Avant, gardée, cette réponse le faisait revenir à la visite suivante.
+        let stale = (route == .loved && !lovedListCurrent(since: edits)) || removals != playlistRemovals
+        if let result, gen == profileGeneration, !stale {
             cacheDetail(result, for: route)
             // Copie hors ligne : seulement les titres du téléphone, pas la liste complète des aimés.
             if case .loved = route, !result.offline {
@@ -2416,17 +2447,22 @@ final class Player {
 
     // MARK: Catalogue (erreurs affichées une fois, résultat vide)
 
-    func load<T>(_ empty: T, _ body: (Core) async throws -> T) async -> T {
+    func load<T>(_ empty: T, quiet: Bool = false, _ body: (Core) async throws -> T) async -> T {
         guard let core else { return empty }
-        do { return try await body(core) } catch { showToast(describe(error), seconds: 4); return empty }
+        do { return try await body(core) } catch {
+            let text = describe(error) // toujours : une session refusée ramène à l'écran de connexion
+            if !quiet { showToast(text, seconds: 4) }
+            return empty
+        }
     }
 
-    func refreshLoved() async {
+    /// `fresh` : relus chez Deezer (tirer pour actualiser), sans la liste gardée 5 min par le cœur.
+    func refreshLoved(fresh: Bool = false) async {
         // Deezer ne répond pas : les cœurs déjà connus restent (une liste vide les effaçait tous).
         let gen = profileGeneration
         for _ in 0..<2 {
             let edits = lovedEdits
-            guard let list = await load(nil as [Track]?, { try await $0.loved() }), gen == profileGeneration else { return }
+            guard let list = await load(nil as [Track]?, { try await $0.loved(fresh: fresh) }), gen == profileGeneration else { return }
             if lovedListCurrent(since: edits) {
                 let ids = Set(list.map(\.id))
                 if ids != lovedIds { lovedIds = ids }
@@ -2619,10 +2655,12 @@ final class Player {
     /// Flow lancé depuis l'icône : repris s'il est déjà en cours. App tout juste ouverte : la session Deezer d'abord (10 s au
     /// plus), sinon Deezer refuserait.
     func startFlow() async {
+        let request = playRequests
         for _ in 0..<40 where !sessionReady && loggedIn == true && networkSignature != "none" {
             try? await Task.sleep(for: .milliseconds(250))
         }
-        guard loggedIn == true else { return }
+        // Autre lecture lancée pendant l'attente : elle reste. Avant, Flow la remplaçait.
+        guard loggedIn == true, request == playRequests else { return }
         if isFlow, current != nil {
             if !isPlaying, !loading { toggle() }
         } else {
@@ -2652,7 +2690,7 @@ final class Player {
         if current?.id == id { current = before.current } // sinon, l'ancienne musique a avancé : son titre est déjà affiché
         isFlow = before.isFlow
         queueFrom = before.from
-        pendingRestore = before.restore
+        pendingRestore = before.restore ?? unsentSession // reprise abandonnée pour elle : le cœur n'a toujours pas de file
         // État réel du moteur relu (l'état gardé pouvait dater de plusieurs minutes : la barre de l'écran
         // verrouillé reculait).
         refreshStatus()
@@ -2769,8 +2807,9 @@ final class Player {
 
     func resume() {
         resumePolicy.userDecided() // appui de l'utilisateur : il décide, plus de reprise automatique en attente
-        // Reprise abandonnée pour une lecture qui a échoué ensuite : le cœur n'a toujours pas de file, l'appui la relance.
-        if let last = pendingRestore ?? (loading ? nil : unsentSession) {
+        // Reprise partie, jamais arrivée : l'appui la relance. Pas si une autre lecture a été demandée depuis : avant, Flow en
+        // pause ou lent à charger (plus de 20 s), l'ancienne écoute partait à sa place.
+        if let last = pendingRestore ?? (!loading && restoreRequest == playRequests ? unsentSession : nil) {
             // Position gardée, pas celle affichée : le moteur, encore vide, a pu la remettre à 0:00.
             restoreLastSession(last, index: shownIndex, position: last.positionMs)
             return
@@ -2917,11 +2956,17 @@ final class Player {
         // Dernière écoute pas encore relancée : la position choisie servira à la reprise, gardée aussi sur le disque (comme
         // une modification de la file, voir `editPendingQueue`). Avant, seulement en mémoire : l'app fermée par iOS, elle
         // reprenait à l'ancienne position (`saveLastSession` ne réécrit pas une reprise en attente).
-        if pendingRestore == nil {
-            attempt { try $0.seek(ms: ms) }
-        } else {
+        // Reprise déjà en route : renvoyée avec cette position. Avant, elle arrivait à l'ancienne.
+        if pendingRestore != nil {
             pendingRestore?.positionMs = ms
             pendingRestore?.save(wait: false)
+        } else if loading, restoreRequest == playRequests, var last = unsentSession {
+            last.index = shownIndex
+            last.positionMs = ms
+            last.save(wait: false)
+            restoreLastSession(last, index: last.index, position: ms)
+        } else {
+            attempt { try $0.seek(ms: ms) }
         }
         // Le curseur reste là où on l'a lâché, sans attendre le moteur.
         status = Status(playing: status.playing, positionMs: ms, durationMs: status.durationMs)
@@ -3506,7 +3551,7 @@ final class Player {
             if let cover, let key = CustomCovers.key(kind: "playlist", id: id) {
                 Task { _ = await sendCover(cover, playlist: id, key: key) }
             }
-            await loadLibrary(0, force: true)
+            Task { await loadLibrary(0, force: true) } // pas attendue : la fenêtre « Ajouter à une playlist » restait ouverte
             return true
         } catch {
             showToast(describe(error), seconds: 4)
@@ -3587,10 +3632,15 @@ final class Player {
         }
     }
 
+    /// Change au début et à la fin de chaque retrait d'une playlist (voir `detail`).
+    @ObservationIgnored private var playlistRemovals = 0
+
     /// Retire des titres d'une de ses playlists. La page les a déjà enlevés de l'écran ; `false` si Deezer refuse
     /// (la page les remet). Les pages gardées en mémoire suivent, sans rechargement.
     func removeFromPlaylist(_ playlistId: UInt64, _ ids: Set<Int64>) async -> Bool {
         guard let core else { return false }
+        playlistRemovals += 1
+        defer { playlistRemovals += 1 } // demandée pendant l'envoi : peut-être lue avant le retrait
         do {
             try await core.playlistRemove(playlistId: playlistId, trackIds: Array(ids))
             refreshed.remove("library0") // nombre de titres, voir `addToPlaylist`
@@ -3843,7 +3893,9 @@ final class Player {
                 let local = track.coverUrl.map { !$0.hasPrefix("http") } ?? false
                 let loader = CoverLoader.shared
                 let takeLocal = local && cover.hasPrefix("http") && (loader.anyCached(url: cover) == nil || loader.isEmptyPicture(cover))
-                if !takeLocal, !(cover.hasPrefix("http") && track.coverUrl?.hasPrefix("http") == true) { track.coverUrl = cover }
+                // Image du téléphone supprimée depuis (téléchargement effacé) : pas gardée. Avant, elle restait grise.
+                let gone = !cover.hasPrefix("http") && savedCovers[track.id] == nil
+                if !takeLocal, !gone, !(cover.hasPrefix("http") && track.coverUrl?.hasPrefix("http") == true) { track.coverUrl = cover }
             }
             if current.map({ !Self.sameTrack($0, track) }) ?? true { current = track }
             // Aussi pour les enchaînements automatiques (fin de titre), qui n'ont pas de signal « son lancé ».

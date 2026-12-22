@@ -9,16 +9,26 @@ struct WebLoginSheet: View {
     @Environment(\.dismiss) private var dismiss
     let onArl: (String) -> Void
     @State private var loading = true
+    /// Page impossible à ouvrir (pas de réseau) : avant, la fenêtre restait vide, sans rien dire.
+    @State private var failed = false
+    @State private var tries = 0
 
     var body: some View {
         NavigationStack {
-            WebLoginView(loading: $loading) { arl in
+            WebLoginView(loading: $loading, failed: $failed) { arl in
                 dismiss()
                 onArl(arl)
             }
+            .id(tries)
             .ignoresSafeArea(edges: .bottom)
             .overlay {
-                if loading { ProgressView().controlSize(.large) }
+                if failed {
+                    RetryNote { failed = false; loading = true; tries += 1 }
+                        .frame(maxHeight: .infinity)
+                        .background(Theme.background)
+                } else if loading {
+                    ProgressView().controlSize(.large)
+                }
             }
             .navigationTitle(tr("Connexion à Deezer"))
             .navigationBarTitleDisplayMode(.inline)
@@ -31,6 +41,7 @@ struct WebLoginSheet: View {
 
 private struct WebLoginView: UIViewRepresentable {
     @Binding var loading: Bool
+    @Binding var failed: Bool
     let onArl: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -95,6 +106,10 @@ private struct WebLoginView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { parent.loading = true }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { parent.loading = false }
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { parent.loading = false }
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { parent.loading = false }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            parent.loading = false
+            // Seulement si rien n'est affiché : un lien impossible à ouvrir ne cache pas la page de connexion.
+            if webView.backForwardList.currentItem == nil { parent.failed = true }
+        }
     }
 }

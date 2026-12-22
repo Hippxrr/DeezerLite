@@ -176,6 +176,8 @@ struct State {
     closed: bool,
     /// Lecture annulée par le lecteur (titre suivant, arrêt) : `read` rend la main tout de suite (voir `StreamCancel`).
     cancelled: bool,
+    /// Le lecteur attend des octets : plus rien d'avance.
+    hungry: bool,
     err: Option<String>,
 }
 
@@ -193,6 +195,7 @@ impl Default for State {
             done: false,
             closed: false,
             cancelled: false,
+            hungry: false,
             err: None,
         }
     }
@@ -274,7 +277,25 @@ pub const CANCELLED: &str = "lecture du flux annulée";
 #[derive(Clone)]
 pub struct StreamCancel(std::sync::Weak<Inner>);
 
+/// De quoi ouvrir un titre sans attendre (en-tête et premières trames), voir `StreamCancel::started`.
+const OPENABLE: u64 = 64 * 1024;
+
 impl StreamCancel {
+    /// La fin du titre est arrivée, ou plus rien n'arrivera.
+    pub fn received(&self) -> bool {
+        self.check(|st| st.headers && st.total.is_none_or(|t| st.ranges.last().is_some_and(|r| r.1 >= t)))
+    }
+
+    /// Le début du titre est arrivé : il peut s'ouvrir tout de suite.
+    pub fn started(&self) -> bool {
+        self.check(|st| st.available_at(0) >= OPENABLE)
+    }
+
+    /// Flux fini ou fermé : vrai aussi, rien à attendre.
+    fn check(&self, ready: impl Fn(&State) -> bool) -> bool {
+        self.0.upgrade().is_none_or(|inner| inner.state.lock().map_or(true, |st| st.done || ready(&st)))
+    }
+
     pub fn cancel(&self) {
         let Some(inner) = self.0.upgrade() else { return };
         if let Ok(mut st) = inner.state.lock() {
@@ -580,10 +601,12 @@ async fn pump(
             if inner.lock()?.closed {
                 return Ok(());
             }
-            if resumes > MAX_RESUMES || total.is_none() {
+            // Encore du son d'avance : les essais continuent. Avant, abandon après 3 essais (3 s) même avec deux minutes
+            // d'avance : la musique s'arrêtait plus tard, réseau revenu depuis longtemps.
+            if total.is_none() || resumes > MAX_RESUMES && inner.lock()?.hungry {
                 return Err(failure);
             }
-            tokio::time::sleep(std::time::Duration::from_millis(500 * u64::from(resumes))).await;
+            tokio::time::sleep(std::time::Duration::from_millis(500 * u64::from(resumes.min(4)))).await;
             match resume_from(http.clone(), url.to_owned(), cursor, total, true).await {
                 Ok(s) => {
                     stream = Some(s);
@@ -705,6 +728,7 @@ impl Read for StreamReader {
                 return Err(io::Error::new(io::ErrorKind::ConnectionAborted, CANCELLED));
             }
             let avail = st.available_at(self.pos);
+            st.hungry = avail == 0;
             if avail > 0 {
                 let len = out.len().min(avail as usize);
                 let n = st.data.read_at(self.pos, &mut out[..len])?;
@@ -908,6 +932,41 @@ mod tests {
         reader.seek(SeekFrom::Start(0)).unwrap();
         let e = reader.read(&mut [0; 8]).unwrap_err();
         assert_eq!((e.kind(), e.to_string().as_str()), (io::ErrorKind::ConnectionAborted, CANCELLED));
+    }
+
+    /// Réseau absent plus longtemps que 3 essais, avec du son d'avance : le titre arrive quand même en entier.
+    #[test]
+    fn a_long_cut_is_retried_while_sound_is_buffered() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/t", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (n, conn) in listener.incoming().enumerate() {
+                let mut conn = conn.unwrap();
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    line.clear();
+                }
+                let _ = match n {
+                    0 => conn.write_all(&[b"HTTP/1.1 200 OK\r\nContent-Length: 8192\r\n\r\n".as_slice(), &[7; 4096]].concat()),
+                    1..=4 => conn.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                    _ => conn.write_all(&[b"HTTP/1.1 206 Partial Content\r\nContent-Length: 4096\r\nContent-Range: bytes 4096-8191/8192\r\n\r\n".as_slice(), &[7; 4096]].concat()),
+                };
+            }
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut reader = StreamReader::spawn(rt.handle(), reqwest::Client::new(), url, Arc::new(Passthrough));
+        let cancel = reader.cancel_handle();
+        reader.read_exact(&mut [0; 1024]).unwrap();
+        assert!(!cancel.received());
+        while !cancel.received() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(cancel.started(), "fini : rien à attendre");
+        let mut out = Vec::new();
+        reader.read_to_end(&mut out).unwrap();
+        assert_eq!(out, [7; 7168]);
     }
 
     #[test]

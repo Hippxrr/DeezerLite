@@ -34,12 +34,12 @@ struct LibraryView: View {
     @State private var creating = false
     @State private var newName = ""
     @State private var reordering = false
-    /// « 12 titres · 47 min » des MP3, et le numéro des changements de MP3 pour lequel il a été lu. Gardé ici : la copie
+    /// Nombre de MP3, et le numéro des changements de MP3 pour lequel il a été lu. Gardé ici : la copie
     /// des pages du lecteur n'est pas suivie par l'écran, la ligne restait vide après la lecture.
-    @State private var mp3Summary: String?
-    @State private var mp3SummaryRevision = -1
+    @State private var mp3Count: Int?
+    @State private var mp3CountRevision = -1
     /// Profil de ce nombre. Avant, après un changement de profil, le nombre de MP3 de l'ancien restait affiché.
-    @State private var mp3SummaryProfile = -1
+    @State private var mp3CountProfile = -1
 
     /// Ce qui est déjà sur l'accueil (titres aimés, éléments épinglés) n'est pas répété ici.
     private var playlists: [Card]? {
@@ -74,7 +74,7 @@ struct LibraryView: View {
         .toolbar(.hidden, for: .navigationBar)
         .refreshable {
             await player.loadLibrary(0, force: true)
-            await player.refreshLoved()
+            await player.refreshLoved(fresh: true)
         }
         // Relancé aussi au changement de profil.
         .task(id: player.profileEpoch) { await player.loadLibrary(0, force: false) }
@@ -177,23 +177,24 @@ struct LibraryView: View {
             // MP3 importés sur le compte : la page permet d'en importer, de les modifier et de les supprimer. Nom et pochette
             // changeables sur ce téléphone, comme les titres aimés.
             Button { openRoute(Self.mp3Route) } label: {
-                ItemRow(title: player.mp3Title, subtitle: mp3Summary ?? "") {
+                ItemRow(title: player.mp3Title, subtitle: mp3Count.map { DetailView.trackCount($0) } ?? "") {
                     CardArt(card: player.mp3MenuCard)
                 }
             }
             // Nombre de MP3 : la copie en mémoire si elle existe, sinon lue une fois, puis relue seulement après un import,
             // une modification ou une suppression.
             .task(id: "\(player.mp3Revision)-\(player.profileEpoch)") {
-                if mp3SummaryProfile != player.profileEpoch {
-                    mp3SummaryProfile = player.profileEpoch
-                    mp3Summary = nil
+                if mp3CountProfile != player.profileEpoch {
+                    mp3CountProfile = player.profileEpoch
+                    mp3Count = nil
                 }
-                if mp3Summary == nil, let d = player.cachedDetail(Self.mp3Route) { mp3Summary = DetailView.trackCount(d.tracks.count) }
-                guard mp3Summary == nil || mp3SummaryRevision != player.mp3Revision else { return }
+                if mp3Count == nil, let d = player.cachedDetail(Self.mp3Route) { mp3Count = d.tracks.count }
+                guard mp3Count == nil || mp3CountRevision != player.mp3Revision else { return }
                 let revision = player.mp3Revision
-                if let d = await player.detail(Self.mp3Route, force: false), !Task.isCancelled {
-                    mp3Summary = DetailView.trackCount(d.tracks.count)
-                    mp3SummaryRevision = revision
+                // Sans message en cas d'échec : avant, sans réseau, une erreur à chaque visite de la Bibliothèque.
+                if let d = await player.detail(Self.mp3Route, force: false, quiet: true), !Task.isCancelled {
+                    mp3Count = d.tracks.count
+                    mp3CountRevision = revision
                 }
             }
             .buttonStyle(.pressable)

@@ -1013,7 +1013,17 @@ fn is_write(method: &str) -> bool {
             return Ok(out);
         }
         let found = futures_util::future::join_all(episodes.iter().map(|&id| self.episode_info(id))).await;
-        out.extend(found.into_iter().filter_map(Result::ok));
+        let mut failed = None;
+        for r in found {
+            match r {
+                Ok(t) => out.push(t),
+                Err(e) => failed = Some(e),
+            }
+        }
+        // Rien reçu à cause du réseau : l'erreur. Avant, une liste vide : épisode repris sans réseau, « Titre inconnu ».
+        if let Some(e @ DeezerError::Http(_)) = failed.filter(|_| out.is_empty()) {
+            return Err(e);
+        }
         let by: std::collections::HashMap<i64, TrackInfo> = out.into_iter().map(|t| (t.id, t)).collect();
         Ok(ids.iter().filter_map(|id| by.get(id).cloned()).collect())
     }

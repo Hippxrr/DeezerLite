@@ -58,7 +58,8 @@ func trCore(_ message: String) -> String {
 /// Sous-titre d'une carte ou d'une page, assemblé en français par le cœur (« Artiste · 1 234 fans », « 12 titres ») :
 /// traduit à l'affichage, morceau par morceau. Un nom (artiste, créateur d'une playlist) reste tel quel.
 func trCard(_ subtitle: String) -> String {
-    guard LanguageStore.shared.current != .fr else { return subtitle }
+    // En français, seulement « 1 titres » à corriger.
+    guard LanguageStore.shared.current != .fr || subtitle.hasSuffix("1 titres") else { return subtitle }
     return subtitle.components(separatedBy: " · ").map { part in
         if ["Artiste", "Album", "Single", "Compilation"].contains(part) { return tr(part) }
         if let mid = part.range(of: " titres chargés sur ") {

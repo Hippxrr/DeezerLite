@@ -1,0 +1,3 @@
+/* Voir fr.lproj/InfoPlist.strings. */
+"NSMicrophoneUsageDescription" = "Reconocer la música que suena a tu alrededor. El sonido se queda en el iPhone: solo su huella se envía a Shazam.";
+"NSPhotoLibraryAddUsageDescription" = "Guardar tus imágenes (tu mes, tus letras, las portadas, la música reconocida) en Fotos.";

@@ -350,6 +350,7 @@ private final class TrackPagerView: UIView, UIScrollViewDelegate, UIGestureRecog
         aligning = false
         land()
         if slide.dx != 0 { slide.dx = 0 }
+        steps.release(player)
         // Lecteur qui se ferme ou remonte : prévenu une fois arrivé, rien ne pèse sur son mouvement.
         if !pulling { steps.notify(player: player, after: .milliseconds(cover != nil && PullState.moving ? 450 : 80)) }
         place()
@@ -358,7 +359,7 @@ private final class TrackPagerView: UIView, UIScrollViewDelegate, UIGestureRecog
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         aligning = false
         cover?.pull.byCover = true
-        steps.hold(player)
+        steps.hold(player, sliding: true)
         land() // repris en pleine course : compté depuis le titre le plus proche
     }
 
@@ -372,7 +373,7 @@ private final class TrackPagerView: UIView, UIScrollViewDelegate, UIGestureRecog
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         letGo()
-        steps.hold(player)
+        steps.hold(player, sliding: true)
         // Pochette qui deviendra voisine, préparée dès le lâcher : le lecteur n'est prévenu qu'à l'arrivée.
         if let url = player.cover(steps.neighbor(player, slide.dx < 0 ? 2 : -2)) {
             CoverLoader.shared.prefetch([url], pixels: coverPixels)
@@ -521,12 +522,21 @@ final class CarouselSteps {
 
     /// Pendant une série, compté depuis le titre du premier pas : le titre en cours peut se terminer au même moment. Avant,
     /// les pas s'ajoutaient alors au suivant, et un titre était sauté.
-    @MainActor func base(_ player: Player) -> Int { pending == 0 ? player.shownIndex : pendingStart + pending }
+    @MainActor func base(_ player: Player) -> Int {
+        let now = player.shownIndex // toujours lu : les vues suivent la lecture
+        _ = caughtUp
+        return pending != 0 || (held && pendingQueue == player.queueGeneration) ? pendingStart + pending : now
+    }
+
+    /// Titres en train de glisser : ils gardent leur place, même si la lecture passe d'elle-même au suivant (voir `release`).
+    @ObservationIgnored private var held = false
+    /// Change si la lecture a avancé pendant un glissement : les vues se remettent sur elle.
+    private var caughtUp = 0
 
     /// Titre affiché au centre du carrousel.
     @MainActor func current(_ player: Player) -> Track? {
-        guard pending != 0 else { return player.current }
         let i = base(player)
+        guard pending != 0 || i != player.shownIndex else { return player.current }
         return player.queue.indices.contains(i) ? player.queue[i] : player.current
     }
 
@@ -540,12 +550,21 @@ final class CarouselSteps {
     /// Titre affiché au premier pas de la série.
     @ObservationIgnored private var pendingStart = 0
 
-    /// Doigt posé ou lâché : aucun changement de titre ne tombe pendant le trajet.
-    @MainActor func hold(_ player: Player) {
+    /// Doigt posé ou lâché : aucun changement de titre ne tombe pendant le trajet. `sliding` : les titres glissent, leur
+    /// départ reste celui du doigt posé. Avant, relu au lâcher : titre fini de lui-même pendant le geste, le suivant était sauté.
+    @MainActor func hold(_ player: Player, sliding: Bool = false) {
         flush?.cancel()
-        guard pending == 0 else { return }
+        defer { if sliding { held = true } }
+        guard pending == 0, !held || pendingQueue != player.queueGeneration else { return }
         pendingQueue = player.queueGeneration
         pendingStart = player.shownIndex
+    }
+
+    /// Titres arrivés à leur place.
+    @MainActor func release(_ player: Player) {
+        guard held else { return }
+        held = false
+        if pending == 0, pendingStart != player.shownIndex { caughtUp += 1 }
     }
 
     /// Le titre à `delta` places devient le titre affiché, décalé de `dx` : d'un coup et sans animation, même image à l'écran.
@@ -3408,7 +3427,10 @@ private extension Player {
         guard status.playing, showFullPlayer, !loading else { return [now] }
         let ms = position(at: now) * 1000
         // 20 ms de marge : réveil jamais juste avant la ligne (elle ne s'allumerait qu'à la suivante).
-        return [now] + moments.filter { $0 > ms }.sorted().map { now.addingTimeInterval(($0 - ms) / 1000 + 0.02) }
+        // Une date qui n'arrive jamais à la fin : iOS ne réveille pas la vue à la dernière. Avant, la dernière ligne et le 3e
+        // point ne s'allumaient pas, et la vue était refaite en boucle.
+        let next = moments.filter { $0 > ms }.sorted().map { now.addingTimeInterval(($0 - ms) / 1000 + 0.02) }
+        return [now] + next + [Date.distantFuture]
     }
 
     /// Position (en ms) à un de ces réveils. Jamais une date passée : l'état a pu changer depuis (saut), et la position

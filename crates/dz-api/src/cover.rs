@@ -20,7 +20,9 @@ impl DeezerClient {
     /// Jeton d'accès des services récents de Deezer, gardé 3 minutes pour le compte ou profil ouvert (il en vaut
     /// quelques-unes) : passer d'un mois à l'autre dans « Mon mois » ne le redemande pas à chaque fois.
     async fn access_token(&self) -> Result<String> {
-        let me = self.session().await.map_or(0, |s| s.user_id);
+        // Session ouverte d'abord : c'est elle qui choisit le profil. Avant, sans elle (réseau lent au lancement, compte
+        // Famille), le jeton du titulaire servait au profil ouvert : ses statistiques s'affichaient chez un autre.
+        let me = self.ensure_session().await?.user_id;
         if let Ok(g) = self.jwt.lock() {
             if let Some((u, at, t)) = g.as_ref() {
                 if *u == me && at.elapsed() < std::time::Duration::from_secs(180) {
@@ -125,6 +127,10 @@ fn today() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     (secs / 86_400).to_string()
 }
+
+/// Durée (jours) pendant laquelle une image vérifiée bonne l'est encore. Au-delà, revérifiée : ici, seulement pour une image
+/// que l'app n'a pas pu afficher. Avant, pour toujours : une pochette supprimée ensuite par Deezer n'était jamais remplacée.
+const OK_DAYS: u64 = 1;
 
 /// Image vide du serveur d'images de Deezer (md5 d'un texte vide) : celle vers laquelle il redirige quand il n'a pas
 /// l'image demandée.
@@ -263,9 +269,10 @@ impl DeezerClient {
         }
     }
 
-    /// Image déjà vérifiée complète (retenue sur le disque, voir `check_covers`).
+    /// Image vérifiée complète il y a peu (retenue sur le disque, voir `check_covers` et `OK_DAYS`).
     fn known_complete(&self, md5: &str) -> bool {
-        self.cover_fixes.lock().is_ok_and(|f| f.contains_key(&format!("ok:{md5}")))
+        let checked = self.cover_fixes.lock().ok().and_then(|f| f.get(&format!("ok:{md5}"))?.parse::<u64>().ok());
+        checked.is_some_and(|day| day + OK_DAYS > today().parse().unwrap_or(0))
     }
 
     /// Retenue en mémoire seulement : écrite avec la prochaine sauvegarde du fichier. Avant, chaque image vérifiée bonne
@@ -301,7 +308,7 @@ impl DeezerClient {
                 }
                 continue;
             }
-            let good = self.cover_fixes.lock().is_ok_and(|f| f.contains_key(&format!("ok:{md5}")));
+            let good = self.known_complete(&md5);
             // Au plus `MAX_NEW` images par appel, les premières de la page : la suite est vérifiée aux visites suivantes
             // (les images déjà vérifiées sont retenues). Avant, une page de 3 000 titres jamais vérifiés lançait jusqu'à
             // 3 requêtes par album, plusieurs minutes de radio, qui continuaient après avoir quitté la page.

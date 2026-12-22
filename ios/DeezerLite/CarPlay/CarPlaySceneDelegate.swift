@@ -258,7 +258,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             let currentId = player.current?.id
             let rows = tracks.enumerated().map { index, track in
                 let item = CPListItem(text: track.title, detailText: track.artist, image: placeholder)
-                setCover(item, player.coverFixes[track.id] ?? track.coverUrl) // pochette réparée, comme sur le téléphone
+                setCover(item, player.cover(track)) // pochette enregistrée ou réparée, comme sur le téléphone
                 item.isPlaying = track.id == currentId
                 item.handler = { [weak self] _, done in
                     MainActor.assumeIsolated {
@@ -324,7 +324,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             let upcoming = player.queue.enumerated().dropFirst(current).prefix(maxItems)
             let items = upcoming.map { index, track in
                 let item = CPListItem(text: track.title, detailText: track.artist, image: self.placeholder)
-                self.setCover(item, self.player.coverFixes[track.id] ?? track.coverUrl)
+                self.setCover(item, self.player.cover(track))
                 item.isPlaying = index == current
                 item.handler = { [weak self] _, done in
                     MainActor.assumeIsolated {

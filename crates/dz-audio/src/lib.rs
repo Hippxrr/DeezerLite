@@ -125,7 +125,7 @@ impl Default for Shared {
 
 enum Cmd {
     Load { id: i64, src: Box<dyn MediaSource>, ext: Option<String> },
-    QueueNext { id: i64, src: Box<dyn MediaSource>, ext: Option<String> },
+    QueueNext(Pending),
     Pause,
     Resume,
     Seek(u64),
@@ -161,9 +161,10 @@ impl Engine {
     pub fn load(&self, id: i64, src: Box<dyn MediaSource>, ext: Option<String>) {
         let _ = self.tx.send(Cmd::Load { id, src, ext });
     }
-    /// Piste suivante préchargée : enchaînée sans silence à la fin de la courante.
-    pub fn queue_next(&self, id: i64, src: Box<dyn MediaSource>, ext: Option<String>) {
-        let _ = self.tx.send(Cmd::QueueNext { id, src, ext });
+    /// Piste suivante préchargée : enchaînée sans silence à la fin de la courante. `can_fade` : le fondu peut commencer
+    /// maintenant (demandé juste avant ; faux : la piste en cours continue seule).
+    pub fn queue_next(&self, id: i64, src: Box<dyn MediaSource>, ext: Option<String>, can_fade: impl Fn() -> bool + Send + 'static) {
+        let _ = self.tx.send(Cmd::QueueNext(Pending { id, src, ext, can_fade: Box::new(can_fade) }));
     }
     /// Le son s'arrête immédiatement (drapeau lu par le callback) ; la commande met ensuite l'état à jour.
     pub fn pause(&self) {
@@ -969,6 +970,7 @@ struct Pending {
     id: i64,
     src: Box<dyn MediaSource>,
     ext: Option<String>,
+    can_fade: Box<dyn Fn() -> bool + Send>,
 }
 
 fn open_track(p: Pending, out_rate: u32, out_ch: usize) -> Result<Track, AudioError> {
@@ -1603,7 +1605,7 @@ impl Worker {
                 if id != self.shared.current_id.load(Ordering::Relaxed) {
                     self.shared.position_ms.store(0, Ordering::Relaxed);
                 }
-                match open_track(Pending { id, src, ext }, rate, ch) {
+                match open_track(Pending { id, src, ext, can_fade: Box::new(|| true) }, rate, ch) {
                     Ok(t) => {
                         self.start_track(t, 0);
                         self.set_paused(false);
@@ -1619,8 +1621,8 @@ impl Worker {
                     }
                 }
             }
-            Cmd::QueueNext { id, src, ext } => {
-                let p = Pending { id, src, ext };
+            Cmd::QueueNext(p) => {
+                let id = p.id;
                 // Le titre en cours est déjà entièrement décodé (saut près de la fin, titre très court) mais encore en train de jouer :
                 // le suivant est enchaîné tout de suite. Sinon il attendrait une fin de décodage déjà passée et la lecture resterait bloquée.
                 if self.cur.is_none() && self.incoming.is_none() && !self.segments.is_empty() {
@@ -1857,7 +1859,9 @@ impl Worker {
                     // Jamais plus de la moitié de la piste.
                     let xf_frames = (xf_ms * u64::from(rate) / 1000).min(total / 2);
                     if xf_frames > 0 && remaining <= xf_frames {
-                        if let Some(p) = self.next.take() {
+                        // Pas avant que le suivant puisse s'ouvrir : avant, saut vers la fin sur réseau lent, le fondu l'attendait et
+                        // le son s'arrêtait. Jamais pour un podcast (voir dz-core).
+                        if let Some(p) = self.next.take_if(|p| (p.can_fade)()) {
                             let id = p.id;
                             match open_track(p, rate, ch) {
                                 Ok(t) => {
@@ -2060,7 +2064,7 @@ mod tests {
     fn opens_real_deezer_preview() {
         let p = std::env::temp_dir().join("prev.mp3");
         let Ok(f) = std::fs::File::open(p) else { return };
-        let t = open_track(Pending { id: 1, src: Box::new(f), ext: Some("mp3".into()) }, 48_000, 2)
+        let t = open_track(Pending { id: 1, src: Box::new(f), ext: Some("mp3".into()), can_fade: Box::new(|| true) }, 48_000, 2)
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(t.src_ch >= 1);
     }
@@ -2097,7 +2101,7 @@ mod tests {
             }
             let read = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let src = Counted(Cursor::new(data), read.clone());
-            let mut t = open_track(Pending { id: 1, src: Box::new(src), ext: Some("mp3".into()) }, 44_100, 2).unwrap_or_else(|e| panic!("{e}"));
+            let mut t = open_track(Pending { id: 1, src: Box::new(src), ext: Some("mp3".into()), can_fade: Box::new(|| true) }, 44_100, 2).unwrap_or_else(|e| panic!("{e}"));
             read.store(0, Ordering::Relaxed);
             let at = t.seek(1_350_000).unwrap_or_else(|e| panic!("{e}"));
             assert!(at.abs_diff(1_350_000) < 500, "arrivé à {at}");
@@ -2170,7 +2174,7 @@ mod tests {
         for table in [true, false] {
             let places = Arc::new(Mutex::new(Vec::new()));
             let src = Places(Cursor::new(flac(table)), places.clone());
-            let mut t = open_track(Pending { id: 1, src: Box::new(src), ext: Some("flac".into()) }, 44_100, 2).unwrap_or_else(|e| panic!("{e}"));
+            let mut t = open_track(Pending { id: 1, src: Box::new(src), ext: Some("flac".into()), can_fade: Box::new(|| true) }, 44_100, 2).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(t.table.is_some(), table);
             let (mut tries, mut n) = (0, 0);
             // Vers l'avant, vers l'arrière, début et toute fin.
@@ -2200,7 +2204,7 @@ mod tests {
         let mut data = flac(true);
         let last = 46 + 18 * 11 + 8;
         data[last..last + 8].fill(0xFF);
-        let t = open_track(Pending { id: 1, src: Box::new(Cursor::new(data)), ext: Some("flac".into()) }, 44_100, 2).unwrap_or_else(|e| panic!("{e}"));
+        let t = open_track(Pending { id: 1, src: Box::new(Cursor::new(data)), ext: Some("flac".into()), can_fade: Box::new(|| true) }, 44_100, 2).unwrap_or_else(|e| panic!("{e}"));
         assert!(t.table.is_none());
     }
 
@@ -2228,7 +2232,7 @@ mod tests {
     }
 
     fn wav_of(id: i64, src: Box<dyn MediaSource>) -> Track {
-        open_track(Pending { id, src, ext: Some("wav".into()) }, 48_000, 2).unwrap_or_else(|e| panic!("{e}"))
+        open_track(Pending { id, src, ext: Some("wav".into()), can_fade: Box::new(|| true) }, 48_000, 2).unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// Fondu de 10 000 échantillons vers un titre qui n'en a que 2 000 : le sortant est joué en entier.
@@ -2246,6 +2250,25 @@ mod tests {
         }
         assert_eq!(played, 10_000);
         assert!(w.cur.is_none() && w.incoming.is_none());
+    }
+
+    /// Suivant pas encore prêt (ou podcast) : pas de fondu, le titre en cours continue seul ; il commence dès qu'il l'est.
+    #[test]
+    fn the_fade_waits_for_the_next_track() {
+        let (_tx, rx) = mpsc::channel();
+        let (events, _rx_events) = tokio::sync::mpsc::unbounded_channel();
+        let mut w = Worker::new(rx, events, Arc::new(Shared::default()));
+        w.shared.crossfade_ms.store(1_000, Ordering::Relaxed);
+        w.cur = Some(wav_of(1, Box::new(Cursor::new(wav(24_000)))));
+        let ready = Arc::new(AtomicBool::new(false));
+        let can_fade = { let r = ready.clone(); Box::new(move || r.load(Ordering::Relaxed)) };
+        w.next = Some(Pending { id: 2, src: Box::new(Cursor::new(wav(24_000))), ext: Some("wav".into()), can_fade });
+        while w.cur.as_ref().is_some_and(|t| t.delivered < 16_000) {
+            assert!(w.next_block(48_000, 2).is_some_and(|b| !b.is_empty()) && w.incoming.is_none());
+        }
+        ready.store(true, Ordering::Relaxed);
+        w.next_block(48_000, 2);
+        assert!(w.incoming.is_some());
     }
 
     /// Saut refusé par le réseau : l'endroit demandé est gardé pour la relance. Fichier abîmé, ou flux annulé par l'app : non.
@@ -2288,7 +2311,7 @@ mod tests {
                 cut.store(false, Ordering::Relaxed);
                 w.cur = Some(wav_of(7, Box::new(Breaks(Cursor::new(wav(48_000 * 60)), cut.clone(), kind))));
                 cut.store(true, Ordering::Relaxed);
-                w.next = Some(Pending { id: 8, src: Box::new(Cursor::new(wav(10))), ext: Some("wav".into()) });
+                w.next = Some(Pending { id: 8, src: Box::new(Cursor::new(wav(10))), ext: Some("wav".into()), can_fade: Box::new(|| true) });
                 while w.next_block(48_000, 2).is_some() {}
                 assert_eq!((w.cur.is_none(), w.next.is_some()), (true, skip));
             }

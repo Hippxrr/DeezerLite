@@ -38,7 +38,7 @@ async fn run(crossfade_ms: u64) -> Option<(f32, f32)> {
     let eng = Engine::start(tx);
     eng.set_crossfade(crossfade_ms);
     eng.load(1, Box::new(File::open(&a).unwrap()), Some("wav".into()));
-    eng.queue_next(2, Box::new(File::open(&b).unwrap()), Some("wav".into()));
+    eng.queue_next(2, Box::new(File::open(&b).unwrap()), Some("wav".into()), || true);
 
     let (mut t0, mut t2, mut tend) = (None, None, None);
     let deadline = Instant::now() + Duration::from_secs(12);
@@ -102,7 +102,7 @@ async fn a_next_track_cut_before_being_heard_is_not_announced() {
         let eng = Engine::start(tx);
         eng.set_crossfade(crossfade_ms);
         eng.load(1, Box::new(File::open(&a).unwrap()), Some("wav".into()));
-        eng.queue_next(2, Box::new(Cut { file: File::open(&b).unwrap(), left: 40_000 }), Some("wav".into()));
+        eng.queue_next(2, Box::new(Cut { file: File::open(&b).unwrap(), left: 40_000 }), Some("wav".into()), || true);
         let (mut cut, mut ended) = (false, None);
         let deadline = Instant::now() + Duration::from_secs(8);
         while Instant::now() < deadline && ended.is_none() {
@@ -131,7 +131,7 @@ async fn seek_during_crossfade_jumps_in_the_incoming_track() {
     let eng = Engine::start(tx);
     eng.set_crossfade(1500);
     eng.load(1, Box::new(File::open(&a).unwrap()), Some("wav".into()));
-    eng.queue_next(2, Box::new(File::open(&b).unwrap()), Some("wav".into()));
+    eng.queue_next(2, Box::new(File::open(&b).unwrap()), Some("wav".into()), || true);
 
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut started2 = false;

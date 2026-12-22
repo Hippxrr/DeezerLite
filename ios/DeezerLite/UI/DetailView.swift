@@ -150,6 +150,8 @@ struct DetailView: View {
     private var pinCard: Card? {
         guard let d = detail else { return nil }
         switch route {
+        // Comme depuis la Bibliothèque : avant, avec le nombre de titres du moment, qui restait figé sur l'accueil.
+        case .detail("mp3", _, _): return player.mp3MenuCard
         case .detail(let kind, let id, _):
             return Card(kind: kind, id: id, title: d.title, subtitle: d.subtitle, coverUrl: d.coverUrl, owned: d.owned, key: "")
         case .mix(let key, _):
@@ -689,9 +691,11 @@ struct DetailView: View {
         .accessibilityLabel(label)
     }
 
-    /// La page sous forme de carte, pour les favoris (album, artiste).
+    /// La page sous forme de carte, pour les favoris (album, artiste). Sous-titre comme Deezer les donne : le nom de l'artiste,
+    /// ou « Artiste ». Avant, celui de la page (« Album · … », nombre de fans) jusqu'à la relecture de la liste.
     private func favoriteCard(_ d: Detail) -> Card {
-        Card(kind: d.kind, id: d.id, title: d.title, subtitle: d.subtitle, coverUrl: d.coverUrl, owned: false, key: "")
+        let subtitle = d.kind == "artist" ? "Artiste" : d.subtitle.replacingOccurrences(of: "Album · ", with: "")
+        return Card(kind: d.kind, id: d.id, title: d.title, subtitle: subtitle, coverUrl: d.coverUrl, owned: false, key: "")
     }
 
     /// Page d'un artiste, comme dans l'app Deezer : sa photo sur toute la largeur en haut de l'écran, son nom en grand
@@ -777,10 +781,12 @@ struct DetailView: View {
         let removed = d.tracks.enumerated().filter { ids.contains($0.element.id) }
         guard !removed.isEmpty else { return }
         detail?.tracks.removeAll { ids.contains($0.id) }
-        if loads > 0 { gone.formUnion(ids) }
+        // Page relue pendant l'envoi : Deezer peut encore donner ces titres. Avant, ils revenaient.
+        gone.formUnion(ids)
         Task {
-            guard !(await player.removeFromPlaylist(d.id, ids)) else { return }
-            gone.subtract(ids)
+            let accepted = await player.removeFromPlaylist(d.id, ids)
+            if !accepted || loads == 0 { gone.subtract(ids) }
+            guard !accepted else { return }
             if detail?.tracks.contains(where: { ids.contains($0.id) }) == false {
                 for (at, track) in removed { detail?.tracks.insert(track, at: min(at, detail?.tracks.count ?? 0)) }
             }
@@ -852,9 +858,9 @@ private struct DownloadRestButton: View {
     var body: some View {
         // Lus une fois : avant, deux lectures suivies par titre, à chaque avancée d'un téléchargement.
         let (ids, states) = (player.downloadedIds, player.downloadStates)
-        if player.downloadedCollection(kind: detail.kind, id: detail.id) != nil,
-           detail.tracks.contains(where: { !$0.unavailable && !ids.contains($0.id) && states[$0.id] == nil }) {
-            Button { player.download(detail) } label: { Image(systemName: "arrow.down.circle") }
+        let missing = { (t: Track) in !t.unavailable && !ids.contains(t.id) && states[t.id] == nil }
+        if player.downloadedCollection(kind: detail.kind, id: detail.id) != nil, detail.tracks.contains(where: missing) {
+            Button { player.downloadRest(detail.tracks.filter(missing), of: detail) } label: { Image(systemName: "arrow.down.circle") }
                 .accessibilityLabel(tr("Télécharger le reste"))
         }
     }

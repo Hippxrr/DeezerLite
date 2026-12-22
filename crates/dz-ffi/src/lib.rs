@@ -909,6 +909,8 @@ impl Core {
         let start: SharedStart = Arc::default();
         let listener: Arc<dyn Listener> = Arc::from(listener);
         let download_quality = Arc::new(RwLock::new(Quality::Flac));
+        let saved_listener = listener.clone();
+        offline.on_cover_saved(move || saved_listener.on_event(Event::DownloadsChanged));
         let cover_listener = listener.clone();
         let cover_store = offline.clone();
         let cover_api = api.clone();
@@ -1535,9 +1537,13 @@ impl Core {
         Ok(out)
     }
 
-    pub async fn loved(&self) -> Result<Vec<Track>, CoreError> {
+    /// `fresh` : relus chez Deezer (tirer pour actualiser, comme `home`). Avant, la liste gardée 5 min par le cœur revenait.
+    pub async fn loved(&self, fresh: bool) -> Result<Vec<Track>, CoreError> {
         let copies = COPIES_GEN.load(Ordering::Acquire); // voir `forget_account_copies`
         let api = self.api.clone();
+        if fresh {
+            api.forget_loved();
+        }
         let mut list = self.run(async move { api.loved_tracks().await }).await??;
         // Du plus récent au plus ancien, comme sur le bureau.
         list.sort_by_key(|t| std::cmp::Reverse(t.added_at.unwrap_or(0)));
@@ -1547,8 +1553,8 @@ impl Core {
         Ok(out)
     }
 
-    pub async fn loved_detail(&self) -> Result<Detail, CoreError> {
-        match self.loved().await {
+    pub async fn loved_detail(&self, fresh: bool) -> Result<Detail, CoreError> {
+        match self.loved(fresh).await {
             Ok(list) => Ok(Detail {
                 kind: "loved".into(),
                 id: 0,
@@ -1844,7 +1850,7 @@ impl Core {
             release_date: None,
             artists: Vec::new(),
         };
-        remember(&self.known, list);
+        remember(&self.known, list.iter().filter_map(|t| self.offline.saved_info(t.id)).collect()); // voir `saved`
         Some(out)
     }
 
@@ -2132,7 +2138,7 @@ impl Core {
         // dans la file) ; introuvable, le suivant gardé.
         let mut start = None;
         for (i, (id, info)) in ids.iter().zip(known_now).enumerate() {
-            let Some(t) = info.or_else(|| self.offline.local(*id).map(|local| local.info)) else { continue };
+            let Some(t) = info.or_else(|| self.saved(*id)) else { continue };
             if start.is_none() && i >= index as usize {
                 start = Some(tracks.len());
             }
@@ -2143,7 +2149,10 @@ impl Core {
             return Err(failed.map_or(CoreError::UnknownTrack, CoreError::from));
         }
         let start = start.unwrap_or(0);
-        let same_track = target == Some(tracks[start].id);
+        // Titre gardé à sa toute fin (album écouté jusqu'au bout) : il repart du début. Avant, la reprise y sautait et rien ne
+        // jouait : il fallait un 2e appui.
+        let length = tracks[start].duration_s * 1000;
+        let same_track = target == Some(tracks[start].id) && (length == 0 || position_ms + 2_000 < length);
         if !self.still_wanted(play) {
             return Ok(());
         }
@@ -2168,7 +2177,7 @@ impl Core {
     /// sa fiche est redemandée à Deezer si besoin.
     pub async fn play_by_id(&self, id: i64) -> Result<(), CoreError> {
         let play = self.new_play();
-        let known = self.known.lock().ok().and_then(|k| k.get(&id).cloned()).or_else(|| self.offline.local(id).map(|local| local.info));
+        let known = self.known.lock().ok().and_then(|k| k.get(&id).cloned()).or_else(|| self.saved(id));
         let info = match known {
             Some(t) => t,
             None => {
@@ -2522,13 +2531,19 @@ impl Core {
         }
     }
 
-    /// Fiches des titres demandés ; les titres hors ligne sont lus sur le disque hors du verrou du cache.
+    /// Fiche d'un titre téléchargé, avec l'adresse de sa pochette chez Deezer : l'app montre elle-même celle du téléphone
+    /// (`saved_covers`). Avant, le chemin de l'image : grise dans la file une fois le téléchargement supprimé.
+    fn saved(&self, id: i64) -> Option<TrackInfo> {
+        self.offline.saved_info(id).filter(|_| self.offline.contains(id))
+    }
+
     /// Comme `lookup`, sans lire les titres téléchargés sur le disque.
     fn lookup_known(&self, ids: &[i64]) -> Result<Vec<TrackInfo>, CoreError> {
         let known = self.known.lock().map_err(|_| CoreError::Player)?;
         ids.iter().map(|id| known.get(id).cloned()).collect::<Option<Vec<_>>>().ok_or(CoreError::UnknownTrack)
     }
 
+    /// Fiches des titres demandés ; les titres hors ligne sont lus sur le disque hors du verrou du cache.
     fn lookup(&self, ids: &[i64]) -> Result<Vec<TrackInfo>, CoreError> {
         let cached: Vec<Option<TrackInfo>> = {
             let known = self.known.lock().map_err(|_| CoreError::Player)?;
@@ -2536,7 +2551,7 @@ impl Core {
         };
         ids.iter()
             .zip(cached)
-            .map(|(id, info)| info.or_else(|| self.offline.local(*id).map(|local| local.info)))
+            .map(|(id, info)| info.or_else(|| self.saved(*id)))
             .collect::<Option<Vec<_>>>()
             .ok_or(CoreError::UnknownTrack)
     }

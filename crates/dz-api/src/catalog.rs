@@ -1074,6 +1074,13 @@ impl DeezerClient {
         Ok(v)
     }
 
+    /// Liste des titres aimés relue chez Deezer au prochain appel (tirer pour actualiser).
+    pub fn forget_loved(&self) {
+        if let Ok(mut g) = self.loved_cache.lock() {
+            *g = None;
+        }
+    }
+
     /// Titres aimés (= la playlist « Titres aimés »), du plus récemment ajouté au plus ancien.
     ///
     /// Les détails sont demandés par lots de 100, **en parallèle** (785 titres : ~1,3 s en série,
@@ -1166,9 +1173,7 @@ impl DeezerClient {
 
     fn invalidate_loved(&self) {
         self.loved_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if let Ok(mut g) = self.loved_cache.lock() {
-            *g = None;
-        }
+        self.forget_loved();
     }
 
     /// `song.getFavoriteIds` puis détails par lots ; s'ils ne donnent rien, onglet du profil. Le booléen : liste sûrement complète
@@ -1482,12 +1487,14 @@ impl DeezerClient {
                 };
                 // Plus de 500 sorties (compositeurs classiques) : la suite aussi. Avant, elles s'arrêtaient là, sans le dire.
                 if raw.len() >= 500 {
-                    let total = disco.as_ref().map_or(0, |v| vn(v, "total") as usize);
-                    collect_pages(&mut raw, total, 5_000, |start| {
-                        let body = json!({ "art_id": sid.clone(), "discography_mode": "all", "nb": 500, "nb_songs": 0, "start": start });
-                        async move { self.gw::<Value>("album.getDiscography", &body).await.ok().map(|v| rows(&v)) }.boxed()
-                    })
-                    .await;
+                    use futures_util::{stream, StreamExt};
+                    // 4 pages à la fois. Avant, l'une après l'autre : la page de l'artiste s'ouvrait bien plus lentement.
+                    let total = disco.as_ref().map(|v| vn(v, "total") as usize).ok().filter(|&t| t > 0).unwrap_or(5_000).min(5_000);
+                    let pages = stream::iter((raw.len()..total).step_by(500)).map(|start| {
+                        let body = json!({ "art_id": sid, "discography_mode": "all", "nb": 500, "nb_songs": 0, "start": start });
+                        async move { self.gw::<Value>("album.getDiscography", &body).await.map(|v| rows(&v)).unwrap_or_default() }
+                    });
+                    raw.extend(pages.buffered(4).collect::<Vec<_>>().await.into_iter().flatten());
                 }
                 // Ses sorties d'un côté, les albums d'autres artistes où il est en featuring de l'autre ; les
                 // compilations d'autres artistes (« Hits 2024 »…) ne sont plus mélangées à sa discographie.

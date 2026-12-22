@@ -23,8 +23,8 @@ targets:
       properties:
         # Nom affiché sous l'icône et dans Réglages > Stockage ; le fichier reste DeezerLite (PRODUCT_NAME).
         CFBundleDisplayName: Deezer
-        # Langues de l'app (textes traduits par `tr`, pas par des fichiers .lproj). Sans cette clé, iOS la croyait en anglais
-        # seulement : ses propres textes (« Coller », « Annuler »…) suivent maintenant la langue de l'iPhone.
+        # Langues de l'app (textes traduits par `tr` ; les .lproj ne servent qu'aux demandes d'accès d'iOS). Sans cette clé, iOS
+        # la croyait en anglais seulement : ses propres textes (« Coller », « Annuler »…) suivent maintenant la langue de l'iPhone.
         CFBundleLocalizations: [fr, en, es]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)

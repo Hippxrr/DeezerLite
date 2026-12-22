@@ -1778,9 +1778,11 @@ impl Actor {
                 if self.prefetched == Some(id) || self.queue.get(self.index) != Some(&id) {
                     self.recover_at = None;
                 }
-                // Retiré de la file (ou file remplacée) alors que le moteur l'enchaînait déjà : le vrai suivant part tout de suite.
-                // Avant, il jouait en entier, sous le nom du titre d'avant.
-                if id != LOCAL_ID && !self.queue.is_empty() && !self.queue.contains(&id) {
+                // Plus le suivant de la file (retiré, « Lire ensuite », aléatoire…) alors que le moteur l'enchaînait déjà : le vrai
+                // suivant part tout de suite. Avant, il jouait en entier, et la file sautait les titres placés avant lui.
+                let next = self.next_index().and_then(|i| self.queue.get(i)).copied();
+                let expected = [self.prefetched, self.queue.get(self.index).copied(), next].contains(&Some(id));
+                if id != LOCAL_ID && !self.queue.is_empty() && !(expected && self.queue.contains(&id)) {
                     if self.next_index().is_none() {
                         self.engine.stop();
                         self.cancel_streams();
@@ -1824,7 +1826,8 @@ impl Actor {
             EngineEvent::Finished { .. } if self.recover_at.is_some() => {} // fin factice due à la coupure
             // Fin de l'ancien titre, arrivée pendant le chargement de celui demandé : la file est déjà la nouvelle. Avant, elle
             // avançait d'un cran, et le 2e titre de l'album touché partait à la place du 1er.
-            EngineEvent::Finished { id } if self.loading.is_some_and(|l| l != id) => {}
+            // Même titre redemandé juste avant sa fin : pareil (le départ du nouveau remet `loading` à zéro avant sa propre fin).
+            EngineEvent::Finished { .. } if self.loading.is_some() => {}
             EngineEvent::Finished { .. } => {
                 // Préchargement raté (ou fin de file) : on tente quand même d'enchaîner.
                 if let Some(i) = self.next_index() {
@@ -1941,6 +1944,12 @@ impl Actor {
         if self.prefetched == Some(next) {
             return;
         }
+        // Titre en cours pas encore entièrement reçu : tout le débit lui reste. Avant, sur un réseau tout juste assez rapide,
+        // le suivant en prenait la moitié et la fin du titre était hachée.
+        let now = self.queue.get(self.index).copied();
+        if self.streams.iter().any(|(s, c)| Some(*s) == now && !c.received()) {
+            return;
+        }
         self.prefetched = Some(next); // même en cas d'échec : pas de boucle de retry
         self.prefetched_idx = Some(next_i);
         match self.resolve(next).await {
@@ -1956,8 +1965,11 @@ impl Actor {
                     }
                     keep
                 });
+                // Pas de fondu avec un podcast : reprendre l'épisode à sa position coupait la fin du titre, les voix se mêlaient.
+                let talk = dz_api::is_episode(next) || current.is_some_and(dz_api::is_episode);
+                let first = r.cancel.clone();
                 self.streams.extend(r.cancel.map(|c| (next, c)));
-                self.engine.queue_next(next, r.src, r.ext);
+                self.engine.queue_next(next, r.src, r.ext, move || !talk && first.as_ref().is_none_or(StreamCancel::started));
                 // Fiche complète (artistes) du titre suivant : demandée maintenant, pendant
                 // son téléchargement, plutôt qu'au changement de titre. Les échanges réseau sont regroupés, la radio se
                 // réveille moins souvent.
@@ -2117,6 +2129,32 @@ mod tests {
         a.loading = None;
         a.on_engine(EngineEvent::TrackStarted { id: -9 }).await;
         assert!(matches!(rx.try_recv(), Ok(CoreEvent::Stopped)));
+    }
+
+    /// File modifiée pendant que le moteur enchaînait déjà l'ancien suivant : le titre ajouté part, rien n'est sauté.
+    #[tokio::test]
+    async fn a_track_added_as_the_next_one_starts_is_not_skipped() {
+        let mut a = actor(vec![-1, -2, -3], 0);
+        (a.prefetched, a.prefetched_idx) = (Some(-2), Some(1));
+        a.on_cmd(PlayerCmd::QueueAdd { tracks: vec![track(-9)], next: true }).await;
+        a.on_engine(EngineEvent::TrackStarted { id: -2 }).await;
+        assert_eq!((a.queue[a.index], a.index), (-9, 1));
+        // Suivant normal, préparé ou non : la file avance d'un cran.
+        let mut a = actor(vec![-1, -2, -3], 0);
+        a.on_engine(EngineEvent::TrackStarted { id: -2 }).await;
+        assert_eq!(a.index, 1);
+    }
+
+    /// Titre touché de nouveau juste avant sa fin : la fin de l'ancienne lecture ne fait pas avancer la file.
+    #[tokio::test]
+    async fn the_same_track_asked_again_as_it_ends_is_not_skipped() {
+        let mut a = actor(vec![-1, -2], 0);
+        a.loading = Some(-1);
+        a.on_engine(EngineEvent::Finished { id: -1 }).await;
+        assert_eq!(a.index, 0);
+        a.on_engine(EngineEvent::TrackStarted { id: -1 }).await;
+        a.on_engine(EngineEvent::Finished { id: -1 }).await;
+        assert_eq!(a.index, 1);
     }
 
     /// Même titre deux fois de suite, réseau coupé : lecture retente à chaque appui.

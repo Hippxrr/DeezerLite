@@ -613,6 +613,7 @@ private struct HistoryList: View {
     private func open(_ entry: HistoryEntry) {
         switch entry.kind {
         case .query:
+            player.remember(entry) // remonte en tête, comme les titres et les pages
             search(entry.query ?? "")
         case .track:
             player.remember(entry)
