@@ -138,15 +138,16 @@ impl DeezerClient {
 /// du son (après l'étiquette ID3). Un M4A, un WAV ou une image ne passent pas : envoyés sous le nom « .mp3 », ils
 /// donnaient un titre cassé chez Deezer.
 pub fn is_mp3(mp3: &[u8]) -> bool {
-    let start = id3_len(mp3).min(mp3.len());
+    let start = audio_start(mp3);
     let end = mp3.len().min(start + 64 * 1024);
     (start..end.saturating_sub(3)).any(|at| frame_at(mp3, at, None).is_some())
 }
 
 /// MP3 prêt à envoyer : titre, artiste, album et pochette (JPEG ou PNG) écrits dans son étiquette ID3 (v2.3, lue partout),
-/// à la place de celle d'origine. Le son n'est pas touché.
+/// à la place de toutes celles d'origine. Le son n'est pas touché.
 pub fn tag_mp3(mp3: &[u8], title: &str, artist: &str, album: &str, cover: Option<&[u8]>) -> Vec<u8> {
-    let audio = &mp3[id3_len(mp3).min(mp3.len())..];
+    let start = audio_start(mp3);
+    let audio = &mp3[start..start + audio_len(&mp3[start..])];
     let mut frames = Vec::new();
     for (id, text) in [(b"TIT2", title), (b"TPE1", artist), (b"TALB", album)] {
         if text.is_empty() {
@@ -190,6 +191,34 @@ fn id3_len(mp3: &[u8]) -> usize {
     let size = mp3[6..10].iter().fold(0usize, |acc, b| (acc << 7) | (*b as usize & 0x7F));
     let footer = if mp3[5] & 0x10 != 0 { 10 } else { 0 };
     10 + size + footer
+}
+
+/// Début du son : après toutes les étiquettes ID3v2 du début. Avant, seule la première était retirée : la suivante (fichier déjà
+/// étiqueté par deux logiciels) gardait l'ancien nom et l'ancienne pochette dans le fichier envoyé.
+fn audio_start(mp3: &[u8]) -> usize {
+    let mut at = 0;
+    loop {
+        match id3_len(&mp3[at..]) {
+            0 => return at,
+            n => at = (at + n).min(mp3.len()),
+        }
+    }
+}
+
+/// Longueur du son, sans les étiquettes de fin : ID3v1 (128 octets) et APEv2, qui gardaient elles aussi l'ancien nom et
+/// l'ancienne pochette.
+fn audio_len(audio: &[u8]) -> usize {
+    let mut end = audio.len();
+    if end >= 128 && audio[end - 128..].starts_with(b"TAG") {
+        end -= 128;
+    }
+    if let Some(foot) = end.checked_sub(32).map(|at| &audio[at..end]).filter(|f| f.starts_with(b"APETAGEX")) {
+        let word = |at: usize| u32::from_le_bytes([foot[at], foot[at + 1], foot[at + 2], foot[at + 3]]);
+        // La taille compte la fin de l'étiquette, pas son en-tête facultatif (32 octets).
+        let size = word(12) as usize + if word(20) >> 31 == 1 { 32 } else { 0 };
+        end = end.checked_sub(size.max(32)).unwrap_or(end);
+    }
+    end
 }
 
 /// Titre, artiste et album lus dans l'étiquette ID3v2 d'un MP3 (pour préremplir la fenêtre d'import), s'il y en a une.
@@ -377,7 +406,7 @@ fn frame_at(data: &[u8], at: usize, kind: Option<u16>) -> Option<MpegFrame> {
 /// trame, ni étiquette (ID3, APE), ni en-tête Xing / Info (il donnerait l'ancienne durée) ne reste. `None` si le fichier
 /// n'a pas de son MPEG lisible ou si rien ne reste.
 pub fn cut_mp3(mp3: &[u8], start_ms: u64, end_ms: Option<u64>) -> Option<Vec<u8>> {
-    let mut at = id3_len(mp3).min(mp3.len());
+    let mut at = audio_start(mp3);
     // Première vraie trame (des octets parasites peuvent précéder).
     let first = loop {
         if at + 4 > mp3.len() {
@@ -552,6 +581,36 @@ mod tests {
         let full = tag_mp3(b"son", "Titre", "", "", Some(jpeg));
         (0..full.len()).for_each(|n| { read_mp3_cover(&full[..n]); });
         assert!(read_mp3_cover(b"\xFF\xFBson").is_none());
+    }
+
+    /// Fichier étiqueté par plusieurs logiciels : aucune ancienne étiquette ne part, ni au début ni à la fin, et le son est entier.
+    #[test]
+    fn every_old_tag_is_removed_and_the_sound_is_kept() {
+        let sound: Vec<u8> = (0..20u8).flat_map(|n| { let mut f = vec![n; 417]; f[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0]); f }).collect();
+        let ape = |header: bool| {
+            let mark = |head: bool| {
+                let flags = (u32::from(header) << 31) | (u32::from(head) << 29);
+                [b"APETAGEX".as_slice(), &2000u32.to_le_bytes(), &42u32.to_le_bytes(), &1u32.to_le_bytes(), &flags.to_le_bytes(), &[0; 8]].concat()
+            };
+            [if header { mark(true) } else { vec![] }, b"Vieux nom.".to_vec(), mark(false)].concat()
+        };
+        let v1 = [b"TAG".as_slice(), &[b'v'; 125]].concat();
+        let twice = tag_mp3(b"", "Un", "", "", None).into_iter().chain(tag_mp3(b"", "Deux", "", "", None)).collect::<Vec<u8>>();
+        for tail in [vec![], v1.clone(), ape(false), ape(true), [ape(true), v1].concat()] {
+            let file = [twice.as_slice(), &sound, &tail].concat();
+            assert!(is_mp3(&file));
+            let out = tag_mp3(&file, "Neuf", "", "", None);
+            assert!(out.ends_with(&sound), "son entier, rien derrière");
+            assert_eq!(out.windows(3).filter(|w| w == b"ID3").count(), 1);
+            assert_eq!(read_mp3_tags(&out).0.as_deref(), Some("Neuf"));
+            assert_eq!(cut_mp3(&file, 0, None).unwrap().len(), sound.len() + 417, "coupe : son et nouvel en-tête");
+        }
+        // Tailles fausses : rien n'est coupé dans le son, aucun plantage.
+        let mut broken = [sound.as_slice(), &ape(false)].concat();
+        let size = broken.len() - 20;
+        broken[size..size + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(tag_mp3(&broken, "Neuf", "", "", None).ends_with(&broken));
+        assert_eq!(audio_start(b"ID3\x03\0\0\x7F\x7F\x7F\x7F"), 10);
     }
 
     #[test]

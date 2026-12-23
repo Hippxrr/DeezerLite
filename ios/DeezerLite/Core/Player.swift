@@ -3540,11 +3540,16 @@ final class Player {
     /// Fichier choisi : nom et artiste lus dans le fichier pour préremplir la fenêtre.
     /// `url` : copie du fichier faite pour l'app ; la fenêtre la garde (lue à l'envoi) et la supprime en se fermant.
     func importMp3(from url: URL) async {
-        // Seul le début est lu ici (nom, artiste, album, pochette), hors du fil principal.
+        // Seul le début est lu ici (nom, artiste, album, pochette), hors du fil principal. Copie d'iOS pas encore prête :
+        // attendue 2 s au plus. Avant, « Fichier illisible » tout de suite, alors qu'un nouvel essai marchait.
         let head: Data? = await Task.detached(priority: .userInitiated) {
-            guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-            defer { try? handle.close() }
-            return try? handle.read(upToCount: 4 << 20)
+            for wait in [0, 200, 300, 500, 1000] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                guard let handle = try? FileHandle(forReadingFrom: url) else { continue }
+                defer { try? handle.close() }
+                if let head = try? handle.read(upToCount: 4 << 20), !head.isEmpty { return head }
+            }
+            return nil
         }.value
         guard let head, !head.isEmpty else {
             try? FileManager.default.removeItem(at: url)
@@ -3574,13 +3579,25 @@ final class Player {
             if let url = edit.file {
                 // Affiché pendant tout l'envoi (jusqu'à 5 min) ; le résultat le remplace.
                 showToast(tr("Envoi du MP3…"), seconds: 300)
-                // Lu seulement maintenant, hors du fil principal.
-                guard let file = await Task.detached(priority: .userInitiated, operation: { try? Data(contentsOf: url, options: .alwaysMapped) }).value else {
-                    showToast(tr("Fichier illisible."), seconds: 4)
+                // App quittée pendant l'envoi : iOS laisse un moment pour le finir. Avant, il était coupé.
+                let sent = BackgroundDownloadManager.shared.keepAwake("mp3-upload")
+                defer { sent() }
+                // Lu seulement maintenant, hors du fil principal. Échec : la raison donnée par iOS est affichée avec.
+                let file: Data
+                do {
+                    file = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url, options: .mappedIfSafe) }.value
+                } catch {
+                    showToast(tr("Fichier illisible.") + " " + error.localizedDescription, seconds: 6)
                     return false
                 }
-                _ = try await core.personalUpload(fileName: edit.fileName, mp3: file, title: title, artist: artist, album: album, cover: cover,
+                let id = try await core.personalUpload(fileName: edit.fileName, mp3: file, title: title, artist: artist, album: album, cover: cover,
                                                   startMs: cut?.start ?? 0, endMs: cut?.end ?? 0)
+                // Pochette gardée aussi sur ce téléphone : elle s'affiche tout de suite, même si Deezer ne la reprend pas. Avant, le
+                // titre restait alors sans pochette.
+                let picture = edit.picture
+                if id < 0, let image = await Task.detached(priority: .userInitiated, operation: { cover ?? picture?.jpegData(compressionQuality: 0.9) }).value {
+                    _ = await saveCustomCover(image, key: "mp3\(id)")
+                }
                 showToast(tr("« %@ » importé", title))
                 refreshMp3s(again: true)
             } else if let track = edit.track {
@@ -3600,12 +3617,11 @@ final class Player {
                     CustomCovers.store(customCovers)
                     CustomCovers.remove(key: key)
                 }
-                if let cover {
-                    let key = "mp3\(track.id)"
-                    if let url = await Task.detached(priority: .userInitiated, operation: { CustomCovers.save(cover, key: key) }).value {
-                        customCovers[key] = url
-                        CustomCovers.store(customCovers)
-                    }
+                // Pas enregistrée (stockage plein…) : dit, et la fenêtre reste ouverte. Avant, « pochette changée » s'affichait quand même.
+                if let cover, !(await saveCustomCover(cover, key: "mp3\(track.id)")) {
+                    showToast(tr("Pochette impossible à enregistrer : le stockage est peut-être plein."), seconds: 4)
+                    refreshMp3s()
+                    return false
                 }
                 showToast(cover != nil ? tr("MP3 modifié · pochette changée sur ce téléphone seulement") : tr("MP3 modifié"), seconds: cover != nil ? 3 : 2)
                 refreshMp3s()

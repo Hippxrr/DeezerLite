@@ -725,7 +725,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
 
     /// Demande à iOS de laisser l'app finir une étape si elle passe en arrière-plan à ce moment-là ; l'action rendue dit que
     /// c'est fait. Temps écoulé avant : rendu tout de suite, sinon iOS tue l'app.
-    private func keepAwake(_ name: String) -> @MainActor () -> Void {
+    func keepAwake(_ name: String) -> @MainActor () -> Void {
         final class Ticket { var id = UIBackgroundTaskIdentifier.invalid }
         let ticket = Ticket()
         let done: @MainActor () -> Void = {

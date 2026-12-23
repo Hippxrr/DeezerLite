@@ -23,10 +23,28 @@ struct Mp3FilePicker: UIViewControllerRepresentable {
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
         let onPick: (URL) -> Void
+        /// Un seul fichier par ouverture : deux appuis rapides l'annoncent parfois deux fois.
+        private var taken = false
         init(onPick: @escaping (URL) -> Void) { self.onPick = onPick }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            if let url = urls.first { onPick(url) }
+            guard !taken, let url = urls.first else { return }
+            taken = true
+            onPick(Self.keep(url) ?? url)
+        }
+
+        /// Copie faite par iOS, rangée tout de suite dans un dossier à elle. Restée dans le dossier d'arrivée d'iOS, elle pouvait
+        /// être remplacée ou effacée avant l'envoi (deux appuis sur le fichier relancent la copie au même endroit).
+        private static func keep(_ url: URL) -> URL? {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let own = folder.appendingPathComponent(url.lastPathComponent)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try FileManager.default.moveItem(at: url, to: own)
+                return own
+            } catch {
+                return nil
+            }
         }
     }
 }
@@ -61,6 +79,8 @@ struct Mp3EditView: View {
     @State private var cover: Data?
     @State private var preview: UIImage?
     @State private var photo: PhotosPickerItem?
+    /// Photo en cours de lecture (elle peut venir d'iCloud) : pas d'envoi avant. Avant, le MP3 partait sans elle.
+    @State private var loadingPhoto: PhotosPickerItem?
     @State private var crop: CropRequest?
     @State private var sending = false
     /// « Pochette d'origine » choisie : la pochette mise sur ce téléphone est retirée à l'enregistrement.
@@ -119,6 +139,10 @@ struct Mp3EditView: View {
                         PhotosPicker(selection: $photo, matching: .images) {
                             Text(edit.track == nil ? tr("Choisir la pochette…") : tr("Pochette sur ce téléphone…"))
                         }
+                        if loadingPhoto != nil {
+                            Spacer(minLength: 0)
+                            ProgressView()
+                        }
                     }
                     if let track = edit.track, cover != nil || (!resetCover && player.mp3Cover(track) != nil) {
                         Button(tr("Pochette d'origine")) {
@@ -157,14 +181,10 @@ struct Mp3EditView: View {
                             TrimScale(length: length).frame(height: 14)
                         }
                         .padding(.horizontal, 6)
-                        // Réglage fin, au dixième de seconde (avant, seulement au doigt : sur un long fichier, une barre de la
-                        // piste fait plusieurs secondes).
-                        Stepper(value: $from, in: 0...max(0, to - 1), step: 0.1) {
-                            LabeledContent(tr("Début"), value: Self.time(from))
-                        }
-                        Stepper(value: $to, in: min(length, from + 1)...length, step: 0.1) {
-                            LabeledContent(tr("Fin"), value: Self.time(to))
-                        }
+                        // Réglage fin : temps écrit au clavier, ou au dixième de seconde avec − et + (avant, seulement au doigt : sur
+                        // un long fichier, une barre de la piste fait plusieurs secondes).
+                        CutTimeRow(label: tr("Début"), value: $from, range: 0...max(0, to - 1))
+                        CutTimeRow(label: tr("Fin"), value: $to, range: min(length, from + 1)...length)
                         Button {
                             if listening == nil { listen(at: from) } else { stopListening() }
                         } label: {
@@ -173,7 +193,7 @@ struct Mp3EditView: View {
                     } header: {
                         Text(tr("Couper"))
                     } footer: {
-                        Text(tr("Lâche une poignée pour écouter à cet endroit. Touche la piste ou glisse dessus pour placer le trait de lecture."))
+                        Text(tr("Glisse lentement pour être précis, ou touche un temps pour l'écrire. Lâche une poignée pour écouter à cet endroit. Touche la piste ou glisse dessus pour placer le trait de lecture."))
                     }
                     // Au moins 1 s gardée.
                     .onChange(of: from) { _, v in if v > to - 1 { from = max(0, to - 1) } }
@@ -208,16 +228,20 @@ struct Mp3EditView: View {
                             }
                         }
                     }
-                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sending)
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sending || loadingPhoto != nil)
                 }
             }
         }
         .onChange(of: photo) { _, item in
             guard let item else { return }
             photo = nil
+            loadingPhoto = item
             Task {
-                guard let data = try? await item.loadTransferable(type: Data.self) else { return }
-                let image = await Task.detached(priority: .userInitiated) { CoverCropView.load(data) }.value
+                // Photo introuvable (iCloud sans réseau…) : dit. Avant, il ne se passait rien.
+                let data = try? await item.loadTransferable(type: Data.self)
+                let image = await Task.detached(priority: .userInitiated) { data.flatMap { CoverCropView.load($0) } }.value
+                guard loadingPhoto == item else { return } // une autre choisie entre-temps
+                loadingPhoto = nil
                 guard let image else { player.showToast(tr("Image illisible : choisis une autre photo."), seconds: 4); return }
                 crop = CropRequest(image: image)
             }
@@ -279,8 +303,16 @@ extension Mp3EditView {
     }
 
     static func time(_ seconds: Double) -> String {
-        let s = max(seconds, 0)
-        return String(format: "%d:%04.1f", Int(s) / 60, s.truncatingRemainder(dividingBy: 60))
+        let t = Int((max(seconds, 0) * 10).rounded()) // dixièmes : 59,96 s s'affiche « 1:00.0 », pas « 0:60.0 »
+        return String(format: "%d:%02d.%d", t / 600, t / 10 % 60, t % 10)
+    }
+
+    /// Temps écrit au clavier : « 1:23.4 », « 1:23,4 », « 83 » (secondes) ou « 1:02:03 » ; `nil` si ce n'en est pas un.
+    static func seconds(_ text: String) -> Double? {
+        let parts = text.replacingOccurrences(of: ",", with: ".").split(separator: ":", omittingEmptySubsequences: false)
+            .map { Double($0.trimmingCharacters(in: .whitespaces)) ?? -1 }
+        guard parts.count <= 3, parts.allSatisfy({ $0 >= 0 && $0.isFinite }) else { return nil }
+        return parts.reduce(0) { $0 * 60 + $1 }
     }
 
     /// Durée et forme d'onde du fichier choisi (import seulement).
@@ -372,6 +404,51 @@ struct ListenRun {
     let to: Double
 }
 
+/// Début ou fin de la coupe : temps à écrire au clavier, et − / + d'un dixième de seconde.
+private struct CutTimeRow: View {
+    let label: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(label)
+            Spacer(minLength: 0)
+            TextField(label, text: $text)
+                .keyboardType(.numbersAndPunctuation) // le pavé numérique n'a pas les deux-points
+                .submitLabel(.done)
+                .autocorrectionDisabled()
+                .multilineTextAlignment(.center)
+                .monospacedDigit()
+                .focused($focused)
+                .padding(.vertical, 6)
+                .frame(width: 92)
+                .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            Stepper(label, value: $value, in: range, step: 0.1).labelsHidden()
+        }
+        // Pris à chaque touche : « Importer » appuyé clavier encore ouvert envoie bien ce qui est écrit. Pas quand le texte vient
+        // de la valeur elle-même : elle serait arrondie, et un glissement très lent n'avancerait plus.
+        .onChange(of: text) { if focused, text != Mp3EditView.time(value), let typed { value = typed } }
+        // Changé ailleurs (poignée, − / +) : le texte suit. Pas pendant la frappe, sinon il serait réécrit sous les doigts.
+        .onChange(of: value, initial: true) { if !focused || typed != value { text = Mp3EditView.time(value) } }
+        .onChange(of: focused) { _, on in
+            if on {
+                // Tout sélectionné : on écrit le nouveau temps sans effacer l'ancien.
+                Task { UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil) }
+            } else {
+                text = Mp3EditView.time(value)
+            }
+        }
+    }
+
+    /// Temps écrit, ramené dans la partie possible.
+    private var typed: Double? {
+        Mp3EditView.seconds(text).map { min(max($0, range.lowerBound), range.upperBound) }
+    }
+}
+
 /// Repères de temps sous la piste (0:00, 0:30, 1:00…), six au plus : on voit où tombe chaque passage du fichier.
 private struct TrimScale: View {
     let length: Double
@@ -413,7 +490,7 @@ private struct PlayLine: View {
 
 /// Découpe façon iPhone : barres de la forme d'onde, partie gardée encadrée et teintée entre deux poignées (début et fin,
 /// au moins 1 s d'écart), trait à la position de l'écoute. Un appui dans le cadre écoute à partir de là ; glissé sur la
-/// piste, le trait suit le doigt et l'écoute reprend de là au lâcher.
+/// piste, le trait suit le doigt (plus finement s'il va lentement) et l'écoute reprend de là au lâcher.
 struct TrimBar: View {
     static let bars = 60
     let peaks: [Float]
@@ -428,8 +505,8 @@ struct TrimBar: View {
     /// Poignée lâchée (`true` : celle du début).
     let onRelease: (Bool) -> Void
     let onTap: (Double) -> Void
-    /// Valeur de la poignée au début du glissement : elle suit le déplacement du doigt, sans sauter sous lui au toucher.
-    @State private var dragStart: Double?
+    /// Dernière position du doigt pendant un glissement (voir `step`).
+    @State private var lastX: CGFloat?
     /// Doigt posé sur une poignée : revient à `false` même si iOS interrompt le geste (sans `onEnded`).
     @GestureState private var holdingStart = false
     @GestureState private var holdingEnd = false
@@ -481,30 +558,36 @@ struct TrimBar: View {
                     // Prioritaire, comme les poignées : le défilement de la fenêtre ne prend pas le geste.
                     .highPriorityGesture(DragGesture(minimumDistance: 4, coordinateSpace: .named("trim"))
                         .updating($holdingLine) { _, state, _ in state = true }
-                        .onChanged { v in scrub = kept(v.location.x) }
+                        .onChanged { v in
+                            // Posé sous le doigt, puis déplacé comme les poignées.
+                            let moved = step(v, w)
+                            scrub = min(max((scrub ?? kept(v.location.x)) + moved, from), max(from, to - 0.1))
+                        }
                         .onEnded { v in
+                            let at = scrub ?? kept(v.location.x)
                             scrub = nil
-                            onTap(kept(v.location.x))
+                            lastX = nil
+                            onTap(at)
                         })
                 handle(start: true, h: h)
                     .position(x: x(from), y: h / 2)
                     // Prioritaire : le défilement de la fenêtre ne prend pas le geste.
                     .highPriorityGesture(DragGesture(minimumDistance: 0)
                         .updating($holdingStart) { _, state, _ in state = true }
-                        .onChanged { v in
-                            let start = begin(from)
-                            from = min(max(0, start + Double(v.translation.width / max(w, 1)) * length), to - 1)
-                        }
-                        .onEnded { _ in onRelease(true) })
+                        .onChanged { v in from = min(max(0, from + step(v, w)), to - 1) }
+                        .onEnded { _ in
+                            lastX = nil
+                            onRelease(true)
+                        })
                 handle(start: false, h: h)
                     .position(x: x(to), y: h / 2)
                     .highPriorityGesture(DragGesture(minimumDistance: 0)
                         .updating($holdingEnd) { _, state, _ in state = true }
-                        .onChanged { v in
-                            let start = begin(to)
-                            to = max(min(length, start + Double(v.translation.width / max(w, 1)) * length), from + 1)
-                        }
-                        .onEnded { _ in onRelease(false) })
+                        .onChanged { v in to = max(min(length, to + step(v, w)), from + 1) }
+                        .onEnded { _ in
+                            lastX = nil
+                            onRelease(false)
+                        })
             }
             .coordinateSpace(.named("trim"))
             .contentShape(Rectangle())
@@ -512,20 +595,27 @@ struct TrimBar: View {
             .onChange(of: holdingStart) { _, on in grab(on ? true : nil) }
             .onChange(of: holdingEnd) { _, on in grab(on ? false : nil) }
             // Geste interrompu par iOS (sans `onEnded`) : le trait n'y reste pas accroché.
-            .onChange(of: holdingLine) { _, on in if !on { scrub = nil } }
+            .onChange(of: holdingLine) { _, on in
+                if !on {
+                    scrub = nil
+                    lastX = nil
+                }
+            }
         }
     }
 
     private func grab(_ handle: Bool?) {
         grabbed = handle
-        if handle == nil { dragStart = nil }
+        if handle == nil { lastX = nil }
     }
 
-    /// Début d'un glissement : retient la valeur de départ (une seule fois par geste).
-    private func begin(_ value: Double) -> Double {
-        if let dragStart { return dragStart }
-        dragStart = value
-        return value
+    /// Temps parcouru depuis le dernier appel, selon la vitesse du doigt : rapide, il est suivi exactement ; lent, jusqu'à 10 fois
+    /// plus fin. Avant, toujours suivi exactement : sur un titre de 3 min, un point d'écran faisait une demi-seconde.
+    private func step(_ v: DragGesture.Value, _ width: CGFloat) -> Double {
+        let dx = v.translation.width - (lastX ?? v.translation.width)
+        lastX = v.translation.width
+        let fast = min(max((abs(v.velocity.width) - 20) / 200, 0), 1)
+        return Double(dx / max(width, 1) * (0.1 + 0.9 * fast)) * length
     }
 
     private func handle(start: Bool, h: CGFloat) -> some View {

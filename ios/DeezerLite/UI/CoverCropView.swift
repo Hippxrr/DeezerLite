@@ -83,7 +83,7 @@ struct CoverCropView: View {
     }
 
     /// Photo lue à 2000 px au plus (une photo de 48 Mpx décodée en entier prendrait des centaines de Mo).
-    static func load(_ data: Data) -> UIImage? {
+    nonisolated static func load(_ data: Data) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
