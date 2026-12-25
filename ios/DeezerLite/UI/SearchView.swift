@@ -64,6 +64,8 @@ struct SearchView: View {
     /// Recherche en attente pendant la frappe (remplacée à chaque lettre).
     @State private var pending: Task<Void, Never>?
     @State private var failed = false
+    /// Pourquoi la recherche a échoué.
+    @State private var why = ""
     /// Dernières recherches (10 min) : une lettre effacée ou une recherche de l'historique s'affiche tout de suite, sans rien
     /// redemander à Deezer.
     @State private var kept: [String: (at: Date, found: SearchResults)] = [:]
@@ -75,6 +77,8 @@ struct SearchView: View {
     /// Baisser le clavier en glissant ne la ferme pas, comme la recherche d'iOS. Avant, le titre revenait pendant que le doigt
     /// glissait encore la page : la liste sautait vers le bas puis remontait.
     @State private var active = false
+    /// Cherche dans la Bibliothèque (téléchargements compris) au lieu de Deezer, choisi sous le champ, comme dans Musique d'Apple.
+    @State private var inLibrary = false
     /// Change à chaque nouvel appui sur l'onglet Recherche déjà ouvert : ouvre le clavier.
     var focusRequest = 0
 
@@ -134,6 +138,7 @@ struct SearchView: View {
                 query = ""
                 typing = false
                 active = false
+                inLibrary = false
             }
             .lineLimit(1)
             .fixedSize()
@@ -144,11 +149,20 @@ struct SearchView: View {
             .allowsHitTesting(active)
             .accessibilityHidden(!active)
         }
+            if active { scopePicker.transition(.opacity) }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         // Fond de la page : ce qui défile passe dessous sans se mêler au champ.
         .background(Theme.background.ignoresSafeArea(edges: .top))
+    }
+
+    private var scopePicker: some View {
+        Picker(tr("Recherche"), selection: Binding(get: { inLibrary }, set: { inLibrary = $0; run(after: .zero) })) {
+            Text("Deezer").tag(false)
+            Text(tr("Bibliothèque")).tag(true)
+        }
+        .pickerStyle(.segmented)
     }
 
     var body: some View {
@@ -190,9 +204,11 @@ struct SearchView: View {
                         tapped = $0
                         query = $0
                     }
+                } else if inLibrary {
+                    EmptyView()
                 } else if failed {
                     VStack(spacing: 12) {
-                        Label(tr("Recherche impossible pour l'instant. Vérifie ta connexion."), systemImage: "wifi.exclamationmark")
+                        Label(tr("Recherche impossible : %@", why), systemImage: "exclamationmark.triangle")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         Button(tr("Réessayer")) { run(after: .zero) }.buttonStyle(.bordered)
@@ -204,6 +220,8 @@ struct SearchView: View {
                 } else if let r = results {
                     SearchResultsList(r: r, query: resultsQuery, podcastsOn: player.podcastsOn, onOpen: remember).equatable()
                 }
+                // Deezer injoignable : ce qui est dans la Bibliothèque reste trouvable, sans rien avoir à choisir.
+                if inLibrary || failed { LibraryResults(query: query.trimmingCharacters(in: .whitespaces), quiet: !inLibrary, onOpen: remember) }
             }
             // Toute la largeur, même vide : quand la dernière ligne de l'historique part, la colonne ne se réduit plus à rien
             // (recentrée par la page), la ligne s'efface sur place comme les autres. Avant, elle glissait vers la droite.
@@ -222,6 +240,7 @@ struct SearchView: View {
         .onChange(of: player.profileEpoch) {
             query = ""
             active = false
+            inLibrary = false
         }
         .onChange(of: player.podcastsOn) { run(after: .zero) }
     }
@@ -231,6 +250,12 @@ struct SearchView: View {
 
     private func run(after delay: Duration) {
         pending?.cancel()
+        // Bibliothèque : cherchée sur l'iPhone (voir `LibraryResults`), rien n'est demandé à Deezer.
+        guard !inLibrary else {
+            failed = false
+            searching = false
+            return
+        }
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else {
             results = nil
@@ -252,9 +277,12 @@ struct SearchView: View {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
             if results == nil { searching = true }
-            let found = try? await player.core?.search(query: q)
+            var found: SearchResults?
+            var problem: Error?
+            do { found = try await player.core?.search(query: q) } catch { problem = error }
             // Une frappe plus récente a pris le relais : ce résultat est périmé.
             guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
+            if let problem { why = player.describe(problem) }
             failed = found == nil
             if let found {
                 if kept.count >= 20 { kept = [:] }
@@ -267,6 +295,177 @@ struct SearchView: View {
                 }
             }
             searching = false
+        }
+    }
+}
+
+/// Contenu de la Bibliothèque prêt pour la recherche : textes sans accents, majuscules ni ponctuation, préparés une fois.
+private struct LibraryIndex {
+    struct Entry<Item> {
+        let item: Item
+        let title: String
+        /// Titre, artiste et album : chaque mot cherché doit s'y trouver.
+        let text: String
+    }
+
+    struct Found {
+        let query: String
+        let tracks: [Track]
+        let cards: [Card]
+    }
+
+    /// Titres affichés au plus : au-delà, un mot de plus sert mieux que faire défiler.
+    static let maxTracks = 200
+
+    let tracks: [Entry<Track>]
+    let cards: [Entry<Card>]
+
+    init(cards: [Card], tracks: [Track]) {
+        self.cards = cards.map { card in
+            let title = Self.plain(card.title)
+            // « Album · Jul » (téléchargé) ou « Jul » : l'artiste seul. Le nombre de titres ou de fans n'aide pas à chercher.
+            let artist = card.kind == "album" ? card.subtitle.components(separatedBy: " · ").filter { $0 != "Album" }.joined(separator: " ") : ""
+            return Entry(item: card, title: title, text: title + " " + Self.plain(artist))
+        }
+        // Un titre aimé et téléchargé n'y est qu'une fois.
+        var seen = Set<Int64>()
+        self.tracks = tracks.filter { seen.insert($0.id).inserted }.map { track in
+            let title = Self.plain(track.title)
+            return Entry(item: track, title: title, text: title + " " + Self.plain(track.artist + " " + track.album))
+        }
+    }
+
+    static func plain(_ text: String) -> String {
+        text.folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: nil)
+            .replacingOccurrences(of: "œ", with: "oe")
+            .split { !$0.isLetter && !$0.isNumber }
+            .joined(separator: " ")
+    }
+
+    func find(_ query: String) -> Found {
+        let whole = Self.plain(query)
+        let words = whole.split(separator: " ").map(String.init)
+        return Found(query: query, tracks: Array(Self.best(tracks, whole, words).prefix(Self.maxTracks)), cards: Self.best(cards, whole, words))
+    }
+
+    /// Ce qui contient tous les mots : d'abord les noms qui commencent par la recherche, puis ceux qui la contiennent, puis le reste
+    /// (artiste, album) ; à égalité, l'ordre de la Bibliothèque.
+    private static func best<Item>(_ entries: [Entry<Item>], _ whole: String, _ words: [String]) -> [Item] {
+        guard !words.isEmpty else { return [] }
+        var ranked: [[Item]] = [[], [], []]
+        for entry in entries where words.allSatisfy({ entry.text.contains($0) }) {
+            ranked[entry.title.hasPrefix(whole) ? 0 : entry.title.contains(whole) ? 1 : 2].append(entry.item)
+        }
+        return ranked.flatMap { $0 }
+    }
+}
+
+/// Recherche dans toute la Bibliothèque : playlists, albums, artistes, titres aimés, MP3 et tous les titres téléchargés. Faite sur
+/// l'iPhone, donc aussi sans réseau.
+private struct LibraryResults: View {
+    @Environment(Player.self) private var player
+    let query: String
+    /// Sous « Recherche impossible » : seulement ce qui est trouvé, sans second message.
+    let quiet: Bool
+    let onOpen: (Card) -> Void
+    @State private var loved: [Track] = []
+    @State private var mp3: [Track] = []
+    /// Change quand les titres aimés et les MP3 ont été lus.
+    @State private var reads = 0
+    @State private var index: LibraryIndex?
+    /// Change quand `index` est refait : la recherche affichée est refaite avec.
+    @State private var builds = 0
+    @State private var found: LibraryIndex.Found?
+
+    /// Tout ce dont l'index dépend : il est refait quand l'un d'eux change.
+    private struct Source: Equatable {
+        let library: [Int: [Card]]
+        let downloads: Int
+        let collections: Int
+        let reads: Int
+    }
+
+    private var source: Source {
+        Source(library: player.library, downloads: player.downloadedIds.count, collections: player.downloadCollections.count, reads: reads)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            if !query.isEmpty {
+                if let found { results(found) } else if !quiet { ProgressView().frame(maxWidth: .infinity).padding(.top, 40) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .environment(\.playFrom, PlayFrom(kind: "library", id: 0, title: tr("Bibliothèque")))
+        .task(id: "\(player.profileEpoch)|\(player.lovedIds.count)|\(player.mp3Revision)") { await read() }
+        .task(id: source) { await build() }
+        .task(id: "\(builds)|\(query)") { await search() }
+    }
+
+    @ViewBuilder
+    private func results(_ found: LibraryIndex.Found) -> some View {
+        let (tracks, cards) = (found.tracks, found.cards)
+        if tracks.isEmpty, cards.isEmpty, !quiet {
+            Text(tr("Aucun résultat.")).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 40)
+        }
+        // `.id` : une nouvelle recherche repart au début de la rangée.
+        if !cards.isEmpty { ShelfRow(title: tr("Artistes, albums et playlists"), cards: cards, onOpen: onOpen).id(found.query) }
+        if !tracks.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(tr("Titres")).font(.title3.bold())
+                LazyVStack(spacing: 14) {
+                    // Les résultats jouent à la suite (pas de mix comme pour Deezer : il faut du réseau).
+                    ForEach(Array(tracks.enumerated()), id: \.element.id) { i, track in
+                        TrackRow(track: track, list: tracks, index: i, onPlay: { player.remember(.track(track)) }, onOpen: onOpen)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    /// Bibliothèque pas encore ouverte depuis le lancement : ses listes sont demandées ici.
+    private func read() async {
+        async let playlists: Void = player.loadLibrary(0, force: false)
+        async let albums: Void = player.loadLibrary(1, force: false)
+        async let artists: Void = player.loadLibrary(2, force: false)
+        if let page = await player.detail(.loved, force: false, quiet: true) { loved = page.tracks }
+        // Copie en mémoire si elle existe : la page MP3, elle, est toujours redemandée.
+        var mp3Page = player.cachedDetail(LibraryView.mp3Route)
+        if mp3Page == nil { mp3Page = await player.detail(LibraryView.mp3Route, force: false, quiet: true) }
+        if let mp3Page { mp3 = mp3Page.tracks }
+        guard !Task.isCancelled else { return }
+        reads += 1
+        _ = await (playlists, albums, artists)
+    }
+
+    private func build() async {
+        // Titres téléchargés à la suite : l'index n'est pas refait à chacun.
+        if index != nil { try? await Task.sleep(for: .milliseconds(300)) }
+        guard !Task.isCancelled, let core = player.core else { return }
+        let (cards, own) = (allCards, loved + mp3)
+        let made = await Task.detached(priority: .userInitiated) { LibraryIndex(cards: cards, tracks: own + core.allDownloads()) }.value
+        guard !Task.isCancelled else { return }
+        index = made
+        builds += 1
+    }
+
+    private func search() async {
+        guard let index, !query.isEmpty else { return }
+        let wanted = query
+        let result = await Task.detached(priority: .userInitiated) { index.find(wanted) }.value
+        guard !Task.isCancelled else { return }
+        found = result
+    }
+
+    /// Artistes, albums et playlists de la Bibliothèque, puis ceux qui ne sont que téléchargés.
+    private var allCards: [Card] {
+        var cards = [2, 1, 0].flatMap { player.library[$0] ?? [] }
+        // Titres aimés : sous le nom choisi sur ce téléphone.
+        for i in cards.indices where cards[i].kind == "loved" { cards[i].title = player.lovedTitle }
+        let known = Set(cards.map { "\($0.kind)-\($0.id)" })
+        return cards + player.downloadCollections.filter { $0.kind != "loved" && !known.contains("\($0.kind)-\($0.id)") }.map {
+            Card(kind: $0.kind, id: $0.id, title: $0.title, subtitle: $0.subtitle, coverUrl: $0.coverUrl, owned: $0.owned, key: "")
         }
     }
 }

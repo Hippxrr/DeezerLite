@@ -822,7 +822,8 @@ struct DetailView: View {
             }
         }
         if let latest = d.latest { ShelfRow(title: tr("Dernière sortie"), cards: [latest]) }
-        if !d.albums.isEmpty { ShelfRow(title: tr("Discographie"), cards: d.albums) }
+        // Son titre ouvre toute la liste (inutile quand la rangée tient à l'écran).
+        if !d.albums.isEmpty { ShelfRow(title: tr("Discographie"), cards: d.albums, all: d.albums.count > 2 ? DiscographyPage(artist: route) : nil) }
         if !d.appearsOn.isEmpty { ShelfRow(title: tr("Apparaît dans"), cards: d.appearsOn) }
         if !d.related.isEmpty { ShelfRow(title: tr("Artistes similaires"), cards: d.related) }
     }

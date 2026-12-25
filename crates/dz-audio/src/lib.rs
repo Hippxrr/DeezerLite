@@ -141,6 +141,8 @@ enum Cmd {
     SetDevice(Option<String>),
     /// Rouvre la sortie actuelle (iOS : après un appel ou un redémarrage du service audio, l'ancienne est arrêtée sans erreur).
     ReopenOutput,
+    /// Voir `Engine::hold`.
+    Hold(Duration),
 }
 
 #[derive(Clone)]
@@ -180,6 +182,9 @@ impl Engine {
     }
     pub fn seek(&self, ms: u64) { let _ = self.tx.send(Cmd::Seek(ms)); }
     pub fn stop(&self) { let _ = self.tx.send(Cmd::Stop); }
+    /// Plus rien à jouer, mais la suite attend le réseau : la sortie reste en marche, sans son, `time` au plus. Arrêtée, iOS
+    /// endort l'app en quelques secondes écran verrouillé, et la musique ne pourrait pas repartir seule.
+    pub fn hold(&self, time: Duration) { let _ = self.tx.send(Cmd::Hold(time)); }
     pub fn clear_next(&self) { let _ = self.tx.send(Cmd::ClearNext); }
     /// « Répéter le titre » : à la fin du titre, rejoué depuis le début sans rien redemander (s'il n'y a pas de suivant
     /// préparé). Avant, il était redemandé et retéléchargé en entier à chaque tour (environ 30 Mo en FLAC).
@@ -1719,6 +1724,13 @@ impl Worker {
                     self.out = None; // rouverte au prochain titre
                 }
             }
+            Cmd::Hold(time) => {
+                // En pause, l'arrêt prévu n'est pas surveillé (voir `run`) : la sortie tournerait pour toujours.
+                if self.cur.is_none() && self.segments.is_empty() && !self.shared.paused.load(Ordering::Relaxed) {
+                    self.idle_stop_at = Some(Instant::now() + time);
+                    self.run_stream(true);
+                }
+            }
             Cmd::Stop => {
                 self.cur = None;
                 self.incoming = None;
@@ -2332,6 +2344,19 @@ mod tests {
                 while w.next_block(48_000, 2).is_some() {}
                 assert_eq!((w.cur.is_none(), w.next.is_some()), (true, skip));
             }
+        }
+    }
+
+    /// Attente du réseau : la sortie est gardée le temps demandé ; pas en pause, où son arrêt ne serait plus surveillé.
+    #[test]
+    fn the_output_is_held_while_waiting_but_not_when_paused() {
+        for paused in [false, true] {
+            let (_tx, rx) = mpsc::channel();
+            let (events, _rx_events) = tokio::sync::mpsc::unbounded_channel();
+            let mut w = Worker::new(rx, events, Arc::new(Shared::default()));
+            w.shared.paused.store(paused, Ordering::Relaxed);
+            w.handle(Cmd::Hold(Duration::from_secs(600)));
+            assert_eq!(w.idle_stop_at.is_some_and(|at| at > Instant::now() + IDLE_STOP), !paused);
         }
     }
 

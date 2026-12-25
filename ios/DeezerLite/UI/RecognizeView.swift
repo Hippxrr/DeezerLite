@@ -182,7 +182,7 @@ private struct RecognizeView: View {
             case Microphone.Failure.unavailable: step = .failed(tr("Le micro est déjà utilisé, par un appel peut-être."))
             case CoreError.SessionExpired: step = .failed(player.describe(error)) // ramène à l'écran de connexion
             case CoreError.Busy: step = .failed(tr("Trop de recherches à la suite. Réessaie dans quelques minutes."))
-            default: step = .failed(tr("Recherche impossible pour l'instant. Vérifie ta connexion."))
+            default: step = .failed(player.describe(error))
             }
         }
     }

@@ -144,8 +144,9 @@ private struct NewPlaylistSheet: View {
             guard let item else { return }
             photo = nil
             Task {
-                guard let data = try? await item.loadTransferable(type: Data.self) else { return }
-                let image = await Task.detached(priority: .userInitiated) { CoverCropView.load(data) }.value
+                // Photo introuvable (iCloud sans réseau…) : dit. Avant, il ne se passait rien.
+                let data = try? await item.loadTransferable(type: Data.self)
+                let image = await Task.detached(priority: .userInitiated) { data.flatMap { CoverCropView.load($0) } }.value
                 guard let image else { player.showToast(tr("Image illisible : choisis une autre photo."), seconds: 4); return }
                 crop = CropRequest(image: image)
             }

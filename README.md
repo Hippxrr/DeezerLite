@@ -76,9 +76,14 @@ Good to know:
   message, video) and resumes only if that app allows it and music was playing. Removing earbuds pauses; putting
   them back within 30 minutes resumes.
 - **Resume on launch**: the last session comes back at the same position (can be turned off).
+- **Resumes on its own**: music stopped by a network cut restarts at the same place when the network returns, for up to
+  10 minutes, unless you pause or play something else.
+- **Clear errors**: each likely problem has its own message (no network, network too weak, Wi-Fi login page, Deezer down,
+  track refused, damaged file, storage full…), with the error code when there is one.
 - **Weak networks**: after a cut (Wi-Fi to mobile data, busy server), the stream resumes where it stopped, with several
   tries before giving up on a track.
-- **Sleep timer**: 15, 30, 45 or 60 minutes, or the end of the current track, with a gentle fade out.
+- **Sleep timer**: 10, 15, 30, 45 or 60 minutes, or the end of the current track, with a gentle fade out. When the time is up,
+  the current track plays to its end first (a podcast episode stops right away).
 
 ### Player
 
@@ -152,6 +157,9 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
   artist wins among close names ("booskap" finds Booska-P). A track played from the results is followed by its mix
   (similar tracks). Recent searches show again at once, and a pasted Deezer link, short links included, opens what it
   points to.
+- **Search in your library**: like in Apple Music, switch from "Deezer" to "Library" under the search field to look through
+  your playlists, albums, artists, liked tracks, MP3s and every downloaded track. It runs on the iPhone, so it works without
+  a network.
 - **Identify a song**: a button in the search field listens to the music playing around you (12 s at most) and finds
   it on Deezer, ready to play, like, download or add to a playlist. Your own music pauses meanwhile. Also available as
   an app icon shortcut. A song that is not on Deezer, or no longer available there, can be saved to Photos as an image
@@ -162,7 +170,7 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
   track (removing a liked track asks first); albums show their release date, track numbers and split their discs
   (Disc 1, Disc 2…), and their artists' names open their pages. A page that fails to load has a "Try again" button.
 - **Artist pages**: a large edge-to-edge photo with the name on it, a heart to follow, popular tracks, latest
-  release, the artist's own discography, a separate "Appears on" row for albums where they are featured (other
+  release, the artist's own discography (tap its title to see it all in a list), a separate "Appears on" row for albums where they are featured (other
   artists' compilations are left out), similar artists.
 - **Unreleased tracks**: shown greyed out with their release date, playable once they are out.
 - **Official stats**: Deezer's monthly recap (listening time, tracks, artists, genres) as a shareable image,
@@ -189,7 +197,8 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
   removes instead, after asking. While you select, the actions take the place of the tabs and the mini player, in a
   similar bar (without their names if you hide the tab names in Settings).
 - **Your own MP3s**: upload an MP3 to your Deezer account from the app, trim its start and end (drag the playhead
-  to listen from any point), edit its title, artist and album, and add a cover.
+  to listen from any point), edit its title, artist and album, and add a cover. The upload shows its progress and can be
+  stopped.
 
 ### Personalization
 

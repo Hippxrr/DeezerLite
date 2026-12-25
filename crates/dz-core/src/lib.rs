@@ -92,6 +92,8 @@ pub enum PlayerCmd {
     Quality { quality: Quality, reload: bool },
     Shuffle(bool),
     Repeat(RepeatMode),
+    /// Appel ou autre app pendant l'attente du réseau : la musique ne repartira pas seule. Sans effet hors de cette attente.
+    StopWaiting,
     /// Envoie à Deezer les écoutes gardées faute de réseau (retour du réseau, session ouverte).
     FlushListens,
     /// Prévient quand toutes les commandes envoyées avant celle-ci ont été traitées, écoute en cours comprise (après un
@@ -167,10 +169,32 @@ impl ResolveError {
         use dz_api::DeezerError::{Http, Unreachable};
         matches!(self, ResolveError::Api(Http(_) | Unreachable))
     }
+
+    /// Panne qui peut passer toute seule : la musique l'attend. Demande refusée (fichier d'un podcast retiré : 404) : non.
+    fn may_come_back(&self) -> bool {
+        match self {
+            ResolveError::Api(dz_api::DeezerError::Http(e)) => !e.status().is_some_and(|s| s.is_client_error() && s.as_u16() != 429),
+            e => e.is_unreachable(),
+        }
+    }
+
+    /// Ce que l'app affiche quand la musique attend (voir `Actor::net_wait`) : Deezer répond mal, trop lentement, ou pas du tout.
+    fn waiting(&self) -> &'static str {
+        match self {
+            ResolveError::Api(dz_api::DeezerError::Http(e)) if e.is_timeout() => "Réseau trop faible : la musique reprendra toute seule.",
+            ResolveError::Api(dz_api::DeezerError::Http(e)) if e.is_status() || e.is_decode() => "Deezer a un problème : la musique reprendra toute seule.",
+            _ => "Réseau coupé : la musique reprendra toute seule.",
+        }
+    }
 }
 
 /// Titres refusés sautés à la suite, au plus : un refus de tout le compte ne fait pas défiler la file entière.
 const MAX_SKIPS: usize = 5;
+
+/// Musique arrêtée faute de réseau : elle repart seule s'il revient dans ce délai (voir `Actor::net_wait`).
+const NET_WAIT: Duration = Duration::from_secs(600);
+/// Entre deux essais pendant cette attente : le réseau peut être coupé sans qu'iOS le dise (tunnel).
+const NET_RETRY: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
 pub struct PlayerHandle {
@@ -263,7 +287,7 @@ pub fn spawn_player(
     let actor = Actor {
         cmd_tx, flow: false, flow_fetching: false,
         api, decryptors, offline, engine, events, changed, snap: snapshot,
-        quality: Quality::Flac, shuffle: false, repeat: RepeatMode::Off, original: Vec::new(), rng: seed(), prefetched_idx: None, retries: 0, recover_at: None, cut_at: 0, prefetch_after: None, queue: Vec::new(), index: 0, infos: HashMap::new(), prefetched: None, enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(),
+        quality: Quality::Flac, shuffle: false, repeat: RepeatMode::Off, original: Vec::new(), rng: seed(), prefetched_idx: None, retries: 0, recover_at: None, net_wait: None, cut_at: 0, prefetch_after: None, queue: Vec::new(), index: 0, infos: HashMap::new(), prefetched: None, enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(),
         skipped: 0,
         formats: HashMap::new(), listen: None, restart: false, reload_id: None, loading: None, opening: None, resume_at: HashMap::new(), end_listen: false, no_listen_for: None, streams: Vec::new(),
         context: None, added: std::collections::HashSet::new(),
@@ -295,6 +319,8 @@ struct Actor {
     /// Reprises automatiques déjà tentées pour le titre en cours (coupure réseau).
     retries: u8,
     recover_at: Option<Instant>,
+    /// Musique arrêtée faute de réseau, pas par l'utilisateur : depuis quand, et prochain essai (voir `maybe_rejoin`).
+    net_wait: Option<(Instant, Instant)>,
     /// Position (ms) de la dernière coupure du titre en cours.
     cut_at: u64,
     /// Préparation du titre suivant ratée faute de réseau : pas retentée avant cet instant.
@@ -644,7 +670,11 @@ impl Actor {
                     // Relance après coupure : abandonnée si une demande de lecture arrive (voir `run_event`).
                     let mut waiting = Vec::new();
                     self.skipped = 0;
-                    let replaced = race(self.maybe_recover(), &mut rx, &mut waiting).await;
+                    let again = async {
+                        self.maybe_recover().await;
+                        self.maybe_rejoin().await;
+                    };
+                    let replaced = race(again, &mut rx, &mut waiting).await;
                     if !self.after_race(replaced, waiting, &mut rx).await {
                         return;
                     }
@@ -899,6 +929,10 @@ impl Actor {
     }
 
     async fn on_cmd(&mut self, cmd: PlayerCmd) {
+        // L'utilisateur décide (pause, autre lecture) : plus de reprise automatique en attente (voir `maybe_rejoin`).
+        if supersedes(&cmd) || matches!(cmd, PlayerCmd::Pause | PlayerCmd::Resume | PlayerCmd::Prev) {
+            self.net_wait = None;
+        }
         match cmd {
             PlayerCmd::PlayFlow { tracks, context } => {
                 if tracks.is_empty() {
@@ -1102,21 +1136,7 @@ impl Actor {
                 // Titre déjà confié au moteur, qui l'ouvre encore : avant, un 2e appui le chargeait une 2e fois.
                 let opening = self.opening.is_some() && self.opening == self.queue.get(self.index).copied();
                 if sh.idle.load(Ordering::Relaxed) && !opening && self.queue.get(self.index).is_some() {
-                    // Plus rien dans le moteur (file terminée, titre en échec) : une simple reprise ne jouait rien. Le titre
-                    // affiché est rechargé, à sa position s'il n'était pas fini, sinon depuis le début.
-                    let (pos, dur) = (sh.position_ms.load(Ordering::Relaxed), sh.duration_ms.load(Ordering::Relaxed));
-                    // Durée inconnue (0) : rien n'a encore joué depuis l'ouverture, la position est celle de la reprise demandée.
-                    // Avant, reprise ratée (réseau) puis nouvel appui : le titre repartait de 0:00.
-                    let resume_at = (pos > 1000 && (dur == 0 || pos + 2000 < dur)).then_some(pos);
-                    if resume_at.is_some() {
-                        self.reload_id = self.queue.get(self.index).copied(); // même écoute, pas une nouvelle
-                    }
-                    self.retries = 0;
-                    self.play_current().await;
-                    if let Some(pos) = resume_at {
-                        self.engine.seek(pos);
-                    }
-                    self.emit_index();
+                    self.reload_idle().await;
                 } else {
                     self.engine.resume();
                 }
@@ -1210,7 +1230,16 @@ impl Actor {
                 self.track_listen();
                 done.notify_one();
             }
+            PlayerCmd::StopWaiting => {
+                if self.net_wait.take().is_some() {
+                    self.engine.pause();
+                }
+            }
             PlayerCmd::FlushListens => {
+                // Réseau revenu : la musique qui l'attendait repart tout de suite.
+                if let Some((_, next)) = &mut self.net_wait {
+                    *next = Instant::now();
+                }
                 if let Some(store) = self.offline.clone() {
                     self.report_listens(store);
                 }
@@ -1636,7 +1665,7 @@ impl Actor {
     /// Charge le titre de la file. Impossible : la place du titre à essayer à la place, et ce qu'il faut en dire. Refusé par
     /// Deezer : le suivant (voir `after_refusal`). Réseau coupé : le prochain qui est sur le téléphone ; avant, la musique
     /// s'arrêtait au premier titre pas téléchargé, et « suivant » revenait toujours dessus.
-    async fn load_current(&mut self) -> Option<(usize, &'static str)> {
+    async fn load_current(&mut self) -> Option<(usize, String)> {
         let &id = self.queue.get(self.index)?;
         // Relance après coupure encore prévue (précédent, lecture, suivant pendant l'attente) : ce chargement la remplace.
         // Avant, elle rechargeait le titre une 2e fois, à la position d'avant la coupure (précédent → retour à 2:05).
@@ -1663,21 +1692,30 @@ impl Actor {
             Err(e) => {
                 if e.is_refusal() {
                     if let Some(next) = self.after_refusal() {
-                        return Some((next, "Titre indisponible sur Deezer, passage au suivant"));
+                        // Avec la raison donnée par Deezer. Avant, impossible de savoir pourquoi le titre était sauté.
+                        return Some((next, format!("Titre indisponible sur Deezer, passage au suivant : {e}")));
                     }
                 } else if e.is_unreachable() {
                     if let Some(next) = self.after_refusal().and_then(|from| self.next_on_phone(from)) {
-                        return Some((next, "Réseau trop faible, passage au prochain titre téléchargé"));
+                        return Some((next, "Réseau trop faible, passage au prochain titre téléchargé".into()));
                     }
                 }
                 // Même titre deux fois de suite, « suivant » raté : le moteur ne l'ouvre plus. Avant, lecture ne le retentait pas.
                 if self.opening == Some(id) {
                     self.opening = None;
                 }
+                // Réseau en cause et plus rien à entendre : la musique repartira seule. Dit une fois, pas à chaque essai.
+                let again = self.net_wait.is_some(); // essai de plus pendant l'attente (voir `maybe_rejoin`)
+                let wait = e.may_come_back() && self.still_playing().is_none() && !self.engine.shared.paused.load(Ordering::Relaxed);
                 // Erreur annoncée avant le retour au titre qui joue : l'app oublie alors le titre demandé, puis affiche
                 // celui qu'on entend. Avant, annoncée après : l'app (iPhone) attendait encore le titre demandé, ignorait
                 // le retour, et gardait le nom et la pochette du titre raté pendant que l'ancien continuait.
-                self.error(e);
+                if !wait {
+                    self.net_wait = None;
+                    self.error(e);
+                } else if !again {
+                    self.error(e.waiting());
+                }
                 // Rechargement manqué (reprise après coupure sans réseau…) : rien ne repart, donc le prochain départ de
                 // ce titre (relancé à la main plus tard) sera bien une nouvelle écoute.
                 self.reload_id = None;
@@ -1687,7 +1725,9 @@ impl Actor {
                 // Titre fini ou lâché par le moteur (`idle`) : il ne joue plus, la file reste sur le titre demandé. Avant, elle
                 // revenait sur lui : réseau coupé à la fin d'un titre, un appui sur lecture rejouait l'ancien depuis le début.
                 let idle = self.engine.shared.idle.load(Ordering::Relaxed);
-                if let Some(pos) = self.still_playing() {
+                if wait && again && idle {
+                    // Déjà arrêté et annoncé au premier échec : l'arrêt, refait à chaque essai, remettait la position à zéro un instant.
+                } else if let Some(pos) = self.still_playing() {
                     self.index = pos;
                     self.emit_index();
                     if let Some(info) = self.infos.get(&playing) {
@@ -1715,6 +1755,9 @@ impl Actor {
                     if let Some(info) = self.infos.get(&id).filter(|_| self.skipped > 0) {
                         let _ = self.events.send(CoreEvent::TrackUpdated(info.clone()));
                     }
+                }
+                if wait {
+                    self.wait_for_network();
                 }
             }
         }
@@ -1830,6 +1873,7 @@ impl Actor {
                     return;
                 }
                 self.loading = None;
+                self.net_wait = None;
                 // Relance prévue de ce même titre, coupé avant sa première demi-seconde (le moteur annonce l'erreur, puis le départ) :
                 // gardée. Avant, elle était oubliée et la file passait au suivant.
                 if self.prefetched == Some(id) || self.queue.get(self.index) != Some(&id) {
@@ -1881,6 +1925,8 @@ impl Actor {
                 }
             }
             EngineEvent::Finished { .. } if self.recover_at.is_some() => {} // fin factice due à la coupure
+            // Pareil, le réseau étant attendu : la fin du son reçu remet l'arrêt de la sortie à 30 s, elle est gardée plus longtemps.
+            EngineEvent::Finished { .. } if self.net_wait.is_some() => self.wait_for_network(),
             // Fin de l'ancien titre, arrivée pendant le chargement de celui demandé : la file est déjà la nouvelle. Avant, elle
             // avançait d'un cran, et le 2e titre de l'album touché partait à la place du 1er.
             // Même titre redemandé juste avant sa fin : pareil (le départ du nouveau remet `loading` à zéro avant sa propre fin).
@@ -1940,8 +1986,10 @@ impl Actor {
                 if current && id != 0 && self.retries < 2 && self.recover_at.is_none() {
                     self.retries += 1;
                     self.recover_at = Some(Instant::now() + Duration::from_millis(1200));
-                    self.error("Lecture interrompue, nouvelle tentative…");
-                } else {
+                    if self.net_wait.is_none() {
+                        self.error("Lecture interrompue, nouvelle tentative…");
+                    }
+                } else if self.net_wait.is_none() {
                     self.error(msg);
                 }
             }
@@ -1952,7 +2000,61 @@ impl Actor {
     /// reprise, plus de réveil pour rien).
     fn busy(&self) -> bool {
         let sh = &self.engine.shared;
-        (self.recover_at.is_some() && !sh.paused.load(Ordering::Relaxed)) || sh.playing.load(Ordering::Relaxed)
+        ((self.recover_at.is_some() || self.net_wait.is_some()) && !sh.paused.load(Ordering::Relaxed)) || sh.playing.load(Ordering::Relaxed)
+    }
+
+    /// Plus rien dans le moteur (file terminée, titre en échec) : une simple reprise ne jouait rien. Le titre affiché est
+    /// rechargé, à sa position s'il n'était pas fini, sinon depuis le début.
+    async fn reload_idle(&mut self) {
+        let sh = &self.engine.shared;
+        let (pos, dur) = (sh.position_ms.load(Ordering::Relaxed), sh.duration_ms.load(Ordering::Relaxed));
+        // Durée inconnue (0) : rien n'a encore joué depuis l'ouverture, la position est celle de la reprise demandée.
+        // Avant, reprise ratée (réseau) puis nouvel appui : le titre repartait de 0:00.
+        let resume_at = (pos > 1000 && (dur == 0 || pos + 2000 < dur)).then_some(pos);
+        if resume_at.is_some() {
+            self.reload_id = self.queue.get(self.index).copied(); // même écoute, pas une nouvelle
+        }
+        self.retries = 0;
+        self.play_current().await;
+        if let Some(pos) = resume_at {
+            self.engine.seek(pos);
+        }
+        self.emit_index();
+    }
+
+    /// Musique arrêtée faute de réseau : elle repartira seule (voir `maybe_rejoin`). `NET_WAIT` compte depuis le premier échec.
+    fn wait_for_network(&mut self) {
+        let now = Instant::now();
+        let since = self.net_wait.map_or(now, |(since, _)| since);
+        let left = NET_WAIT.saturating_sub(now - since);
+        self.net_wait = (!left.is_zero()).then_some((since, now + NET_RETRY));
+        if self.net_wait.is_some() {
+            self.engine.hold(left);
+        }
+    }
+
+    /// Attente du réseau : nouvel essai toutes les `NET_RETRY`, ou dès son retour (voir `FlushListens`). Avant, la musique
+    /// coupée par un tunnel ne repartait jamais seule. Une pause ou une autre lecture y met fin (voir `on_cmd`).
+    async fn maybe_rejoin(&mut self) {
+        let Some((since, next)) = self.net_wait else { return };
+        if since.elapsed() >= NET_WAIT || self.engine.shared.paused.load(Ordering::Relaxed) {
+            self.net_wait = None;
+            return;
+        }
+        if Instant::now() < next || self.recover_at.is_some() {
+            return;
+        }
+        // Coupé dans ses 2 dernières secondes : fini, la file continue. Rechargé, il repartait de 0:00 (voir `reload_idle`).
+        let sh = &self.engine.shared;
+        let (id, pos, dur) = (sh.current_id.load(Ordering::Relaxed), sh.position_ms.load(Ordering::Relaxed), sh.duration_ms.load(Ordering::Relaxed));
+        if dur > 0 && pos > 1000 && pos + 2000 >= dur && self.queue.get(self.index) == Some(&id) {
+            self.net_wait = None;
+            self.loading = None;
+            return self.on_engine(EngineEvent::Finished { id }).await;
+        }
+        // Titre trouvé : le temps que son début arrive. Il met fin à l'attente en partant (voir `TrackStarted`).
+        self.net_wait = Some((since, Instant::now() + 4 * NET_RETRY));
+        self.reload_idle().await;
     }
 
     /// Relance le titre en cours (nouvelle adresse de flux, jeton frais) à la position où il s'est arrêté.
@@ -2347,6 +2449,7 @@ mod tests {
             prefetched_idx: None,
             retries: 0,
             recover_at: None,
+            net_wait: None,
             cut_at: 0,
             prefetch_after: None,
             queue,
@@ -2500,6 +2603,68 @@ mod tests {
         a.play_current().await;
         let skipped = std::iter::from_fn(|| rx.try_recv().ok()).filter(|e| matches!(e, CoreEvent::Error(m) if m.starts_with("Titre indisponible"))).count();
         (a.index, skipped)
+    }
+
+    /// Musique coupée par le réseau : elle l'attend et repart seule, sauf si l'utilisateur a décidé autre chose.
+    #[tokio::test]
+    async fn music_cut_by_the_network_waits_for_it() {
+        let mut a = actor(vec![-500], 0);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        a.events = tx;
+        let mut told = || std::iter::from_fn(|| rx.try_recv().ok()).filter(|e| matches!(e, CoreEvent::Error(_))).count();
+        a.engine.shared.idle.store(true, Ordering::Relaxed);
+        a.play_current().await;
+        let (since, next) = a.net_wait.expect("le réseau est attendu");
+        assert!(a.busy() && next > Instant::now() && told() == 1);
+        // Pas encore l'heure ; réseau revenu : essai tout de suite, raté sans second message, et le délai compte du premier échec.
+        a.maybe_rejoin().await;
+        assert_eq!(a.net_wait, Some((since, next)));
+        a.on_cmd(PlayerCmd::FlushListens).await;
+        a.maybe_rejoin().await;
+        assert!(a.net_wait.is_some_and(|(s, n)| s == since && n > next) && told() == 0);
+        // Pause : plus rien ne repart. Le titre part : l'attente est finie.
+        a.on_cmd(PlayerCmd::Pause).await;
+        assert!(a.net_wait.is_none());
+        a.net_wait = Some((since, next));
+        a.on_engine(EngineEvent::TrackStarted { id: -500 }).await;
+        assert!(a.net_wait.is_none());
+        // Appel pendant l'attente : elle s'arrête, en pause. Hors de l'attente, rien ne change.
+        a.engine.shared.paused.store(false, Ordering::Relaxed);
+        a.on_cmd(PlayerCmd::StopWaiting).await;
+        assert!(!a.engine.shared.paused.load(Ordering::Relaxed));
+        a.net_wait = Some((since, next));
+        a.on_cmd(PlayerCmd::StopWaiting).await;
+        assert!(a.net_wait.is_none() && a.engine.shared.paused.load(Ordering::Relaxed));
+        // Titre jamais commencé : arrêt annoncé une seule fois, pas à chaque essai.
+        let mut a = actor(vec![-500], 0);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        a.events = tx;
+        let mut stops = || std::iter::from_fn(|| rx.try_recv().ok()).filter(|e| matches!(e, CoreEvent::Stopped)).count();
+        a.engine.shared.idle.store(true, Ordering::Relaxed);
+        a.play_current().await;
+        assert_eq!(stops(), 1);
+        a.on_cmd(PlayerCmd::FlushListens).await;
+        a.maybe_rejoin().await;
+        assert!(stops() == 0 && a.net_wait.is_some());
+        // Coupé juste avant sa fin : le suivant part, au lieu du même depuis le début.
+        for (pos, index) in [(199_000, 1), (100_000, 0)] {
+            let mut a = actor(vec![-500, -501], 0);
+            let sh = a.engine.shared.clone();
+            sh.current_id.store(-500, Ordering::Relaxed);
+            sh.duration_ms.store(200_000, Ordering::Relaxed);
+            sh.position_ms.store(pos, Ordering::Relaxed);
+            sh.idle.store(true, Ordering::Relaxed);
+            a.net_wait = Some((Instant::now(), Instant::now()));
+            a.maybe_rejoin().await;
+            assert_eq!(a.index, index, "{pos}");
+        }
+        // Titre refusé, pas de coupure : rien à attendre. Délai dépassé : abandon.
+        let mut a = actor(vec![-400], 0);
+        a.play_current().await;
+        assert!(a.net_wait.is_none());
+        a.net_wait = Instant::now().checked_sub(NET_WAIT).map(|t| (t, t));
+        a.maybe_rejoin().await;
+        assert!(a.net_wait.is_none());
     }
 
     /// Titre refusé par Deezer : la file passe au suivant ; une erreur de réseau (-1), elle, l'arrête.

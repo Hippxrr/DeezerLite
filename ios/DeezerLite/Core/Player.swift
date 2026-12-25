@@ -529,7 +529,7 @@ final class Player {
                 // prendra à sa sortie.
                 if !track.unavailable, !self.downloadedIds.contains(tid), self.downloadStates[tid] == nil { self.download([track]) }
             } catch {
-                self.showToast(tr("La copie hors ligne n'a pas pu être actualisée"), seconds: 4)
+                self.showToast(tr("La copie hors ligne n'a pas pu être actualisée") + " : " + self.describe(error), seconds: 4)
             }
         }
     }
@@ -547,7 +547,7 @@ final class Player {
                 if !removed.isEmpty { BackgroundDownloadManager.shared.cancelLeftCollection(removed) }
                 if many { self.scheduleDownloadsRefresh() } else { await self.refreshDownloadsInBackground() }
             } catch {
-                self.showToast(tr("La copie hors ligne n'a pas pu être actualisée"), seconds: 4)
+                self.showToast(tr("La copie hors ligne n'a pas pu être actualisée") + " : " + self.describe(error), seconds: 4)
             }
         }
     }
@@ -723,7 +723,7 @@ final class Player {
                     self?.download(detail)
                 }
             } else {
-                showToast(tr("Impossible de charger cette collection"), seconds: 4)
+                showToast(failureReason ?? tr("Impossible de charger cette collection"), seconds: 4)
             }
         }
     }
@@ -1958,6 +1958,7 @@ final class Player {
             // Réseau là mais Deezer injoignable (Wi-Fi lent, portail) : le type de réseau ne change pas, donc rien ne
             // la relançait. Nouvel essai après 5 s, 15 s, 60 s, puis toutes les 5 min, et à chaque retour dans l'app.
             if loggedIn == true {
+                if case .Api? = error as? CoreError { _ = describe(error) } // gardé pour `failureReason`
                 sessionFailed = true
                 scheduleSessionRetry()
                 if home == nil, homeWanted { setLoadFailed("home", true) }
@@ -2026,7 +2027,7 @@ final class Player {
         sessionRetries = 0
         await restore()
         guard loggedIn == true, !sessionReady else { return }
-        showToast(tr("Connexion trop faible pour joindre Deezer. Réessaie quand le réseau sera meilleur."), seconds: 4)
+        showToast(failureReason ?? tr("Connexion trop faible pour joindre Deezer. Réessaie quand le réseau sera meilleur."), seconds: 4)
     }
 
     private func retrySessionIfNeeded() {
@@ -3105,8 +3106,8 @@ final class Player {
 
     // MARK: Minuterie de sommeil
 
-    /// Arrêt de la musique après un délai, ou à la fin du titre en cours. Désactivée par défaut, jamais gardée d'un
-    /// lancement à l'autre ; réglée dans la bulle « Son » du lecteur.
+    /// Arrêt de la musique à la fin du titre en cours, tout de suite ou une fois le délai passé (voir `sleepAfterTrack`).
+    /// Désactivée par défaut, jamais gardée d'un lancement à l'autre ; réglée dans la bulle « Son » du lecteur.
     enum SleepTimer: Hashable {
         case minutes(Int)
         case trackEnd
@@ -3130,7 +3131,8 @@ final class Player {
         switch timer {
         case .minutes(let m)?:
             sleepAt = Date().addingTimeInterval(Double(m) * 60)
-            showToast(tr("La musique s'arrêtera dans %@ min", "\(m)"))
+            showToast(audibleEpisode == nil ? tr("Dans %@ min, la musique s'arrêtera à la fin du titre", "\(m)") : tr("La musique s'arrêtera dans %@ min", "\(m)"),
+                      seconds: 3)
         case .trackEnd?:
             showToast(tr("La musique s'arrêtera à la fin du titre"))
         case nil:
@@ -3189,6 +3191,14 @@ final class Player {
                 self?.setSleepTimer(nil)
                 return
             }
+            // Délai choisi : le titre en cours ira jusqu'au bout. Avant, il était coupé en plein milieu. Un épisode de podcast,
+            // lui, peut durer encore une heure : il s'arrête à l'heure dite, comme avant.
+            if case .minutes? = self?.sleepTimer, self?.audibleEpisode == nil {
+                try? await Task.sleep(for: .seconds(fade))
+                guard !Task.isCancelled else { return }
+                self?.sleepAfterTrack()
+                return
+            }
             // Le son baisse par petits pas (5 par seconde), en courbe : la fin s'entend comme un vrai fondu.
             let steps = max(Int(fade * 5), 1)
             let from = self?.sleepVolume ?? 1
@@ -3202,6 +3212,15 @@ final class Player {
             guard !Task.isCancelled, let self else { return }
             self.finishSleep()
         }
+    }
+
+    /// Délai passé : la suite est la même que « Fin du titre ». Rien ne joue (pause, appel en cours) : arrêt tout de suite, sinon
+    /// la musique repartait seule après l'appel.
+    private func sleepAfterTrack() {
+        guard status.playing || loading else { finishSleep(); return }
+        sleepTimer = .trackEnd
+        sleepAt = nil
+        scheduleSleep()
     }
 
     private func cancelSleepTask() {
@@ -3565,6 +3584,18 @@ final class Player {
                             album: tags?.album ?? "", picture: picture)
     }
 
+    /// Envoi d'un MP3 en cours : octets partis et taille totale (0 : fichier encore en préparation).
+    struct Mp3Upload: Equatable { var sent: UInt64 = 0, total: UInt64 = 0 }
+    /// `nil` : aucun envoi. Montré par la fenêtre d'import (voir `Mp3UploadCard`).
+    private(set) var mp3Upload: Mp3Upload?
+    @ObservationIgnored private var mp3Stopped = false
+
+    /// « Arrêter » pendant l'envoi : la fenêtre reste ouverte avec le fichier et ce qui a été saisi.
+    func stopMp3Upload() {
+        mp3Stopped = true
+        core?.cancelPersonalUpload()
+    }
+
     /// Import (envoi sur le compte) ou modification d'un MP3.
     /// `cut` (import) : partie gardée en ms, `end` 0 = jusqu'à la fin ; `nil` = le fichier entier.
     /// Renvoie `false` en cas d'échec (message affiché) : la fenêtre reste alors ouverte.
@@ -3577,8 +3608,10 @@ final class Player {
         let album = album.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             if let url = edit.file {
-                // Affiché pendant tout l'envoi (jusqu'à 5 min) ; le résultat le remplace.
-                showToast(tr("Envoi du MP3…"), seconds: 300)
+                // Avancée montrée par la fenêtre pendant tout l'envoi (jusqu'à 5 min). Avant, seulement « Envoi du MP3… ».
+                mp3Stopped = false
+                mp3Upload = Mp3Upload()
+                defer { mp3Upload = nil }
                 // App quittée pendant l'envoi : iOS laisse un moment pour le finir. Avant, il était coupé.
                 let sent = BackgroundDownloadManager.shared.keepAwake("mp3-upload")
                 defer { sent() }
@@ -3590,6 +3623,8 @@ final class Player {
                     showToast(tr("Fichier illisible.") + " " + error.localizedDescription, seconds: 6)
                     return false
                 }
+                // Arrêté pendant la lecture du fichier : le cœur, lui, n'avait encore rien à arrêter.
+                guard !mp3Stopped else { showToast(tr("Envoi arrêté.")); return false }
                 let id = try await core.personalUpload(fileName: edit.fileName, mp3: file, title: title, artist: artist, album: album, cover: cover,
                                                   startMs: cut?.start ?? 0, endMs: cut?.end ?? 0)
                 // Pochette gardée aussi sur ce téléphone : elle s'affiche tout de suite, même si Deezer ne la reprend pas. Avant, le
@@ -3628,6 +3663,12 @@ final class Player {
             }
             return true
         } catch {
+            if edit.file != nil, mp3Stopped {
+                showToast(tr("Envoi arrêté."))
+                // Arrêté tout à la fin : Deezer l'a peut-être déjà enregistré, la page MP3 le montrera.
+                refreshMp3s(again: true)
+                return false
+            }
             showToast(describe(error), seconds: 4)
             return false
         }
@@ -3847,6 +3888,8 @@ final class Player {
         loadingTimeout = Task {
             try? await Task.sleep(for: .seconds(20))
             guard !Task.isCancelled else { return }
+            // Avant, la roue s'arrêtait sans un mot.
+            if loading, !status.playing { showToast(failureReason ?? tr("Ce titre met trop de temps à arriver : réseau trop faible ?"), seconds: 4) }
             loading = false
         }
     }
@@ -3982,11 +4025,35 @@ final class Player {
         do { try body(core) } catch { showToast(describe(error), seconds: 4) }
     }
 
+    /// Dernier échec expliqué, et quand : une page restée vide en affiche la raison (voir `RetryNote`).
+    @ObservationIgnored private var lastFailure: (text: String, at: Date)?
+
+    /// Pourquoi une page n'a pas pu se charger à l'instant. `nil` : raison inconnue.
+    var failureReason: String? {
+        if networkSignature == "none" { return tr("Pas de connexion internet.") }
+        // Session pas ouverte : c'est elle qui bloque, même si son échec date un peu.
+        guard let last = lastFailure, !sessionReady || last.at.timeIntervalSinceNow > -10 else { return nil }
+        return last.text
+    }
+
     func describe(_ error: Error) -> String {
-        switch error as? CoreError {
+        let text = reason(error)
+        lastFailure = (text, Date())
+        return text
+    }
+
+    /// Message du cœur, en français, dans la langue de l'app.
+    private func coreText(_ m: String) -> String {
         // Refus de Deezer (playlist bloquée un moment…) : avant, sa réponse brute s'affichait, en anglais et avec les numéros.
-        case .Api(let m) where m.contains("PERMISSION_ERROR"): return tr("Deezer refuse l'accès pour le moment.")
-        case .Api(let m): return trCore(m) // messages du cœur, en français
+        if m.contains("PERMISSION_ERROR") { return tr("Deezer refuse l'accès pour le moment.") }
+        // iOS sait qu'il n'y a aucun réseau : dit simplement (le cœur, lui, ne voit que des échecs).
+        if networkSignature == "none", BackgroundDownloadManager.networkMessages.contains(where: m.hasPrefix) { return tr("Pas de connexion internet.") }
+        return trCore(m)
+    }
+
+    private func reason(_ error: Error) -> String {
+        switch error as? CoreError {
+        case .Api(let m): return coreText(m)
         // Détail du système (souvent en anglais) précédé d'un texte traduit : avant, le texte brut du cœur s'affichait seul.
         case .Keychain(let m): return tr("Trousseau de l'iPhone inaccessible : %@", m)
         case .Player: return tr("Lecteur indisponible.")
@@ -4065,7 +4132,7 @@ final class Player {
             noteEpisodeProgress()
             syncStatus()
             // Message court du cœur (en français, traduit s'il est connu) : bulle discrète, pas une alerte à fermer.
-            showToast(trCore(m), seconds: 4)
+            showToast(coreText(m), seconds: 4)
         case .sessionExpired:
             // Session refusée pendant la lecture (suivant, enchaînement, CarPlay) : écran de connexion, comme pour une page.
             awaiting = nil
@@ -4129,6 +4196,9 @@ final class Player {
             scheduleDownloadsRefresh() // hors du fil de l'interface (un contrôle de fichier par titre téléchargé)
         case .listened:
             listened()
+        case .upload(let sent, let total):
+            // Arrivé après la fin de l'envoi : ignoré.
+            if mp3Upload != nil { mp3Upload = Mp3Upload(sent: sent, total: total) }
         }
         switch event {
         case .track, .started, .state, .stopped, .closed:
@@ -4161,6 +4231,9 @@ final class Player {
     private func interruptionBegan(suspended: Bool) {
         if suspended {
             AudioSession.invalidate()
+            // iOS 27 annonce aussi un appel de cette façon quand rien ne joue : la musique qui attendait le réseau serait repartie
+            // pendant l'appel.
+            core?.stopWaiting()
             return
         }
         guard let core else { return }

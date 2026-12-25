@@ -15,7 +15,7 @@ use tokio::io::AsyncReadExt;
 pub enum DownloadError {
     #[error(transparent)]
     Api(#[from] dz_api::DeezerError),
-    #[error("http: {0}")]
+    #[error("http: {}", dz_api::http_text(.0))]
     Http(#[from] reqwest::Error),
     #[error("stockage : {0}")]
     Io(#[from] io::Error),

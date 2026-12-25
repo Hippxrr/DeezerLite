@@ -125,6 +125,44 @@ func openCard(_ card: Card, route: (Route) -> Void, genre: (GenrePage) -> Void) 
     }
 }
 
+/// Toutes les sorties d'un artiste, en liste (« Discographie › » sur sa page). `artist` : la page de l'artiste, déjà en mémoire.
+struct DiscographyPage: Hashable {
+    let artist: Route
+}
+
+struct DiscographyView: View {
+    @Environment(Player.self) private var player
+    let page: DiscographyPage
+    @State private var albums: [Card]?
+    @State private var failed = false
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 10) {
+                if let albums {
+                    ForEach(albums.indices, id: \.self) { i in CardRow(card: albums[i]) }
+                } else if failed {
+                    RetryNote { await load() }
+                } else {
+                    ProgressView().padding(.top, 40)
+                }
+            }
+            .glassGroup()
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .navigationTitle(tr("Discographie"))
+        .navigationBarTitleDisplayMode(.inline)
+        .task { if albums == nil { await load() } }
+    }
+
+    private func load() async {
+        failed = false
+        albums = await player.detail(page.artist, force: false)?.albums
+        failed = albums == nil
+    }
+}
+
 /// Page d'un genre : ses rangées (playlists, albums, artistes, sous-genres), comme sur le bureau.
 struct GenreView: View {
     @Environment(Player.self) private var player
@@ -1052,15 +1090,12 @@ struct ShelfRow: View {
     var hideLabel: String?
     var onHide: (() -> Void)?
     var onOpen: ((Card) -> Void)?
+    /// Page de toute la rangée, ouverte par son titre (« Discographie › »).
+    var all: DiscographyPage?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.title3.bold()).padding(.horizontal, 16)
-                .contextMenu {
-                    if let onHide, let hideLabel {
-                        Button(role: .destructive, action: onHide) { Label(tr("Masquer « %@ » de l'accueil", hideLabel), systemImage: "eye.slash") }
-                    }
-                }
+            header
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(cards.indices, id: \.self) { i in CardView(card: cards[i], onOpen: onOpen) }
@@ -1069,6 +1104,28 @@ struct ShelfRow: View {
                 .scrollTargetLayout()
             }
             .scrollTargetBehavior(.viewAligned)
+        }
+    }
+
+    @ViewBuilder private var header: some View {
+        if let all {
+            NavigationLink(value: all) {
+                HStack(spacing: 6) {
+                    Text(title).font(.title3.bold())
+                    Image(systemName: "chevron.right").font(.subheadline.weight(.bold)).foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+        } else {
+            Text(title).font(.title3.bold()).padding(.horizontal, 16)
+                .contextMenu {
+                    if let onHide, let hideLabel {
+                        Button(role: .destructive, action: onHide) { Label(tr("Masquer « %@ » de l'accueil", hideLabel), systemImage: "eye.slash") }
+                    }
+                }
         }
     }
 }
@@ -1503,14 +1560,19 @@ struct EdgeOnlyBack: UIViewRepresentable {
 /// Chargement en échec sans copie à afficher : un message et « Réessayer » (avant, des squelettes sans fin).
 struct RetryNote: View {
     let retry: () async -> Void
+    /// Raison de l'échec, si elle est connue.
+    @State private var reason: String?
 
     var body: some View {
         VStack(spacing: 12) {
             Text(tr("Impossible de charger la page.")).foregroundStyle(.secondary)
-            Button(tr("Réessayer")) { Task { await retry() } }
+            if let reason { Text(reason).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center) }
+            Button(tr("Réessayer")) { Task { await retry(); reason = Player.shared.failureReason } }
                 .buttonStyle(.bordered)
         }
         .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24)
         .padding(.top, 40)
+        .onAppear { reason = Player.shared.failureReason }
     }
 }

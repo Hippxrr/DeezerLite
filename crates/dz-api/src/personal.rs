@@ -43,7 +43,8 @@ impl DeezerClient {
     }
 
     /// Envoie un MP3 sur le compte (formulaire multipart, champ « file », comme le site). Renvoie la réponse du serveur.
-    pub async fn upload_personal_song(&self, file_name: &str, mp3: Vec<u8>) -> Result<Value> {
+    /// `progress(envoyé, total)` : octets, à chaque morceau parti.
+    pub async fn upload_personal_song(&self, file_name: &str, mp3: Vec<u8>, progress: impl Fn(u64, u64) + Send + 'static) -> Result<Value> {
         let session = self.session().await.ok_or_else(|| DeezerError::Gateway("session Deezer fermée".into()))?;
         let sid = session.sid.ok_or_else(|| DeezerError::Gateway("session Deezer sans identifiant".into()))?;
         // Nom du fichier : sans « & » (le site les retire) ni guillemet (il cassait l'en-tête du formulaire), et
@@ -65,13 +66,16 @@ impl DeezerClient {
         );
         let body = crate::cover::multipart_body(&boundary, "file", &name, "audio/mpeg", &mp3);
         drop(mp3); // déjà copié dans le formulaire : une copie de moins en mémoire pendant l'envoi
+        let total = body.len();
         // Client à part, sans délai de lecture : Deezer ne répond qu'une fois tout reçu. Avec celui de la session, un envoi de plus
         // de 20 s (gros MP3, réseau lent) échouait toujours.
         let answer: Value = Self::http_builder(self.jar.clone())
             .build()?
             .post(url)
             .header(reqwest::header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
-            .body(body)
+            // Taille donnée : sans elle, un corps envoyé par morceaux part en « chunked ».
+            .header(reqwest::header::CONTENT_LENGTH, total)
+            .body(reqwest::Body::wrap_stream(in_pieces(body, progress)))
             .timeout(std::time::Duration::from_secs(300))
             .send()
             .await?
@@ -132,6 +136,18 @@ impl DeezerClient {
             .await;
         Ok(cleaned)
     }
+}
+
+/// Corps du formulaire envoyé par morceaux de 64 Kio : `progress(envoyé, total)` à chaque départ. Avant, il partait d'un bloc, sans
+/// aucun moyen de savoir où en était un envoi de plusieurs minutes.
+fn in_pieces(body: Vec<u8>, progress: impl Fn(u64, u64) + Send + 'static) -> impl futures_util::Stream<Item = std::io::Result<Vec<u8>>> + Send + 'static {
+    const PIECE: usize = 64 << 10;
+    let total = body.len();
+    futures_util::stream::iter((0..total).step_by(PIECE).map(move |at| {
+        let end = (at + PIECE).min(total);
+        progress(end as u64, total as u64);
+        Ok(body[at..end].to_vec())
+    }))
 }
 
 /// Vrai si le fichier contient du son MP3 (MPEG audio) : une trame valable suivie d'une autre du même genre, au début
@@ -482,6 +498,51 @@ fn info_frame(audio: &[u8], frames: u32, vbr: bool) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Envoi par morceaux : le serveur reçoit le même corps, avec sa taille, et la progression va jusqu'au bout.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_body_sent_in_pieces_arrives_whole_with_its_progress() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let body: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let wanted = body.clone();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let (mut got, mut buf) = (Vec::new(), [0u8; 8192]);
+            let head = loop {
+                let n = socket.read(&mut buf).unwrap();
+                got.extend_from_slice(&buf[..n]);
+                if let Some(at) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break at + 4;
+                }
+            };
+            while got.len() < head + wanted.len() {
+                let n = socket.read(&mut buf).unwrap();
+                assert!(n > 0, "corps coupé");
+                got.extend_from_slice(&buf[..n]);
+            }
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+            let headers = String::from_utf8_lossy(&got[..head]).to_lowercase();
+            assert!(headers.contains("content-length: 200000") && !headers.contains("chunked"), "{headers}");
+            assert!(got[head..] == wanted[..]);
+        });
+        let steps = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = steps.clone();
+        let total = body.len();
+        let stream = in_pieces(body, move |sent, total| seen.lock().unwrap().push((sent, total)));
+        let answer = reqwest::Client::new()
+            .post(url)
+            .header(reqwest::header::CONTENT_LENGTH, total)
+            .body(reqwest::Body::wrap_stream(stream))
+            .send()
+            .await
+            .unwrap();
+        assert!(answer.status().is_success());
+        server.join().unwrap();
+        assert_eq!(*steps.lock().unwrap(), [(65_536, 200_000), (131_072, 200_000), (196_608, 200_000), (200_000, 200_000)]);
+    }
+
 
     /// MP3 factice : MPEG 1 couche III, 128 kbit/s, 44,1 kHz (trames de 417 octets, 1152 échantillons ≈ 26,1 ms),
     /// numérotées dans leur 5e octet.

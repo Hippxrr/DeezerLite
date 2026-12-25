@@ -49,6 +49,44 @@ struct Mp3FilePicker: UIViewControllerRepresentable {
     }
 }
 
+/// Envoi en cours, en bas de la fenêtre d'import : étape, avancée, et de quoi l'arrêter. À part : lui seul est refait à chaque
+/// pour cent, pas toute la fenêtre.
+private struct Mp3UploadCard: ViewModifier {
+    @Environment(Player.self) private var player
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if let upload = player.mp3Upload { card(upload) }
+        }
+    }
+
+    private func card(_ upload: Player.Mp3Upload) -> some View {
+        let done = upload.total > 0 ? Double(upload.sent) / Double(upload.total) : 0
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(upload.total == 0 ? tr("Préparation du MP3…") : upload.sent < upload.total ? tr("Envoi du MP3…") : tr("Deezer enregistre le MP3…"))
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(done.formatted(.percent.precision(.fractionLength(0)).locale(LanguageStore.shared.locale)))
+                    .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+            }
+            ProgressView(value: done)
+            HStack {
+                if upload.total > 0 {
+                    Text(tr("%@ sur %@", fileSize(upload.sent), fileSize(upload.total)))
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+                Spacer()
+                Button(tr("Arrêter"), role: .destructive) { player.stopMp3Upload() }.font(.subheadline.weight(.semibold))
+            }
+        }
+        .padding(16)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+    }
+}
+
 /// Import d'un MP3 (fichier choisi) ou modification d'un MP3 déjà envoyé sur le compte.
 struct Mp3Edit: Identifiable {
     let id = UUID()
@@ -200,6 +238,7 @@ struct Mp3EditView: View {
                     .onChange(of: to) { _, v in if v < from + 1 { to = min(length, from + 1) } }
                 }
             }
+            .modifier(Mp3UploadCard())
             .navigationTitle(edit.track == nil ? tr("Importer un MP3") : tr("Modifier le MP3"))
             .task { await prepareCut() }
             // La copie du fichier est supprimée à la fermeture de la fenêtre (voir `Player.mp3Editor`), pas ici : cachée un

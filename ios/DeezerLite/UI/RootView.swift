@@ -448,8 +448,9 @@ struct MainTabs: View {
             picked = nil
             player.coverTarget = nil
             Task {
-                guard let data = try? await item.loadTransferable(type: Data.self) else { return }
-                let image = await Task.detached(priority: .userInitiated) { CoverCropView.load(data) }.value
+                // Photo introuvable (iCloud sans réseau…) : dit. Avant, il ne se passait rien.
+                let data = try? await item.loadTransferable(type: Data.self)
+                let image = await Task.detached(priority: .userInitiated) { data.flatMap { CoverCropView.load($0) } }.value
                 guard let image else { player.showToast(tr("Image illisible : choisis une autre photo."), seconds: 4); return }
                 crop = CoverCrop(card: card, image: image)
             }
@@ -593,6 +594,7 @@ struct TabStack<Content: View>: View {
                 }
                 .navigationDestination(for: LibrarySection.self) { LibrarySectionView(section: $0).miniPlayerSpace().pageBackground() }
                 .navigationDestination(for: GenrePage.self) { GenreView(page: $0).miniPlayerSpace().pageBackground() }
+                .navigationDestination(for: DiscographyPage.self) { DiscographyView(page: $0).miniPlayerSpace().pageBackground() }
         }
         .id(rebuilds)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).width } action: { stackWidth = $0 }

@@ -2649,7 +2649,7 @@ private struct SoundMenu: View {
             Menu {
                 Picker(tr("Minuterie"), selection: Binding(get: { player.sleepTimer }, set: { player.setSleepTimer($0) })) {
                     Text(tr("Désactivée")).tag(Player.SleepTimer?.none)
-                    ForEach([15, 30, 45, 60], id: \.self) { m in
+                    ForEach([10, 15, 30, 45, 60], id: \.self) { m in
                         Text(tr("%@ min", "\(m)")).tag(Player.SleepTimer?.some(.minutes(m)))
                     }
                     Text(tr("Fin du titre")).tag(Player.SleepTimer?.some(.trackEnd))
@@ -3132,6 +3132,7 @@ private struct LyricsPanel: View {
     @State private var loaded = false
     /// Paroles pas chargées (réseau) ; `attempt` relance le chargement (bouton « Réessayer »).
     @State private var failed = false
+    @State private var why = ""
     @State private var attempt = 0
     /// Demande déjà faite (titre et essai) : au retour dans l'app, rien n'est redemandé si le titre n'a pas changé.
     @State private var shownFor: String?
@@ -3173,7 +3174,7 @@ private struct LyricsPanel: View {
                 }
             } else if failed {
                 VStack(spacing: 12) {
-                    Text(tr("Impossible de charger les paroles. Vérifie ta connexion."))
+                    Text(tr("Impossible de charger les paroles : %@", why))
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.6))
                         .multilineTextAlignment(.center)
@@ -3228,6 +3229,7 @@ private struct LyricsPanel: View {
                     lyrics = found
                 } catch {
                     if Task.isCancelled { return }
+                    why = player.describe(error)
                     failed = true
                 }
             }

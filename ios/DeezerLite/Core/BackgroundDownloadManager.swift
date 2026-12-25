@@ -374,11 +374,15 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         player?.downloadUpdated(DownloadUpdate(id: id, state: .queued, progress: 0, error: nil))
     }
 
+    /// Début des messages du cœur pour ce qui passe tout seul : réseau, ou Deezer en panne (voir `friendly_error`).
+    static let networkMessages = ["Connexion trop faible", "Pas de connexion internet", "Connexion sécurisée impossible", "Deezer est injoignable",
+                                  "Connexion coupée", "Réponse illisible de Deezer", "Deezer est en panne", "Trop de demandes à Deezer"]
+
     /// Erreur due au réseau (absent, coupé, trop lent) plutôt qu'au titre lui-même.
     func isNetworkError(_ error: Error) -> Bool {
         if !networkUp { return true }
-        // Message du cœur pour toutes les erreurs de connexion (voir `friendly_error`).
-        if let coreError = error as? CoreError, case .Api(let message) = coreError, ["Connexion trop faible", "Deezer ne répond pas", "ce profil Deezer"].contains(where: message.hasPrefix) { return true }
+        if let coreError = error as? CoreError, case .Api(let message) = coreError,
+           message.hasPrefix("ce profil Deezer") || Self.networkMessages.contains(where: message.hasPrefix) { return true }
         let ns = error as NSError
         // Serveur des fichiers en panne, ou qui refuse un moment : les suivants échoueraient pareil. Avant, toute la file passait
         // en « Échec », un titre après l'autre.

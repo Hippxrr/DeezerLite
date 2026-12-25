@@ -79,9 +79,21 @@ fn day_number(d: &str) -> Option<i64> {
     Some(era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy)
 }
 
+/// Erreur de réseau avec ses causes (délai dépassé, adresse introuvable, connexion coupée…). Avant, seule la première ligne
+/// restait (« error sending request ») : l'app affichait le même message pour toutes.
+pub fn http_text(e: &reqwest::Error) -> String {
+    let mut text = e.to_string();
+    let mut cause = std::error::Error::source(e);
+    while let Some(c) = cause {
+        text = format!("{text}: {c}");
+        cause = c.source();
+    }
+    text
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DeezerError {
-    #[error("http: {0}")]
+    #[error("http: {}", http_text(.0))]
     Http(reqwest::Error),
     /// Session que Deezer n'a pas pu ouvrir à l'instant, réseau coupé (voir `ensure_session`).
     #[error("http: error sending request (session pas ouverte)")]
@@ -912,9 +924,20 @@ fn is_write(method: &str) -> bool {
         }
         // B) jeton du titre redemandé (celui gardé en mémoire a peut-être expiré)
         if from_cache {
+            let known = info.fallback_id;
             attempts.push(
                 async move {
                     let r = match self.track_info(id).await {
+                        // Retiré depuis, avec un remplaçant que la fiche gardée ne connaissait pas : c'est lui qui est lu. Avant, le
+                        // titre était refusé puis sauté.
+                        Ok(fresh) if fresh.restricted && fresh.fallback_id.is_some_and(|fb| Some(fb) != known) => {
+                            let fb = fresh.fallback_id.unwrap_or(id);
+                            match self.track_info(fb).await.map(|i| i.track_token) {
+                                Ok(Some(t)) => self.media_once(&t, quality).await.map(|media| ResolvedMedia { media, stream_id: fb, info: fresh }),
+                                Ok(None) => Err(DeezerError::NoMediaSource),
+                                Err(e) => Err(e),
+                            }
+                        }
                         Ok(fresh) => match fresh.track_token.clone() {
                             Some(t) => match self.media_once(&t, quality).await {
                                 // Jeton neuf refusé lui aussi : la licence de lecture a expiré en même temps (app restée

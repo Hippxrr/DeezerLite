@@ -788,6 +788,8 @@ pub enum Event {
     DownloadsChanged,
     /// Deezer a reçu au moins une écoute : « Écouté récemment » et les dernières écoutes ont changé.
     Listened,
+    /// Envoi d'un MP3 sur le compte : octets partis, à chaque pour cent (voir `personal_upload`).
+    Upload { sent: u64, total: u64 },
 }
 
 /// Implémenté en Swift. Appelé depuis un thread Rust : Swift le renvoie lui-même au thread principal.
@@ -876,6 +878,8 @@ pub struct Core {
     paused_play: AtomicU64,
     /// Dernière sortie de l'artiste cherché, demandée pendant la recherche (voir `search`).
     latest: LatestSlot,
+    /// Arrêt demandé de l'envoi d'un MP3 (voir `cancel_personal_upload`).
+    stop_upload: Mutex<Arc<tokio::sync::Notify>>,
 }
 
 type LatestCell = Arc<tokio::sync::OnceCell<Option<ApiCard>>>;
@@ -1076,6 +1080,7 @@ impl Core {
             play_gen: AtomicU64::new(0),
             paused_play: AtomicU64::new(0),
             latest: LatestSlot::default(),
+            stop_upload: Mutex::default(),
         }))
     }
 
@@ -2004,6 +2009,12 @@ impl Core {
         self.offline.saved_covers()
     }
 
+    /// Tous les titres téléchargés, ceux des playlists et albums compris (recherche dans la Bibliothèque). Leur pochette
+    /// enregistrée est déjà connue de l'app (`saved_covers`) : aucun accès disque ici.
+    pub fn all_downloads(&self) -> Vec<Track> {
+        self.offline.list().iter().map(|t| Track::from(&t.info)).collect()
+    }
+
     pub fn standalone_downloads(&self) -> Vec<Track> {
         tracks(&self.offline.standalone_infos())
     }
@@ -2043,6 +2054,9 @@ impl Core {
         end_ms: u64,
     ) -> Result<i64, CoreError> {
         let api = self.api.clone();
+        // Un nouveau par envoi : un arrêt touché trop tard, une fois l'envoi d'avant fini, ne coupe pas celui-ci.
+        let stop = Arc::new(tokio::sync::Notify::new());
+        *self.stop_upload.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = stop.clone();
         // Contenu vérifié : autre chose qu'un MP3, envoyé sous le nom « .mp3 », donnait un titre cassé chez Deezer.
         if !dz_api::is_mp3(&mp3) {
             return Err(CoreError::Api("Ce fichier n'est pas un MP3.".into()));
@@ -2063,13 +2077,34 @@ impl Core {
         let album = if album.trim().is_empty() { "MP3" } else { album.trim() };
         let tagged = dz_api::tag_mp3(&audio, title.trim(), artist.trim(), album, cover.as_deref());
         drop(audio);
-        let results = self.run(async move { api.upload_personal_song(&file_name, tagged).await }).await??;
+        let (listener, percent) = (self.listener.clone(), AtomicU64::new(0));
+        let progress = move |sent: u64, total: u64| {
+            let now = sent * 100 / total.max(1);
+            if percent.swap(now, Ordering::Relaxed) != now {
+                listener.on_event(Event::Upload { sent, total });
+            }
+        };
+        let results = self
+            .run(async move {
+                tokio::select! {
+                    // Un arrêt demandé pendant la préparation du fichier est lu en premier : rien ne part.
+                    biased;
+                    () = stop.notified() => Err(CoreError::Api("Envoi arrêté.".into())),
+                    r = api.upload_personal_song(&file_name, tagged, progress) => r.map_err(CoreError::from),
+                }
+            })
+            .await??;
         let id = match &results {
             dz_api::serde_json::Value::String(s) => s.trim().parse::<i64>().ok(),
             dz_api::serde_json::Value::Number(n) => n.as_i64(),
             _ => None,
         };
         Ok(id.map_or(0, |n| -n.abs()))
+    }
+
+    /// Arrête l'envoi du MP3 en cours (`personal_upload` échoue alors avec « Envoi arrêté. »).
+    pub fn cancel_personal_upload(&self) {
+        self.stop_upload.lock().unwrap_or_else(std::sync::PoisonError::into_inner).notify_one();
     }
 
     /// Change le nom, l'artiste et l'album d'un MP3 importé.
@@ -2445,6 +2480,11 @@ impl Core {
         self.repair_lost_extras();
     }
 
+    /// Coupure du son alors que rien ne jouait : si la musique attendait le réseau, elle ne repartira pas seule.
+    pub fn stop_waiting(&self) {
+        let _ = self.player.send(PlayerCmd::StopWaiting);
+    }
+
     /// Appel, Siri, alarme : iOS coupe la sortie.
     pub fn audio_interrupted(&self) {
         let _ = self.player.pause();
@@ -2804,34 +2844,51 @@ fn friendly_error(raw: &str) -> Option<String> {
     if lower.starts_with("préchargement") {
         return None;
     }
-    // Formulations précises de reqwest / hyper / rustls. Plus de « connect », « tls » ou « eof » seuls : ils attrapaient
+    // Un message par cause : avant, tout problème de réseau donnait le même, et la vraie raison restait inconnue. Le début de
+    // ceux qui passent tout seuls est connu de l'app, qui garde alors les téléchargements en attente (`networkMessages`).
+    let has = |keys: &[&str]| keys.iter().any(|k| lower.contains(k));
+    // « HTTP status server error (503 Service Unavailable) » : le numéro est gardé.
+    let status = lower.split_once("http status ").and_then(|(_, s)| s.split_once(" error (")).and_then(|(_, s)| s.get(..3)).filter(|c| c.bytes().all(|b| b.is_ascii_digit()));
+    match status {
+        Some("429") => return Some("Trop de demandes à Deezer d'un coup. Réessaie dans un instant.".into()),
+        Some(code) if code.starts_with('5') => return Some(format!("Deezer est en panne pour le moment : HTTP {code}")),
+        Some(code @ ("404" | "410")) => return Some(format!("Fichier ou page introuvable sur le serveur : HTTP {code}")),
+        Some(code) => return Some(format!("Le serveur a refusé la demande : HTTP {code}")),
+        None => {}
+    }
+    // Formulations précises de reqwest / hyper / rustls / iOS. Plus de « connect », « tls » ou « eof » seuls : ils attrapaient
     // aussi « déconnecté », « session déconnectée »… et les affichaient comme un problème de réseau.
-    const NETWORK: &[&str] = &[
-        "error sending request",
-        "error trying to connect",
-        "connection refused",
-        "connection reset",
-        "connection closed",
-        "connection aborted",
-        "timed out",
-        "operation timed out",
-        "dns error",
-        "failed to lookup address",
-        "network is unreachable",
-        "host is unreachable",
-        "broken pipe",
-        "reset by peer",
-        "tls handshake",
-        "unexpected eof",
+    const CAUSES: &[(&[&str], &str)] = &[
+        (&["quota"], "Trop de demandes à Deezer d'un coup. Réessaie dans un instant."),
+        (&["timed out", "deadline has elapsed"], "Connexion trop faible : Deezer n'a pas répondu à temps."),
+        (&["dns error", "failed to lookup address", "network is unreachable", "network is down"], "Pas de connexion internet : adresse du serveur introuvable."),
+        (&["certificate", "tls handshake", "handshake failure"], "Connexion sécurisée impossible (portail Wi-Fi, VPN ou date de l'iPhone ?)."),
+        (&["connection refused", "host is unreachable", "no route to host"], "Deezer est injoignable sur ce réseau (VPN, Wi-Fi qui bloque ?)."),
+        (
+            &["connection reset", "connection closed", "connection aborted", "broken pipe", "reset by peer", "unexpected eof", "connection was not connected", "incompletemessage"],
+            "Connexion coupée pendant l'échange avec Deezer. Réessaie.",
+        ),
+        (&["error decoding response body"], "Réponse illisible de Deezer (portail Wi-Fi à valider, maintenance ?)."),
+        (&["error sending request", "error trying to connect", "request or response body error"], "Connexion trop faible pour joindre Deezer. Réessaie quand le réseau sera meilleur."),
+        (&["flux interrompu avant la fin"], "Lecture arrêtée : la connexion a coupé avant la fin du titre."),
+        // Le numéro reste : l'app y reconnaît le manque de place (`isOutOfSpace`).
+        (&["os error 28"], "Stockage de l'iPhone plein (os error 28)."),
+        (&["data_error"], "Introuvable chez Deezer (contenu retiré ?)."),
+        (&["valid_token_required", "need_user_auth", "invalid csrf"], "Session Deezer à renouveler. Réessaie ; si ça continue, reconnecte-toi."),
     ];
-    if NETWORK.iter().any(|k| lower.contains(k)) {
-        return Some("Connexion trop faible pour joindre Deezer. Réessaie quand le réseau sera meilleur.".into());
+    if let Some((_, text)) = CAUSES.iter().find(|(keys, _)| has(keys)) {
+        return Some((*text).into());
     }
-    // Page qui n'est pas celle de Deezer (portail Wi-Fi, maintenance), erreur du serveur, ou trop de demandes à la suite. Avant,
-    // ce dernier refus, qui ne dure qu'un moment, mettait toute la file des téléchargements en échec.
-    if ["error decoding response body", "http status server error", "quota", "(429"].iter().any(|k| lower.contains(k)) {
-        return Some("Deezer ne répond pas correctement pour le moment (maintenance, portail Wi-Fi ?). Réessaie dans un instant.".into());
-    }
+    // Cause inconnue : le détail technique est gardé, précédé de ce qui a échoué.
+    const KINDS: &[(&str, &str)] = &[
+        ("erreur gateway: ", "Erreur de Deezer : "),
+        ("json: ", "Réponse inattendue de Deezer : "),
+        ("décodage: ", "Fichier audio abîmé ou illisible : "),
+        ("périphérique audio: ", "Sortie audio indisponible : "),
+        ("http: ", "Erreur de réseau : "),
+    ];
+    let renamed = KINDS.iter().find_map(|(from, to)| raw.strip_prefix(from).map(|rest| format!("{to}{rest}")));
+    let raw = renamed.as_deref().unwrap_or(raw);
     // Adresse retirée du message (jeton de session, adresse signée du fichier) : « … for url (…) ».
     let mut text = raw.to_owned();
     while let Some(start) = text.find(" for url (") {
@@ -2952,17 +3009,35 @@ mod tests {
     #[test]
     fn errors_are_readable_and_prefetch_is_silent() {
         assert_eq!(friendly_error("préchargement: http: error sending request for url (https://media.deezer.com/v1/get_url)"), None);
-        assert!(friendly_error("http: error sending request for url (x)").unwrap().starts_with("Connexion trop faible"));
-        assert!(friendly_error(&dz_api::DeezerError::Unreachable.to_string()).unwrap().starts_with("Connexion trop faible"));
-        // Refus passagers : l'app garde les téléchargements en attente au lieu de les mettre en échec (début du message).
-        for raw in ["erreur gateway: {\"QUOTA_ERROR\":\"Quota exceeded\"}", "http: HTTP status client error (429 Too Many Requests) for url (x)"] {
-            assert!(friendly_error(raw).unwrap().starts_with("Deezer ne répond pas"), "{raw}");
+        // Une cause, un message. Ceux du premier groupe laissent les téléchargements en attente au lieu de les mettre en échec :
+        // leur début est dans `networkMessages` (BackgroundDownloadManager.swift).
+        for (raw, start) in [
+            ("http: error sending request for url (x)", "Connexion trop faible"),
+            (dz_api::DeezerError::Unreachable.to_string().as_str(), "Connexion trop faible"),
+            ("http: error sending request: operation timed out", "Connexion trop faible : Deezer n'a pas répondu"),
+            ("http: error decoding response body: operation timed out", "Connexion trop faible : Deezer n'a pas répondu"),
+            ("http: error sending request: client error (Connect): dns error: failed to lookup address information", "Pas de connexion internet"),
+            ("http: error sending request: client error (Connect): invalid peer certificate: Expired", "Connexion sécurisée impossible"),
+            ("http: error sending request: client error (Connect): tcp connect error: Connection refused (os error 61)", "Deezer est injoignable"),
+            ("http: error sending request: connection error: Connection reset by peer (os error 54)", "Connexion coupée"),
+            ("http: error decoding response body for url (https://x/?api_token=s)", "Réponse illisible de Deezer"),
+            ("http: HTTP status server error (503 Service Unavailable) for url (x)", "Deezer est en panne pour le moment : HTTP 503"),
+            ("erreur gateway: {\"QUOTA_ERROR\":\"Quota exceeded\"}", "Trop de demandes à Deezer"),
+            ("http: HTTP status client error (429 Too Many Requests) for url (x)", "Trop de demandes à Deezer"),
+            // Ceux-ci ne passent pas tout seuls.
+            ("http: HTTP status client error (403 Forbidden) for url (https://x/?api_token=secret)", "Le serveur a refusé la demande : HTTP 403"),
+            ("http: HTTP status client error (404 Not Found) for url (x)", "Fichier ou page introuvable sur le serveur : HTTP 404"),
+            ("erreur gateway: {\"DATA_ERROR\":\"no data\"}", "Introuvable chez Deezer"),
+            ("erreur gateway: playlist incomplète (réseau), réessaie", "Erreur de Deezer : playlist incomplète"),
+            ("stockage : No space left on device (os error 28)", "Stockage de l'iPhone plein (os error 28)"),
+            ("décodage: flux interrompu avant la fin", "Lecture arrêtée"),
+            ("décodage: aucune piste audio", "Fichier audio abîmé ou illisible : aucune piste audio"),
+        ] {
+            let text = friendly_error(raw).unwrap();
+            assert!(text.starts_with(start) && !text.contains("url") && !text.contains("secret"), "{raw} → {text}");
         }
-        assert!(friendly_error("http: error decoding response body for url (https://x/?api_token=s)").unwrap().starts_with("Deezer ne répond pas"));
-        assert_eq!(
-            friendly_error("http: HTTP status client error (403 Forbidden) for url (https://x/?api_token=secret)").as_deref(),
-            Some("http: HTTP status client error (403 Forbidden)")
-        );
+        // Une cause inconnue garde son détail, sans l'adresse.
+        assert_eq!(friendly_error("http: error following redirect for url (https://x/?api_token=secret)").as_deref(), Some("Erreur de réseau : error following redirect"));
         assert_eq!(friendly_error("Lecture interrompue, nouvelle tentative…").as_deref(), Some("Lecture interrompue, nouvelle tentative…"));
         // Plus confondu avec un problème de réseau.
         assert_eq!(friendly_error("Session déconnectée").as_deref(), Some("Session déconnectée"));
