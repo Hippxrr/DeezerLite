@@ -744,7 +744,6 @@ struct SettingsView: View {
             .padding(14)
         }
         group(tr("Égaliseur")) { EqualizerPanel() }
-        AirPodsTestView() // TEMPORAIRE (test AirPods)
     }
 
     /// Qualité en Wi-Fi, en données mobiles, des téléchargements.

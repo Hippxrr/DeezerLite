@@ -25,14 +25,8 @@ enum NowPlaying {
     /// iOS appelle ces commandes sur le thread principal.
     static func setup(_ player: Player) {
         let cc = MPRemoteCommandCenter.shared()
-        AirPodsTest.shared.start() // TEMPORAIRE (test AirPods)
         func on(_ command: MPRemoteCommand, _ action: @escaping @MainActor (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus) {
-            command.addTarget { event in
-                MainActor.assumeIsolated { () -> MPRemoteCommandHandlerStatus in
-                    if AirPodsTest.shared.handled(event) { return .success } // TEMPORAIRE (test AirPods)
-                    return action(event)
-                }
-            }
+            command.addTarget { event in MainActor.assumeIsolated { action(event) } }
         }
         // Rien à jouer (file vidée, lancement sans dernière écoute) : la commande est refusée. Avant, la session audio
         // était activée pour rien et coupait l'app qui jouait (podcast…).
@@ -77,7 +71,6 @@ enum NowPlaying {
     /// sauté, sans pouvoir l'annuler).
     /// `rate` : vitesse d'un épisode de podcast, pour qu'iOS fasse avancer la position au bon rythme.
     static func update(track: Track?, status: Status, cover: String?, sharp: Bool = true, rate: Double = 1) {
-        if AirPodsTest.shared.keepsLockScreen(appPlaying: track != nil && status.playing) { return } // TEMPORAIRE (test AirPods)
         let center = MPNowPlayingInfoCenter.default()
         setJumps(track?.isEpisode == true)
         guard let track else {
