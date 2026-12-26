@@ -5,7 +5,8 @@ enum AudioSession {
     static func configure() {
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playback, mode: .default, policy: .longFormAudio)
+            // TEMPORAIRE (test AirPods) : essai C, sinon toujours `.longFormAudio`.
+            try session.setCategory(.playback, mode: .default, policy: AirPodsTest.plain ? .default : .longFormAudio)
             // Tampon plus long = moins de réveils du CPU. Écran verrouillé, iOS passe de lui-même à 4096 trames.
             try session.setPreferredIOBufferDuration(0.046)
         } catch {
