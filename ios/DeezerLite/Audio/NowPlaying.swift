@@ -22,12 +22,24 @@ enum NowPlaying {
     /// Position et vitesse envoyées en dernier, et quand.
     private static var sent: (elapsed: Double, rate: Double, at: Date) = (0, 0, .distantPast)
 
+    // TEMPORAIRE (test AirPods) : ceux de l'essai A s'il est allumé, sinon les habituels (`.shared()` et `.default()`).
+    private static var commands: MPRemoteCommandCenter { AirPodsTest.session?.remoteCommandCenter ?? .shared() }
+    private static var infoCenter: MPNowPlayingInfoCenter { AirPodsTest.session?.nowPlayingInfoCenter ?? .default() }
+
     /// iOS appelle ces commandes sur le thread principal.
     static func setup(_ player: Player) {
-        let cc = MPRemoteCommandCenter.shared()
+        let cc = commands
+        AirPodsTest.shared.start() // TEMPORAIRE (test AirPods)
         func on(_ command: MPRemoteCommand, _ action: @escaping @MainActor (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus) {
-            command.addTarget { event in MainActor.assumeIsolated { action(event) } }
+            command.addTarget { event in
+                MainActor.assumeIsolated { () -> MPRemoteCommandHandlerStatus in
+                    AirPodsTest.shared.received(event, cc) // TEMPORAIRE (test AirPods)
+                    return action(event)
+                }
+            }
         }
+        // TEMPORAIRE (test AirPods) : au cas où iOS envoie « stop » au retrait d'un AirPod.
+        if AirPodsTest.session != nil { on(cc.stopCommand) { _ in player.pause(); return .success } }
         // Rien à jouer (file vidée, lancement sans dernière écoute) : la commande est refusée. Avant, la session audio
         // était activée pour rien et coupait l'app qui jouait (podcast…).
         on(cc.playCommand) { _ in
@@ -56,13 +68,13 @@ enum NowPlaying {
 
     /// Suivant / précédent grisés sur l'écran verrouillé quand il n'y a pas de titre de ce côté.
     static func setSkips(next: Bool, previous: Bool) {
-        let cc = MPRemoteCommandCenter.shared()
+        let cc = commands
         if cc.nextTrackCommand.isEnabled != next { cc.nextTrackCommand.isEnabled = next }
         if cc.previousTrackCommand.isEnabled != previous { cc.previousTrackCommand.isEnabled = previous }
     }
 
     private static func setJumps(_ on: Bool) {
-        let cc = MPRemoteCommandCenter.shared()
+        let cc = commands
         for command in [cc.skipBackwardCommand, cc.skipForwardCommand] where command.isEnabled != on { command.isEnabled = on }
     }
 
@@ -71,7 +83,8 @@ enum NowPlaying {
     /// sauté, sans pouvoir l'annuler).
     /// `rate` : vitesse d'un épisode de podcast, pour qu'iOS fasse avancer la position au bon rythme.
     static func update(track: Track?, status: Status, cover: String?, sharp: Bool = true, rate: Double = 1) {
-        let center = MPNowPlayingInfoCenter.default()
+        let center = infoCenter
+        AirPodsTest.shared.playing(track != nil && status.playing) // TEMPORAIRE (test AirPods)
         setJumps(track?.isEpisode == true)
         guard let track else {
             center.nowPlayingInfo = nil
@@ -152,7 +165,7 @@ enum NowPlaying {
             }
             artwork = makeArtwork(image)
             sharpShown = true
-            let center = MPNowPlayingInfoCenter.default()
+            let center = infoCenter
             guard var info = center.nowPlayingInfo else { return }
             info[MPMediaItemPropertyArtwork] = artwork
             let elapsed = sent.elapsed + sent.rate * Date().timeIntervalSince(sent.at)
