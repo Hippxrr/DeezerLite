@@ -1099,7 +1099,7 @@ impl Core {
         match self.run(async move { api.init_session().await }).await? {
             Ok(_) => {
                 // Session ouverte : les écoutes gardées sans réseau (titres téléchargés) partent maintenant.
-                let _ = self.player.send(PlayerCmd::FlushListens);
+                let _ = self.player.send(PlayerCmd::FlushListens { network: false });
                 self.repair_lyrics();
                 Ok(true)
             }
@@ -1153,7 +1153,7 @@ impl Core {
             .and_then(|e| e.set_password(&arl))
             .map_err(|e| CoreError::Keychain(e.to_string()))?;
         self.forget_account_copies(); // peut-être un autre compte que le précédent
-        let _ = self.player.send(PlayerCmd::FlushListens);
+        let _ = self.player.send(PlayerCmd::FlushListens { network: false });
         self.repair_lyrics();
         Ok(())
     }
@@ -1383,7 +1383,7 @@ impl Core {
         self.run(async move { api.switch_profile(id).await.map(|_| ()) }).await??;
         self.forget_account_copies(); // celles du profil d'avant
         // Écoutes de ce profil gardées sans réseau : elles partent maintenant qu'il est ouvert.
-        let _ = self.player.send(PlayerCmd::FlushListens);
+        let _ = self.player.send(PlayerCmd::FlushListens { network: false });
         Ok(())
     }
 
@@ -2476,7 +2476,7 @@ impl Core {
     pub fn network_changed(&self) {
         self.api.reset_connections();
         // Retour du réseau : les écoutes faites hors ligne partent (rien ne se passe sans session ou sans réseau).
-        let _ = self.player.send(PlayerCmd::FlushListens);
+        let _ = self.player.send(PlayerCmd::FlushListens { network: true });
         self.repair_lost_extras();
     }
 

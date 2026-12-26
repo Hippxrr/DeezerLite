@@ -2068,6 +2068,7 @@ final class Player {
         profileEpoch += 1
         playRequests &+= 1 // une lecture encore demandée ne remet rien de ce compte
         lovedIds = []
+        lovedCard = nil // sa pochette restait affichée après la connexion d'un autre compte
         queue = []
         queueFrom = nil
         queueIndex = 0
@@ -3118,6 +3119,9 @@ final class Player {
     @ObservationIgnored private var sleepTask: Task<Void, Never>?
     /// « Fin du titre » : titre et heure d'arrêt de la tâche en cours (voir `scheduleSleep`).
     @ObservationIgnored private var sleepPlan: (id: Int64, end: Date)?
+    /// Délai passé, fin du titre attendue (voir `sleepAfterTrack`), et depuis quand la musique est arrêtée avant cette fin.
+    @ObservationIgnored private var sleepOverdue = false
+    @ObservationIgnored private var sleepQuietSince: Date?
     /// Volume pendant le fondu de fin (1 : normal).
     @ObservationIgnored private var sleepVolume: Float = 1
     /// Le son baisse doucement pendant ces secondes avant la pause (pas d'arrêt net).
@@ -3127,6 +3131,8 @@ final class Player {
         cancelSleepTask()
         sleepTimer = timer
         sleepAt = nil
+        sleepOverdue = false
+        sleepQuietSince = nil
         restoreSleepVolume()
         switch timer {
         case .minutes(let m)?:
@@ -3152,10 +3158,18 @@ final class Player {
         case .trackEnd?:
             // En pause : le son est déjà coupé, le volume revient à la normale pour la reprise.
             guard status.playing, status.durationMs > 0, let id = current?.id else {
+                if sleepOverdue, sleepQuietSince == nil { sleepQuietSince = Date() }
                 cancelSleepTask()
                 restoreSleepVolume()
                 return
             }
+            // Délai passé, puis musique arrêtée plus d'un quart d'heure : minuterie oubliée. Avant, elle restait armée : la musique
+            // relancée le lendemain s'arrêtait à la fin du premier titre. Plus court (écouteurs remis, appel, tunnel) : gardée.
+            if let quiet = sleepQuietSince, quiet.timeIntervalSinceNow < -900 {
+                setSleepTimer(nil)
+                return
+            }
+            sleepQuietSince = nil
             // Avec le fondu enchaîné, le titre suivant commence avant la fin : arrêt juste avant lui.
             delay = (Double(status.durationMs) / 1000 - position(at: Date()) - Double(crossfade)) / playRate - 0.3
             let end = Date().addingTimeInterval(delay)
@@ -3220,6 +3234,7 @@ final class Player {
         guard status.playing || loading else { finishSleep(); return }
         sleepTimer = .trackEnd
         sleepAt = nil
+        sleepOverdue = true
         scheduleSleep()
     }
 
@@ -3234,6 +3249,8 @@ final class Player {
         sleepPlan = nil
         sleepTimer = nil
         sleepAt = nil
+        sleepOverdue = false
+        sleepQuietSince = nil
         pause()
         // Volume normal une fois le son coupé (la pause le fait descendre à zéro) : la reprise se fait normalement.
         Task { [weak self] in
@@ -4231,9 +4248,6 @@ final class Player {
     private func interruptionBegan(suspended: Bool) {
         if suspended {
             AudioSession.invalidate()
-            // iOS 27 annonce aussi un appel de cette façon quand rien ne joue : la musique qui attendait le réseau serait repartie
-            // pendant l'appel.
-            core?.stopWaiting()
             return
         }
         guard let core else { return }
@@ -4281,6 +4295,9 @@ final class Player {
                     // comme une suspension de l'app. Notée « en cours », elle le serait restée pour toujours (aucune fin
                     // n'est envoyée), et la reprise après le prochain appel était perdue.
                     let idle = !((self.core?.status().playing ?? false) || self.loading)
+                    // Un appel est aussi annoncé de cette façon quand rien ne joue : la musique qui attendait le réseau serait repartie
+                    // pendant l'appel. Pas au réveil de l'app (raison 1) : l'appui sur lecture qui vient de la réveiller était annulé.
+                    if reason == nil && idle { self.core?.stopWaiting() }
                     self.interruptionBegan(suspended: reason == 1 || (reason == nil && idle))
                 }
             }

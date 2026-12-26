@@ -263,9 +263,12 @@ struct SearchView: View {
             searching = false
             return
         }
-        failed = false
+        // Pendant la frappe, « Recherche impossible » reste jusqu'au résultat suivant. Avant, chaque lettre la retirait avec ce qui est
+        // trouvé dans la Bibliothèque, et tout était relu puis recalculé après chaque échec.
+        if delay == .zero { failed = false }
         let key = "\(player.profileEpoch) \(player.podcastsOn) \(q)"
         if let known = kept[key], known.at.timeIntervalSinceNow > -600 {
+            failed = false
             searching = false
             withAnimation(.easeOut(duration: 0.18)) {
                 results = known.found
