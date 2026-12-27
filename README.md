@@ -10,7 +10,7 @@ A lightweight, native Deezer client for iPhone: a **SwiftUI** interface on top o
 networking, the play queue and audio.
 
 > 💬 **Bugs and ideas**: open an [issue](https://github.com/Hippxrr/DeezerLite/issues) (see [Contributing](#-contributing)).
-> Discord: `@chippooo.`
+> Discord: https://discord.gg/u6q8cavdVW
 >
 > 🤖 **Vibe-coded project**: largely written with AI, and tested step by step on a real iPhone.
 >
