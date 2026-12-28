@@ -408,8 +408,8 @@ struct SettingsView: View {
     @AppStorage("autoCrop") private var autoCrop = false
     /// Flou du fond de la pochette pleine largeur, en % (voir `CoverLoader.blurLevels`). Flou maximal propre à chaque
     /// hauteur (Haute, Entière). Avant, un seul pour les deux.
-    @AppStorage("bleedBlurStart") private var bleedBlurStart = 20.0
-    @AppStorage("bleedBlurMax") private var bleedBlurMax = 90.0
+    @AppStorage("bleedBlurStart") private var bleedBlurStart = 25.0
+    @AppStorage("bleedBlurMax") private var bleedBlurMax = 70.0
     @AppStorage("bleedBlurMaxWhole") private var bleedBlurMaxWhole = 90.0
     @AppStorage("saveCoverOnLongPress") private var saveCoverOnLongPress = false
     @AppStorage("homeGrid") private var homeGrid = false

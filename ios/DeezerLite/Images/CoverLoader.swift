@@ -302,13 +302,13 @@ final class CoverLoader: @unchecked Sendable {
     /// `classic` : pochette entière (pas haute) : le flou d'avant, net sous la pochette.
     /// `center` : centre de la partie montrée, en fraction de la largeur de la pochette (recadrage auto ; 0,5 : centrée).
     /// Réglages › Grand lecteur, de 0 à 1 : flou au départ, sous la pochette (Haute seulement) et flou maximal (part du
-    /// rayon de 110). Par défaut 20 % et 90 %, choisis à l'essai (avant : 30 % et 100 %). Lus une fois par fond fait, rien
+    /// rayon de 110). Par défaut 25 % et 70 % (Entière : 90 %), choisis à l'essai. Lus une fois par fond fait, rien
     /// à chaque image ; ils font partie de sa clé, donc un fond fait avec d'autres valeurs n'est pas repris. Flou maximal
     /// propre à la pochette entière (`classic`). Avant, le même pour Haute et Entière.
     static func blurLevels(classic: Bool) -> (start: CGFloat, max: CGFloat) {
         let d = UserDefaults.standard
-        return (CGFloat(d.object(forKey: "bleedBlurStart") as? Double ?? 20) / 100,
-                CGFloat(d.object(forKey: classic ? "bleedBlurMaxWhole" : "bleedBlurMax") as? Double ?? 90) / 100)
+        return (CGFloat(d.object(forKey: "bleedBlurStart") as? Double ?? 25) / 100,
+                CGFloat(d.object(forKey: classic ? "bleedBlurMaxWhole" : "bleedBlurMax") as? Double ?? (classic ? 90 : 70)) / 100)
     }
 
     /// `soft` : le même fond, flouté en entier (paroles et file ouvertes).

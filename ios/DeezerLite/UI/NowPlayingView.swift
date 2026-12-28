@@ -2047,8 +2047,8 @@ struct BleedPreview: View {
     @AppStorage("autoCrop") private var autoCrop = false
     /// Sujet de la pochette trouvé : le fond est refait avec le bon cadrage (voir `NowPlayingView.focusFound`).
     @State private var focusFound = 0
-    @AppStorage("bleedBlurStart") private var blurStart = 20.0
-    @AppStorage("bleedBlurMax") private var blurMax = 90.0
+    @AppStorage("bleedBlurStart") private var blurStart = 25.0
+    @AppStorage("bleedBlurMax") private var blurMax = 70.0
     @AppStorage("bleedBlurMaxWhole") private var blurMaxWhole = 90.0
     /// Haut du titre, mesuré : la pochette haute descend jusque-là, comme dans le lecteur.
     @State private var titleTop: CGFloat = 0

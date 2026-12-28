@@ -1466,6 +1466,9 @@ final class Player {
     @ObservationIgnored private var unsentSession: LastSession?
     /// Demande de lecture de cette reprise (voir `playRequests`), pour savoir si c'est bien elle qui est en route.
     @ObservationIgnored private var restoreRequest = 0
+    /// Autre lecture (Flow, mix…) demandée à la place de cette reprise, pas encore arrivée : « suivant » et « précédent » n'ont rien
+    /// à viser. Avant, ils l'annulaient, et l'ancienne écoute repartait.
+    private var restoreReplaced: Bool { pendingRestore == nil && unsentSession != nil && restoreRequest != playRequests }
     /// Sortie audio arrêtée par iOS (appel, redémarrage du service audio) : à rouvrir au prochain appui sur lecture.
     @ObservationIgnored private var needsReopen = false
 
@@ -2971,6 +2974,7 @@ final class Player {
     func next() { skip(1) }
 
     func previous() {
+        if restoreReplaced { return }
         // Dernière écoute pas encore relancée (moteur vide) : retour au début du titre gardé, pas un appel au cœur.
         // Seulement sur le titre gardé : après un « suivant », sa position est encore celle affichée.
         if let last = pendingRestore ?? unsentSession {
@@ -3005,6 +3009,7 @@ final class Player {
     /// Le premier appui part tout de suite ; les suivants (dans les 180 ms) sont regroupés en un seul saut
     /// vers le bon titre, au lieu de faire charger au cœur chaque titre intermédiaire.
     private func skip(_ delta: Int) {
+        if restoreReplaced { return }
         if let last = pendingRestore ?? unsentSession {
             // `shownIndex` : le titre déjà visé par un premier appui, si la reprise est en route.
             if queue.indices.contains(shownIndex + delta) { restoreLastSession(last, index: shownIndex + delta, position: 0) }
