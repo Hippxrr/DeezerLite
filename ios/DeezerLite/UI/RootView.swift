@@ -489,10 +489,13 @@ struct MainTabs: View {
         .sheet(item: Binding(get: { player.playlistTracks }, set: { player.playlistTracks = $0 })) { adding in
             PlaylistChooser(adding: adding).environment(player).presentationDetents([.medium, .large])
         }
-        .confirmationDialog(tr("Supprimer la playlist ?"),
-                            isPresented: Binding(get: { player.deletingPlaylist != nil }, set: { if !$0 { player.deletingPlaylist = nil } }),
-                            titleVisibility: .visible, presenting: player.deletingPlaylist) { card in
+        // Questions posées par un menu d'une liste : alertes, au centre. Avant, des bulles accrochées à toute la page : leur flèche
+        // montrait un titre au hasard au milieu de l'écran.
+        .alert(tr("Supprimer la playlist ?"),
+               isPresented: Binding(get: { player.deletingPlaylist != nil }, set: { if !$0 { player.deletingPlaylist = nil } }),
+               presenting: player.deletingPlaylist) { card in
             Button(tr("Supprimer"), role: .destructive) { Task { await player.deletePlaylist(card) } }
+            Button(tr("Annuler"), role: .cancel) {}
         } message: { card in
             Text(tr("« %@ » sera supprimée de ton compte Deezer. Cette action est définitive.", card.title))
         }
@@ -520,27 +523,30 @@ struct MainTabs: View {
             Mp3EditView(edit: edit).environment(player)
         }
         // Télécharger ou supprimer une collection depuis le menu d'une carte (voir `Player.downloadAsk`).
-        .confirmationDialog(player.downloadAsk?.remove == true ? tr("Supprimer le téléchargement ?") : tr("Télécharger « %@ » ?", player.downloadAsk?.title ?? ""),
-                            isPresented: Binding(get: { player.downloadAsk != nil }, set: { if !$0 { player.downloadAsk = nil } }),
-                            titleVisibility: .visible, presenting: player.downloadAsk) { ask in
+        .alert(player.downloadAsk?.remove == true ? tr("Supprimer le téléchargement ?") : tr("Télécharger « %@ » ?", player.downloadAsk?.title ?? ""),
+               isPresented: Binding(get: { player.downloadAsk != nil }, set: { if !$0 { player.downloadAsk = nil } }),
+               presenting: player.downloadAsk) { ask in
             Button(ask.remove ? tr("Supprimer") : tr("Télécharger"), role: ask.remove ? .destructive : nil) { ask.run() }
+            Button(tr("Annuler"), role: .cancel) {}
         } message: { ask in
             Text(ask.remove
                  ? tr("Les titres de « %@ » seront supprimés de ce téléphone, sauf ceux qui font aussi partie d'une autre playlist ou d'un autre album téléchargé.", ask.title)
                  : ask.estimate)
         }
         // Avant, le téléchargement d'un titre était supprimé dès l'appui dans son menu.
-        .confirmationDialog(tr("Supprimer le téléchargement ?"),
-                            isPresented: Binding(get: { player.removingDownload != nil }, set: { if !$0 { player.removingDownload = nil } }),
-                            titleVisibility: .visible, presenting: player.removingDownload) { track in
+        .alert(tr("Supprimer le téléchargement ?"),
+               isPresented: Binding(get: { player.removingDownload != nil }, set: { if !$0 { player.removingDownload = nil } }),
+               presenting: player.removingDownload) { track in
             Button(tr("Supprimer"), role: .destructive) { player.removeDownload(track.id) }
+            Button(tr("Annuler"), role: .cancel) {}
         } message: { track in
             Text(tr("« %@ » ne sera plus disponible sans réseau.", track.title))
         }
-        .confirmationDialog(tr("Supprimer ce MP3 ?"),
-                            isPresented: Binding(get: { player.deletingMp3 != nil }, set: { if !$0 { player.deletingMp3 = nil } }),
-                            titleVisibility: .visible, presenting: player.deletingMp3) { track in
+        .alert(tr("Supprimer ce MP3 ?"),
+               isPresented: Binding(get: { player.deletingMp3 != nil }, set: { if !$0 { player.deletingMp3 = nil } }),
+               presenting: player.deletingMp3) { track in
             Button(tr("Supprimer"), role: .destructive) { Task { await player.deleteMp3(track) } }
+            Button(tr("Annuler"), role: .cancel) {}
         } message: { track in
             Text(tr("« %@ » sera supprimé de ton compte Deezer (téléphone, ordinateur, site), et retiré de tes titres aimés et de tes playlists. Cette action est définitive.", track.title))
         }

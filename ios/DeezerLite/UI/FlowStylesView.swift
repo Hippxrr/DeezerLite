@@ -83,8 +83,9 @@ private struct FlowStylesSheet: View {
                         .disabled(busy || !included.contains { changed($0) } || !included.contains { $0.enabled })
                 }
             }
-            .confirmationDialog(tr("Revenir aux styles choisis par Deezer ?"), isPresented: $resetting, titleVisibility: .visible) {
+            .alert(tr("Revenir aux styles choisis par Deezer ?"), isPresented: $resetting) {
                 Button(tr("Réinitialiser"), role: .destructive) { reset() }
+                Button(tr("Annuler"), role: .cancel) {}
             }
         }
         .tint(Theme.accent)

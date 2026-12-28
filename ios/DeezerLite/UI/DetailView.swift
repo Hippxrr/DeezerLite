@@ -453,13 +453,16 @@ struct DetailView: View {
         .modifier(ListSearch(active: searching, text: $query, presented: $searching).concat(selectionBar))
         .toolbar { pageToolbar }
         .onChange(of: "\(sortRaw)|\(sortReversed)") { if toolsOpen { withAnimation(.snappy) { toolsOpen = false } } }
-        .confirmationDialog(tr("Télécharger « %@ » ?", pageTitle), isPresented: $confirmDownload, titleVisibility: .visible) {
+        // Alertes, au centre : une bulle accrochée à la page montrait un titre au hasard (voir `MainTabs`).
+        .alert(tr("Télécharger « %@ » ?", pageTitle), isPresented: $confirmDownload) {
             Button(tr("Télécharger")) { if let d = detail { player.download(d) } }
+            Button(tr("Annuler"), role: .cancel) {}
         } message: {
             Text(downloadText)
         }
-        .confirmationDialog(tr("Supprimer le téléchargement ?"), isPresented: $confirmRemoveDownload, titleVisibility: .visible) {
+        .alert(tr("Supprimer le téléchargement ?"), isPresented: $confirmRemoveDownload) {
             Button(tr("Supprimer"), role: .destructive) { removeDownload() }
+            Button(tr("Annuler"), role: .cancel) {}
         } message: {
             Text(tr("Les titres de « %@ » seront supprimés de ce téléphone, sauf ceux qui font aussi partie d'une autre playlist ou d'un autre album téléchargé.", pageTitle))
         }

@@ -90,7 +90,7 @@ struct SelectionBar: ViewModifier {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .confirmationDialog(askTitle, isPresented: $asking, titleVisibility: .visible) {
+            .alert(askTitle, isPresented: $asking) {
                 Button(askButton(selection.ids.count), role: .destructive) {
                     let picked = self.picked
                     switch ask {
@@ -100,6 +100,7 @@ struct SelectionBar: ViewModifier {
                     }
                     stop()
                 }
+                Button(tr("Annuler"), role: .cancel) {}
             }
             .onChange(of: selection.on) { _, on in player.selecting = on }
             // Page quittée pendant une sélection (retour, raccourci de l'icône) : le mini-lecteur revient sur les autres pages.

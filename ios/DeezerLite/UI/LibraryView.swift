@@ -475,11 +475,12 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { Button("OK") { dismiss() }.fontWeight(.semibold) }
             }
-            .confirmationDialog(tr("Se déconnecter de Deezer ?"), isPresented: $confirmLogout, titleVisibility: .visible) {
+            .alert(tr("Se déconnecter de Deezer ?"), isPresented: $confirmLogout) {
                 Button(tr("Se déconnecter"), role: .destructive) {
                     dismiss()
                     Task { await player.logout() }
                 }
+                Button(tr("Annuler"), role: .cancel) {}
             } message: {
                 Text(tr("Session, historique, éléments épinglés, téléchargements, pochettes perso et nom des titres aimés sont effacés du téléphone."))
             }

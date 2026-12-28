@@ -31,8 +31,9 @@ struct DownloadsView: View {
                 .padding(.bottom, player.downloads.isEmpty ? 0 : 11)
         }
         .environment(\.playFrom, source)
-        .confirmationDialog(tr("Effacer tous les téléchargements ?"), isPresented: $confirmClear, titleVisibility: .visible) {
+        .alert(tr("Effacer tous les téléchargements ?"), isPresented: $confirmClear) {
             Button(tr("Tout effacer"), role: .destructive) { player.clearDownloads() }
+            Button(tr("Annuler"), role: .cancel) {}
         } message: {
             Text(tr("Les fichiers audio et leurs pochettes seront supprimés de ce téléphone."))
         }
