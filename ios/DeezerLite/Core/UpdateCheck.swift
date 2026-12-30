@@ -12,7 +12,7 @@ final class UpdateCheck {
     /// Page de la dernière version.
     static let page = URL(string: "https://github.com/Hippxrr/DeezerLite/releases/latest")!
     /// Invitation sans date de fin (celle du README) : une app installée ne peut pas changer de lien.
-    static let discord = URL(string: "https://discord.gg/u6q8cavdVW")!
+    static let discord = URL(string: "https://discord.gg/KF9cdu52N5")!
     private static let api = URL(string: "https://api.github.com/repos/Hippxrr/DeezerLite/releases/latest")!
     /// Dernière version dont la fenêtre a été fermée, et quand la rappeler. Avant, les 5 jours d'attente bloquaient la vérification elle-même :
     /// une version sortie entre-temps n'était pas annoncée.
