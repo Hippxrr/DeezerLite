@@ -290,7 +290,8 @@ private struct TrackCollection: UIViewRepresentable {
             applyInsets(page.insets)
             // Arrière-plan ou non, rien de plus : c'est tout ce que lisent les lignes (leurs pochettes). Avant, le Centre de contrôle,
             // le sélecteur d'apps et chaque ouverture ou fermeture du grand lecteur refaisaient les lignes pour rien.
-            let envNow = "\(env.phase == .background)|\(page.likeButton)|\(page.hideLiked)|\(env.from?.id ?? 0)"
+            // Nom de la page aussi : sans lui, une playlist renommée gardait l'ancien dans la file.
+            let envNow = "\(env.phase == .background)|\(page.likeButton)|\(page.hideLiked)|\(env.from?.id ?? 0)|\(env.from?.title ?? "")"
             if key != page.key || !Self.same(page.tracks, tracks) || !Self.same(page.list, list) {
                 envKey = envNow
                 shownHeader = page.headerKey

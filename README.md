@@ -1,6 +1,6 @@
 # 🎧 Deezer Lite · iOS
 
-![Version](https://img.shields.io/badge/version-2.7.0-a238ff)
+![Version](https://img.shields.io/badge/version-2.7.1-a238ff)
 ![iOS](https://img.shields.io/badge/iOS-17%2B-black?logo=apple)
 ![Swift](https://img.shields.io/badge/SwiftUI-native-F05138?logo=swift&logoColor=white)
 ![Rust](https://img.shields.io/badge/engine-Rust-B7410E?logo=rust&logoColor=white)
@@ -26,7 +26,7 @@ networking, the play queue and audio.
 | **Needs** | A Deezer account. FLAC requires a subscription that includes lossless |
 | **Get it** | [Latest release](https://github.com/Hippxrr/DeezerLite/releases/latest) (unsigned IPA, recommended), or [build it yourself](#-building-the-ipa) (newest code, may have bugs) |
 | **Install** | Sideloading only: no App Store, no TestFlight, no source to add |
-| **Version** | 2.7.0 |
+| **Version** | 2.7.1 |
 | **Name on the phone** | Deezer (on purpose, for a familiar home screen; not the official app) |
 | **Bundle ID** | `com.hippxrr.deezerlite` |
 | **Built with** | SwiftUI and Observation, a Rust engine (2021 edition), UniFFI 0.29 between the two, XcodeGen |
@@ -112,6 +112,7 @@ Good to know:
   optional **auto crop** keeps the subject of a tall artwork in frame (found by iOS on the device, nothing is sent).
   Its background stays, blurred and darkened, when lyrics or the queue are open.
 - **Long press on the artwork**: saves it to Photos (option in Settings → Appearance, off by default).
+- **LRCLIB offset**: moves its lyrics earlier or later, by 0.1 s (Settings → Lyrics sources, shown when LRCLIB is on).
 - **Lyrics as an image**: pick up to 6 lines and share them as a card (Messages, Instagram, Photos…).
 
 ### Podcasts
@@ -187,6 +188,8 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
   out on the iPhone: listening time, average per day, rankings of artists, tracks and albums (by time or by listens),
   record day and longest streak, for one year or all, with charts by year, month, day, hour and weekday. The IP
   addresses in the file are never kept.
+- **Explicit content**: an option (off by default) shows an "E" on explicit tracks, like in Deezer.
+- **AI-generated music**: Deezer's own filter, on or off from the settings. It is saved on your Deezer account.
 - **Family accounts**: profile picker at launch ("Who's listening?") and profile switching in settings, where
   the family and the subscription are shown.
 
@@ -506,7 +509,7 @@ not replace the real signature.
 
 ### Versioning
 
-The version is **2.7.0**, written in two places that must stay the same: `MARKETING_VERSION` in `ios/project.yml` (builds on
+The version is **2.7.1**, written in two places that must stay the same: `MARKETING_VERSION` in `ios/project.yml` (builds on
 a Mac) and `APP_VERSION` in `.github/workflows/ios.yml` (builds on GitHub).
 
 Pushing an annotated `vX.Y.Z` tag that matches the version builds the IPA, then publishes it as a release with the tag's message
@@ -516,7 +519,7 @@ It only changes with a new release, so an IPA built from `main` can carry the sa
 code. The line at the bottom of the app's settings tells them apart:
 
 ```
-Deezer Lite 2.7.0 (245 · bd09de9)
+Deezer Lite 2.7.1 (245 · bd09de9)
 ```
 
 - `245` is the number of the GitHub run. It starts again from 1 in a fork, and is always 1 for a build made on a Mac.

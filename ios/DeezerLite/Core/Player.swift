@@ -1417,6 +1417,7 @@ final class Player {
         let episode = current?.isEpisode == true
         if let current, episode { resumeEpisodes([current]) }
         let request = playRequests
+        waited = (before, id, request, queueGeneration)
         Task {
             do {
                 try await core.playById(id: id)
@@ -2046,6 +2047,11 @@ final class Player {
             loggedIn = ok
             if !ok {
                 forgetAccountCopies()
+                // Avant, le grand lecteur ouvert cachait l'explication, puis revenait vide après la connexion.
+                if closeAccountWindows() {
+                    try? await Task.sleep(for: .milliseconds(600))
+                    guard account == accountGeneration, loggedIn == false else { return }
+                }
                 explainLostSession(core)
             }
             if ok {
@@ -2209,8 +2215,17 @@ final class Player {
         // Retour à l'écran de connexion (avant, l'app restait sur des onglets vides et chaque chargement réaffichait l'alerte).
         sessionReady = false
         loggedIn = false
-        // Fenêtres du compte fermées, comme à la déconnexion. Avant, le grand lecteur ouvert empêchait le message, puis
-        // revenait vide après la connexion (et l'ajout à une playlist, avec les titres du compte d'avant).
+        let covered = closeAccountWindows()
+        Task {
+            if covered { try? await Task.sleep(for: .milliseconds(600)) }
+            message = tr("Session Deezer expirée : reconnecte-toi.")
+        }
+    }
+
+    /// Fenêtres du compte fermées, comme à la déconnexion. Avant, le grand lecteur ouvert empêchait le message, puis
+    /// revenait vide après la connexion (et l'ajout à une playlist, avec les titres du compte d'avant).
+    /// `true` : l'une était ouverte ; attendre 600 ms qu'elle se ferme, iOS n'ouvrirait pas le message par-dessus.
+    private func closeAccountWindows() -> Bool {
         let covered = showFullPlayer || settingsOpen || recognizing || creditsTrack != nil || playlistTracks != nil
         showFullPlayer = false
         settingsOpen = false
@@ -2219,11 +2234,7 @@ final class Player {
         playlistTracks = nil
         deletingPlaylist = nil
         renamingPlaylist = nil
-        Task {
-            // Le temps que la fenêtre se ferme : iOS n'ouvrirait pas le message par-dessus.
-            if covered { try? await Task.sleep(for: .milliseconds(600)) }
-            message = tr("Session Deezer expirée : reconnecte-toi.")
-        }
+        return covered
     }
 
     /// Ce que le compte a choisi ou laissé sur ce téléphone : recherches, épinglés, avancée des épisodes, noms, ordres et pochettes.
@@ -2931,11 +2942,31 @@ final class Player {
     private func beforePlay() -> (current: Track?, isFlow: Bool, from: String?, restore: LastSession?) {
         // Flow encore en chargement (titre provisoire) : c'est ce qui jouait avant lui qui revient si la lecture suivante
         // échoue. Avant, le titre provisoire revenait, et le mini-lecteur restait bloqué sur « Flow – Chargement… ».
-        if current?.id == 0, let saved = beforeFlow { return saved }
-        return (current, isFlow, queueFrom, pendingRestore)
+        // Pareil pour un mix ou un titre de l'historique pas encore arrivé. L'ancienne musique a pu avancer : son titre actuel.
+        guard let waited, let before = stillWaited else { return (current, isFlow, queueFrom, pendingRestore) }
+        return ([0, waited.showing].contains(current?.id) ? before.current : current, before.isFlow, before.from, before.restore)
     }
 
-    @ObservationIgnored private var beforeFlow: (current: Track?, isFlow: Bool, from: String?, restore: LastSession?)?
+    /// Flow, mix ou titre de l'historique demandé à Deezer : ce qui jouait avant lui, le titre affiché en l'attendant,
+    /// le numéro de sa demande et celui de la file affichée à ce moment.
+    @ObservationIgnored private var waited: (before: (current: Track?, isFlow: Bool, from: String?, restore: LastSession?), showing: Int64?, request: Int, queue: Int)?
+
+    /// Ce qui jouait avant la lecture demandée, tant qu'elle n'est pas arrivée (ni nouvelle file, ni autre demande).
+    private var stillWaited: (current: Track?, isFlow: Bool, from: String?, restore: LastSession?)? {
+        guard let waited, current?.id == 0 || (waited.request == playRequests && waited.queue == queueGeneration) else { return nil }
+        return waited.before
+    }
+
+    /// Lecture demandée abandonnée pour un titre de la file d'avant : elle garde son origine, et son état Flow. Avant, un mix
+    /// abandonné laissait « du mix de … » sur l'ancienne file, et un Flow n'était plus reconnu (sa carte en relançait un).
+    /// Flow abandonné, à l'inverse, marquait tout l'album (répétition et aléatoire cachés).
+    private func backToQueue() {
+        // File déjà arrivée, son premier titre pas encore : c'est elle qui joue. Avant, « suivant » à ce moment faisait passer
+        // le nouveau Flow pour l'album d'avant.
+        guard let before = stillWaited, waited?.queue == queueGeneration else { return }
+        isFlow = before.isFlow
+        queueFrom = before.from
+    }
 
     /// Rien n'a démarré : le titre qui joue reste affiché (écran verrouillé aussi), le Flow reste marqué, et une
     /// dernière écoute en attente reste reprenable (avant : le bouton lecture ne faisait plus rien).
@@ -2967,7 +2998,6 @@ final class Player {
     func playFlow() {
         guard let core else { return }
         let before = beforePlay()
-        beforeFlow = before
         pendingRestore = nil
         endSkipBurst()
         activateOutput()
@@ -2978,6 +3008,7 @@ final class Player {
                         quality: nil, artistId: 0, albumId: 0, addedAt: nil, releaseDate: nil, artists: [])
         startLoading()
         let request = playRequests
+        waited = (before, 0, request, queueGeneration)
         Task {
             do {
                 try await core.playFlow()
@@ -3043,6 +3074,7 @@ final class Player {
         queueFrom = tr("du mix de %@", title)
         startLoading()
         let request = playRequests
+        waited = (before, showing, request, queueGeneration)
         Task {
             do { try await core.playTrackMix(id: Int64(id)) } catch { playFailed(error, before: before, request: request, showing: showing) }
         }
@@ -3161,9 +3193,7 @@ final class Player {
             return
         }
         activateOutput()
-        // Flow encore en chargement, abandonné pour un titre de la file d'avant : plus marqué Flow. Avant, il le restait
-        // pendant tout l'album (répétition et aléatoire cachés, « suivant » toujours actif, la carte Flow mettait en pause).
-        if current?.id == 0 { isFlow = beforeFlow?.isFlow ?? false }
+        backToQueue()
         current = queue[target]
         shownIndex = target
         startLoading()
@@ -4104,8 +4134,8 @@ final class Player {
         activateOutput()
         // Le titre touché devient celui attendu (le « suivant » d'après part de lui, ses annonces s'affichent).
         endSkipBurst()
-        if current?.id == 0 { isFlow = beforeFlow?.isFlow ?? false } // Flow en chargement abandonné (voir `skip`)
         guard queue.indices.contains(index) else { return }
+        backToQueue()
         current = queue[index]
         shownIndex = index
         awaiting = (index, Date())
@@ -4399,7 +4429,14 @@ final class Player {
             status = Status(playing: false, positionMs: 0, durationMs: 0)
         case .queue(let tracks, let index):
             if !tracks.isEmpty { unsentSession = nil } // le cœur a sa file
+            // Aléatoire touché pendant l'attente d'un mix : la même file, dans un autre ordre, et le mix est toujours attendu.
+            var reordered = false
+            if waited?.queue == queueGeneration {
+                let new = tracks.map(\.id), old = queue.map(\.id)
+                reordered = new != old && new.sorted() == old.sorted()
+            }
             queueGeneration &+= 1
+            if reordered { waited?.queue = queueGeneration }
             queue = tracks
             queueIndex = Int(index)
             // Nouvelle file (autre album, playlist…) : un titre demandé dans l'ancienne n'est plus attendu (sinon le
