@@ -413,6 +413,11 @@ struct MainTabs: View {
         #endif
     }
 
+    /// Photo à cadrer, une fois le lecteur et les Réglages fermés.
+    private var shownCrop: Binding<CoverCrop?> {
+        Binding(get: { player.covered ? nil : crop }, set: { crop = $0 })
+    }
+
     var body: some View {
         ZStack {
             tabs.modifier(UnderPlayer(pages: true))
@@ -456,7 +461,7 @@ struct MainTabs: View {
             }
         }
         // Photo lente à arriver (iCloud) : cadrée une fois le lecteur ou les Réglages fermés. Avant, sa fenêtre ne s'ouvrait pas.
-        .fullScreenCover(item: Binding(get: { crop.flatMap { player.covered ? nil : $0 } }, set: { crop = $0 })) { c in
+        .fullScreenCover(item: shownCrop) { c in
             CoverCropView(image: c.image) { data in
                 Task { await player.setCustomCover(c.card, data: data) }
             }
@@ -490,16 +495,6 @@ struct MainTabs: View {
         .sheet(item: Binding(get: { player.playlistTracks }, set: { player.playlistTracks = $0 })) { adding in
             PlaylistChooser(adding: adding).environment(player).presentationDetents([.medium, .large])
         }
-        // Questions posées par un menu d'une liste : alertes, au centre. Avant, des bulles accrochées à toute la page : leur flèche
-        // montrait un titre au hasard au milieu de l'écran.
-        .alert(tr("Supprimer la playlist ?"),
-               isPresented: Binding(get: { player.deletingPlaylist != nil }, set: { if !$0 { player.deletingPlaylist = nil } }),
-               presenting: player.deletingPlaylist) { card in
-            Button(tr("Supprimer"), role: .destructive) { Task { await player.deletePlaylist(card) } }
-            Button(tr("Annuler"), role: .cancel) {}
-        } message: { card in
-            Text(tr("« %@ » sera supprimée de ton compte Deezer. Cette action est définitive.", card.title))
-        }
         // MP3 importés : choix du fichier, fenêtre nom / artiste / pochette, confirmation avant suppression.
         // Lu une fois le sélecteur fermé : la fenêtre nom / artiste / pochette s'ouvre ensuite sans conflit d'affichage.
         .sheet(isPresented: Binding(get: { player.importingMp3 }, set: { player.importingMp3 = $0 }), onDismiss: {
@@ -523,8 +518,33 @@ struct MainTabs: View {
         .sheet(item: Binding(get: { player.mp3Editor }, set: { player.mp3Editor = $0 })) { edit in
             Mp3EditView(edit: edit).environment(player)
         }
+        .modifier(Confirmations())
+    }
+}
+
+/// Questions avant de supprimer ou de télécharger. À part de `MainTabs` : dans sa longue chaîne, elles dépassaient ce que le
+/// compilateur sait vérifier.
+private struct Confirmations: ViewModifier {
+    @Environment(Player.self) private var player
+
+    private var downloadTitle: String {
+        player.downloadAsk?.remove == true ? tr("Supprimer le téléchargement ?") : tr("Télécharger « %@ » ?", player.downloadAsk?.title ?? "")
+    }
+
+    func body(content: Content) -> some View {
+        content
+        // Questions posées par un menu d'une liste : alertes, au centre. Avant, des bulles accrochées à toute la page : leur flèche
+        // montrait un titre au hasard au milieu de l'écran.
+        .alert(tr("Supprimer la playlist ?"),
+               isPresented: Binding(get: { player.deletingPlaylist != nil }, set: { if !$0 { player.deletingPlaylist = nil } }),
+               presenting: player.deletingPlaylist) { card in
+            Button(tr("Supprimer"), role: .destructive) { Task { await player.deletePlaylist(card) } }
+            Button(tr("Annuler"), role: .cancel) {}
+        } message: { card in
+            Text(tr("« %@ » sera supprimée de ton compte Deezer. Cette action est définitive.", card.title))
+        }
         // Télécharger ou supprimer une collection depuis le menu d'une carte (voir `Player.downloadAsk`).
-        .alert(player.downloadAsk?.remove == true ? tr("Supprimer le téléchargement ?") : tr("Télécharger « %@ » ?", player.downloadAsk?.title ?? ""),
+        .alert(downloadTitle,
                isPresented: Binding(get: { player.downloadAsk != nil && !player.covered }, set: { if !$0 { player.downloadAsk = nil } }),
                presenting: player.downloadAsk) { ask in
             Button(ask.remove ? tr("Supprimer") : tr("Télécharger"), role: ask.remove ? .destructive : nil) { ask.run() }
