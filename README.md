@@ -10,7 +10,7 @@ A lightweight, native Deezer client for iPhone: a **SwiftUI** interface on top o
 networking, the play queue and audio.
 
 <p align="center">
-  <a href="https://discord.gg/KF9cdu52N5"><img src="https://img.shields.io/badge/Join_our_Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join our Discord"></a><br>
+  <a href="https://discord.gg/fusjNAugST"><img src="https://img.shields.io/badge/Join_our_Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join our Discord"></a><br>
   Found a bug? <b>Don't hesitate to tell us!</b>
 </p>
 
