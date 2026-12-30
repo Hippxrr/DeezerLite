@@ -225,10 +225,10 @@ struct UpdateNotice: ViewModifier {
     private var discordButton: some View {
         Button { openURL(UpdateCheck.discord) } label: {
             HStack(spacing: 12) {
-                Image(systemName: "bubble.left.and.bubble.right.fill").font(.title3)
+                Image("Discord").resizable().scaledToFit().frame(width: 28, height: 28)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: "Join our Discord").font(.subheadline.bold())
-                    Text(verbatim: "Got a question, an idea or a bug? Feel free to drop by!").font(.caption)
+                    Text(verbatim: "Feel free to drop by!").font(.caption)
                 }
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
