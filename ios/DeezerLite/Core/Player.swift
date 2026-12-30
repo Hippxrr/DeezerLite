@@ -1225,6 +1225,24 @@ final class Player {
     /// seulement, jamais gardées avec les titres téléchargés. `nil` : pas de paroles. Erreur si Deezer ne répond pas (réseau) :
     /// avant, elle passait pour « pas de paroles ».
     func lyrics(_ track: Track) async throws -> Lyrics? {
+        guard var found = try await rawLyrics(track) else { return nil }
+        // Décalées ici, pas dans la copie gardée : le réglage changé vaut aussitôt, sans rien redemander.
+        if found.synced, found.source == LyricsSource.lrclib.rawValue {
+            for i in found.lines.indices { found.lines[i].ms = UInt64(max(0, Int64(found.lines[i].ms) + Int64(lrclibShift))) }
+        }
+        return found
+    }
+
+    /// Réglage : décalage des paroles de LRCLIB, en millisecondes (négatif : plus tôt).
+    private(set) var lrclibShift = UserDefaults.standard.object(forKey: "lrclibShift") as? Int ?? -300
+
+    func setLrclibShift(_ ms: Int) {
+        lrclibShift = ms
+        UserDefaults.standard.set(ms, forKey: "lrclibShift")
+        lyricsRetry += 1 // titre en cours : ses lignes sont refaites
+    }
+
+    private func rawLyrics(_ track: Track) async throws -> Lyrics? {
         // Épisode de podcast : jamais de paroles. Avant, panneau resté ouvert, il partait quand même chez Deezer puis Genius.
         guard !track.isEpisode else { return nil }
         let key = LyricsKey(id: track.id, source: chosenLyrics[track.id])

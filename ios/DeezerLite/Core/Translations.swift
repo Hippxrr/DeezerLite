@@ -417,6 +417,7 @@ enum Translations {
         "Mini-lecteur": ("Mini player", "Minirreproductor"),
         "Barre de progression": ("Progress bar", "Barra de progreso"),
         "Sources des paroles": ("Lyrics sources", "Fuentes de letras"),
+        "Décalage LRCLIB": ("LRCLIB offset", "Desfase de LRCLIB"),
         "Fais glisser pour changer l'ordre.": ("Drag to change the order.", "Arrastra para cambiar el orden."),
         "Historique dans la file": ("History in the queue", "Historial en la cola"),
         "Reprendre la dernière écoute": ("Resume last listen", "Reanudar la última escucha"),

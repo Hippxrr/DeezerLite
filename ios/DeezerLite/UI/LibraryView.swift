@@ -1167,18 +1167,35 @@ struct RecoSettingsView: View {
 struct LyricsSourcesView: View {
     @Environment(Player.self) private var player
 
+    /// « -0,3 s »
+    private var shift: String {
+        let style = FloatingPointFormatStyle<Double>(locale: LanguageStore.shared.locale)
+            .precision(.fractionLength(1))
+            .sign(strategy: .always(includingZero: false))
+        return (Double(player.lrclibShift) / 1000).formatted(style) + " s"
+    }
+
     var body: some View {
         List {
-            ForEach(player.lyricsOrder, id: \.self) { source in
-                Toggle(source.name, isOn: Binding(
-                    get: { !player.lyricsOff.contains(source) },
-                    set: { on in player.setLyricsSources(order: player.lyricsOrder, off: on ? player.lyricsOff.subtracting([source]) : player.lyricsOff.union([source])) }
-                ))
+            Section {
+                ForEach(player.lyricsOrder, id: \.self) { source in
+                    Toggle(source.name, isOn: Binding(
+                        get: { !player.lyricsOff.contains(source) },
+                        set: { on in player.setLyricsSources(order: player.lyricsOrder, off: on ? player.lyricsOff.subtracting([source]) : player.lyricsOff.union([source])) }
+                    ))
+                }
+                .onMove { from, to in
+                    var order = player.lyricsOrder
+                    order.move(fromOffsets: from, toOffset: to)
+                    player.setLyricsSources(order: order, off: player.lyricsOff)
+                }
             }
-            .onMove { from, to in
-                var order = player.lyricsOrder
-                order.move(fromOffsets: from, toOffset: to)
-                player.setLyricsSources(order: order, off: player.lyricsOff)
+            if !player.lyricsOff.contains(.lrclib) {
+                Section {
+                    Stepper(value: Binding(get: { player.lrclibShift }, set: { player.setLrclibShift($0) }), in: -2000...2000, step: 100) {
+                        LabeledContent(tr("Décalage LRCLIB"), value: shift)
+                    }
+                }
             }
         }
         .environment(\.editMode, .constant(.active))
