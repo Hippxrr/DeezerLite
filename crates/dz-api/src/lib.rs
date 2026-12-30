@@ -15,6 +15,7 @@ mod catalog;
 mod podcast;
 pub use podcast::{episode_ext, is_episode, Podcast, EPISODE_BASE};
 mod genius;
+mod lrclib;
 mod personal;
 mod recognize;
 pub use recognize::Recognized;
@@ -117,6 +118,9 @@ pub enum DeezerError {
     /// Compte Famille : le profil demandé n'a pas pu être ouvert (retiré du compte, plus accessible…).
     #[error("ce profil Deezer n'est pas accessible depuis ce compte")]
     ProfileUnavailable,
+    /// Modification demandée par un profil, session passée à un autre entre-temps (voir `owned_by`).
+    #[error("le profil Deezer a changé : rien n'a été envoyé")]
+    ListenerChanged,
     /// Deezer a répondu mais refuse ce titre : code et message de Deezer (droits, pays, jeton périmé…).
     #[error("Deezer a refusé ce titre : {0}")]
     MediaRefused(String),
@@ -307,6 +311,9 @@ pub struct DeezerClient {
     loved_gen: Arc<std::sync::atomic::AtomicU64>,
     /// Dernière ouverture de session réussie : quand, et pour quel profil (voir `init_session`).
     renewed: std::sync::Mutex<Option<(std::time::Instant, Option<u64>)>>,
+    /// Compte ou profil que l'app croit ouvert (0 : aucun). Ne suit que la connexion et le changement de profil demandé, pas un
+    /// renouvellement de session qui retombe sur le titulaire (voir `owned_by`).
+    listener: std::sync::atomic::AtomicU64,
     /// Styles de chaque titre reçu du Flow (voir `flow_styles_of`).
     flow_genres: std::sync::Mutex<std::collections::HashMap<i64, Vec<String>>>,
 }
@@ -315,7 +322,7 @@ impl DeezerClient {
     pub fn new() -> Result<Self> {
         let jar = Arc::new(CookieStoreMutex::default());
         let http = std::sync::RwLock::new(Self::build_http(jar.clone())?);
-        Ok(Self { http, jar, session: RwLock::new(None), refresh_lock: Mutex::new(()), open_failed: std::sync::Mutex::new(None), loved_cache: std::sync::Mutex::new(None), loved_fetch: Mutex::new(()), date_cache: std::sync::Mutex::new(std::collections::HashMap::new()), home_cache: std::sync::Mutex::new(None), podcasts: std::sync::atomic::AtomicBool::new(false), recent_on: std::sync::atomic::AtomicBool::new(true), lang: std::sync::RwLock::new("fr".into()), profile: std::sync::Mutex::new(None), family: std::sync::Mutex::new(None), jwt: std::sync::Mutex::new(None), cover_fixes: std::sync::Mutex::new(std::collections::HashMap::new()), cover_fixes_file: std::sync::Mutex::new(None), cover_misses: std::sync::Mutex::new(std::collections::HashMap::new()), loved_gen: Arc::default(), renewed: std::sync::Mutex::new(None), flow_genres: std::sync::Mutex::default() })
+        Ok(Self { http, jar, session: RwLock::new(None), refresh_lock: Mutex::new(()), open_failed: std::sync::Mutex::new(None), loved_cache: std::sync::Mutex::new(None), loved_fetch: Mutex::new(()), date_cache: std::sync::Mutex::new(std::collections::HashMap::new()), home_cache: std::sync::Mutex::new(None), podcasts: std::sync::atomic::AtomicBool::new(false), recent_on: std::sync::atomic::AtomicBool::new(true), lang: std::sync::RwLock::new("fr".into()), profile: std::sync::Mutex::new(None), family: std::sync::Mutex::new(None), jwt: std::sync::Mutex::new(None), cover_fixes: std::sync::Mutex::new(std::collections::HashMap::new()), cover_fixes_file: std::sync::Mutex::new(None), cover_misses: std::sync::Mutex::new(std::collections::HashMap::new()), loved_gen: Arc::default(), renewed: std::sync::Mutex::new(None), listener: Default::default(), flow_genres: std::sync::Mutex::default() })
     }
 
     /// Langue de l'app (« fr », « en », « es »). Changée : l'accueil gardé est oublié (relu dans cette langue).
@@ -397,6 +404,7 @@ impl DeezerClient {
             .map_err(|e| DeezerError::Cookie(e.to_string()))?;
         // Nouvel arl (connexion après une session expirée) : l'ancien cookie de session ne doit pas être repris.
         self.forget_sid();
+        self.listener.store(0, std::sync::atomic::Ordering::SeqCst); // la session ouverte ensuite le dira
         // Autre arl : profils Famille de l'ancien relus avec le nouveau. Avant, ceux du compte d'avant restaient, et la
         // connexion à un autre compte après une session expirée échouait (« profil pas accessible ») jusqu'au relancement.
         if !same {
@@ -420,6 +428,7 @@ impl DeezerClient {
             jar.clear();
         }
         *self.session.write().await = None;
+        self.listener.store(0, std::sync::atomic::Ordering::SeqCst);
         self.set_profile(None);
         if let Ok(mut f) = self.family.lock() {
             *f = None;
@@ -541,6 +550,8 @@ impl DeezerClient {
             }
         }
         *self.session.write().await = Some(session.clone());
+        use std::sync::atomic::Ordering::SeqCst;
+        let _ = self.listener.compare_exchange(0, session.user_id, SeqCst, SeqCst);
         if let Ok(mut r) = self.renewed.lock() {
             *r = Some((std::time::Instant::now(), self.wanted_profile()));
         }
@@ -627,6 +638,7 @@ impl DeezerClient {
             }
         };
         if session.user_id == id {
+            self.listener.store(id, std::sync::atomic::Ordering::SeqCst);
             return Ok(session);
         }
         // Profil refusé (`open_session` est revenu au titulaire) : on rouvre celui d'avant.
@@ -674,6 +686,11 @@ impl DeezerClient {
         }
         for p in &mut list {
             p.current = p.id == me.user_id;
+        }
+        // L'app apprend ici qui est ouvert. Profil retiré du compte, session retombée sur le titulaire : sans ça, l'app montrait le
+        // titulaire et toutes ses modifications étaient refusées (voir `owned_by`).
+        if self.session().await.is_some_and(|s| s.user_id == me.user_id) {
+            self.listener.store(me.user_id, std::sync::atomic::Ordering::SeqCst);
         }
         Ok(list)
     }
@@ -768,6 +785,21 @@ impl DeezerClient {
         self.session.try_read().ok()?.as_ref().map(|s| s.user_id).filter(|&user| user != 0)
     }
 
+    /// Compte ou profil au nom de qui une modification est demandée maintenant (0 : pas encore connu). Session pas encore
+    /// ouverte (lancement) : le profil choisi, que l'app montre déjà. Retiré du compte entre-temps, il ne laisse rien au titulaire.
+    pub(crate) fn asking(&self) -> u64 {
+        match self.listener.load(std::sync::atomic::Ordering::SeqCst) {
+            0 => self.wanted_profile().unwrap_or(0),
+            user => user,
+        }
+    }
+
+    /// Une modification (« j'aime », playlist, réglage du compte) demandée par `owner` ne part que sur sa session. Avant, profil
+    /// changé pendant un nouvel essai, ou retiré du compte (la session retombe sur le titulaire) : elle allait chez un autre.
+    pub(crate) fn owned_by(&self, owner: u64, session_user: u64) -> Result<()> {
+        if owner == 0 || owner == session_user { Ok(()) } else { Err(DeezerError::ListenerChanged) }
+    }
+
     /// Appel POST gw-light, avec renouvellement automatique du `checkForm` (1 retry). Une écriture (rapport d'écoute,
     /// ajout à une playlist, création…) n'est renvoyée que si elle n'a pas pu partir (connexion impossible) : après un
     /// délai dépassé, Deezer a peut-être déjà fait le travail, la refaire compterait deux fois.
@@ -784,6 +816,8 @@ impl DeezerClient {
         // Avant, cette erreur passait pour la réponse de Deezer à l'écoute, et elle était effacée sans avoir été comptée.
         let unsent = |e| if user != 0 && !matches!(e, DeezerError::InvalidArl) { DeezerError::SessionExpired } else { e };
         let write = Self::is_write(method);
+        // Une écoute a déjà sa propre règle (`user`).
+        let owner = if write && !method.starts_with("log.") { self.asking() } else { 0 };
         let mut refreshed = false;
         // 3 essais, plus un après le renouvellement du jeton s'il arrive au dernier.
         for attempt in 0..4u64 {
@@ -794,6 +828,7 @@ impl DeezerClient {
             if user != 0 && session.user_id != user {
                 return Err(DeezerError::SessionExpired);
             }
+            self.owned_by(owner, session.user_id)?;
             let token = session.check_form;
             let sent = self
                 .http()
@@ -1482,7 +1517,10 @@ fn gw_error(v: &Value) -> Option<String> {
 
 fn is_token_error(e: &str) -> bool {
     let e = e.to_ascii_uppercase();
+    // Deezer le dit de deux façons. La seconde porte un nom qui sert aussi à d'autres erreurs : son texte entier est comparé. Avant,
+    // elle n'était pas reconnue : la session n'était pas renouvelée, et les demandes pouvaient échouer jusqu'au relancement.
     e.contains("VALID_TOKEN_REQUIRED") || e.contains("INVALID CSRF") || e.contains("INVALID TOKEN")
+        || e.contains(r#""GATEWAY_ERROR":"INVALID API TOKEN""#)
 }
 
 #[cfg(test)]
@@ -1676,10 +1714,48 @@ mod tests {
         assert!(parse_added(&json!("2022-01-01 00:00:00")) > parse_added(&json!("2021-12-31 23:59:59")));
     }
 
+    #[tokio::test]
+    async fn a_change_never_goes_to_another_profile() {
+        let c = DeezerClient::new().unwrap();
+        let session = |user_id| super::Session {
+            user_id, check_form: "x".into(), sid: None, license_token: String::new(), hq: false, lossless: false,
+            loved_playlist_id: 0, name: String::new(), picture: None, offer: None, family_owner: None,
+        };
+        // L'app est sur le profil 7 ; la session est retombée sur le titulaire (1). Refusé avant tout envoi.
+        c.listener.store(7, std::sync::atomic::Ordering::SeqCst);
+        *c.session.write().await = Some(session(1));
+        *c.jwt.lock().unwrap() = Some((1, std::time::Instant::now(), "x".into()));
+        assert!(matches!(c.like_track(5).await, Err(DeezerError::ListenerChanged)));
+        assert!(matches!(c.playlist_add(3, &[5]).await, Err(DeezerError::ListenerChanged)));
+        assert!(matches!(c.pipe("X", "mutation X { a }", json!({})).await, Err(DeezerError::ListenerChanged)));
+        // Son propre profil, ou personne de connu encore : rien n'est bloqué.
+        assert!(c.owned_by(7, 7).is_ok() && c.owned_by(0, 1).is_ok());
+        // Profils relus par l'app : elle sait que le titulaire est ouvert, ses modifications passent.
+        let profile = |id| super::Profile { id, name: "A".into(), picture_url: None, kid: false, main: id == 1, current: false };
+        c.set_profile(Some(1));
+        *c.family.lock().unwrap() = Some(vec![profile(1), profile(7)]);
+        assert!(c.profiles().await.unwrap().iter().any(|p| p.id == 1 && p.current));
+        assert_eq!(c.asking(), 1);
+        // Nouvelle connexion : la session ouverte ensuite dira qui écoute. D'ici là, le profil choisi, s'il y en a un.
+        c.set_arl("compteB").unwrap();
+        c.set_profile(Some(7));
+        assert_eq!(c.asking(), 7);
+        assert!(matches!(c.like_track(5).await, Err(DeezerError::ListenerChanged)));
+        // Un MP3 aussi reste sur son profil.
+        *c.session.write().await = Some(super::Session { sid: Some("x".into()), ..session(1) });
+        assert!(matches!(c.upload_personal_song("a.mp3", vec![1], |_, _| {}).await, Err(DeezerError::ListenerChanged)));
+        c.set_profile(None);
+        assert_eq!(c.asking(), 0);
+    }
+
     #[test]
     fn token_error_detected() {
         let e = gw_error(&json!({"VALID_TOKEN_REQUIRED": "Invalid CSRF token"})).unwrap();
         assert!(is_token_error(&e));
+        let token = |v| is_token_error(&gw_error(&v).unwrap());
+        assert!(token(json!({ "GATEWAY_ERROR": "invalid api token" })));
+        assert!(!token(json!({ "GATEWAY_ERROR": "no playlist \"invalid api token\"" })));
+        assert!(!token(json!({ "DATA_ERROR": "invalid api token" })));
     }
 
     #[test]

@@ -663,6 +663,8 @@ final class Player {
             // Deezer (album gardé en favori, cœur vide).
             await previous?.value
             do {
+                // Autre profil ouvert pendant l'attente de l'envoi d'avant : celui-ci irait chez lui.
+                guard gen == profileGeneration else { throw CancellationError() }
                 try await core.setFavorite(kind: card.kind, id: card.id, on: on)
                 _ = heartSent(heart, accepted: on)
                 guard gen == profileGeneration else { return }
@@ -1157,7 +1159,18 @@ final class Player {
     /// ouverte des jours). Avant : plus jamais redemandés tant que l'app restait ouverte.
     @ObservationIgnored private var noLyrics: [LyricsKey: Date] = [:]
 
-    enum LyricsSource: String, CaseIterable { case deezer = "Deezer", genius = "Genius" }
+    /// Mêmes noms que le cœur (`Lyrics.source`).
+    enum LyricsSource: String, CaseIterable {
+        case deezer, lrclib, genius
+
+        var name: String {
+            switch self {
+            case .deezer: "Deezer"
+            case .lrclib: "LRCLIB"
+            case .genius: "Genius"
+            }
+        }
+    }
 
     /// Paroles gardées par titre et par source : changer de source n'affiche jamais celles de l'autre, et y revenir est
     /// immédiat.
@@ -1167,13 +1180,13 @@ final class Player {
     }
 
     /// Source choisie pour un titre (appui long sur le bouton Paroles), tant que l'app reste ouverte. Sans choix : Deezer,
-    /// puis Genius en secours.
+    /// puis les sources de secours, dans l'ordre du réglage (`backupSources`).
     private(set) var chosenLyrics: [Int64: LyricsSource] = [:]
-    /// Titres affichés avec les paroles de secours de Genius, sans choix : la source cochée dans le menu.
-    private var backupLyrics: Set<Int64> = []
+    /// Titres affichés avec des paroles de secours, sans choix : la source cochée dans le menu.
+    private var backupShown: [Int64: LyricsSource] = [:]
 
     func lyricsSource(_ id: Int64) -> LyricsSource {
-        chosenLyrics[id] ?? (backupLyrics.contains(id) ? .genius : .deezer)
+        chosenLyrics[id] ?? backupShown[id] ?? .deezer
     }
 
     /// Change quand la source déjà choisie, sans paroles, est choisie à nouveau : avant, rien n'était redemandé.
@@ -1186,7 +1199,7 @@ final class Player {
     }
 
     /// Paroles du titre : Deezer d'abord. Seulement s'il n'en a pas (pas sur une erreur réseau) et si le réglage le permet,
-    /// Genius en secours : texte simple, en ligne seulement, jamais gardé avec les titres téléchargés. `nil` : pas de
+    /// LRCLIB et Genius en secours : en ligne seulement, jamais gardées avec les titres téléchargés. `nil` : pas de
     /// paroles. Erreur si Deezer ne répond pas (réseau) : avant, elle passait pour « pas de paroles ».
     func lyrics(_ track: Track) async throws -> Lyrics? {
         // Épisode de podcast : jamais de paroles. Avant, panneau resté ouvert, il partait quand même chez Deezer puis Genius.
@@ -1208,26 +1221,31 @@ final class Player {
 
     private func loadLyrics(_ track: Track, _ key: LyricsKey) async throws -> Lyrics? {
         guard let core, noLyrics[key].map({ Date().timeIntervalSince($0) > 30 * 60 }) ?? true else { return nil }
-        // Celles de Genius sont marquées comme telles : la mention est en haut des paroles (voir `LyricsPanel`).
-        var found: Lyrics?
-        if key.source == .genius {
-            found = try await core.geniusLyrics(title: track.title, artist: track.artist)
-        } else {
-            found = try await core.lyrics(id: key.id)
-            // En secours, Genius en échec compte comme « pas de paroles » (Deezer, lui, a répondu), mais rien n'est noté : avant,
-            // une coupure à ce moment-là valait 30 min sans nouvel essai. Sans réseau, c'est une erreur, avec « Réessayer ».
-            if found == nil, key.source == nil, geniusLyrics {
-                // Titre passé entre-temps : Genius n'est pas cherché pour lui, et rien n'est noté.
+        // Celles de secours sont marquées comme telles : la mention est en haut des paroles (voir `LyricsPanel`).
+        let order = backupSources
+        var found = try await askLyrics(track, from: key.source ?? .deezer, core)
+        // En secours, une source en échec compte comme « pas de paroles » (Deezer, lui, a répondu), et la suivante est essayée,
+        // mais rien n'est noté : avant, une coupure à ce moment-là valait 30 min sans nouvel essai. Sans réseau, c'est une
+        // erreur, avec « Réessayer ».
+        if found == nil, key.source == nil {
+            var failed = false
+            for source in order where found == nil {
+                // Titre passé entre-temps : il n'est pas cherché ailleurs, et rien n'est noté.
                 guard current?.id == track.id else { throw CancellationError() }
                 do {
-                    found = try await core.geniusLyrics(title: track.title, artist: track.artist)
+                    found = try await askLyrics(track, from: source, core)
                 } catch {
                     if networkSignature == "none" { throw error }
-                    return nil
+                    failed = true
                 }
             }
+            // Réglage changé pendant la demande : refaite dans le nouvel ordre, sinon une source retirée s'affichait encore.
+            if order != backupSources { return try await loadLyrics(track, key) }
+            if found == nil, failed { return nil }
         }
         guard let lyrics = found else {
+            // Durée pas encore arrivée (titre de l'historique) : LRCLIB n'a rien pu comparer, rien n'est noté.
+            if latest(track).durationS == 0 { return nil }
             noLyrics[key] = Date()
             // Gardés 30 min seulement : les plus anciens sont oubliés plutôt que de s'accumuler.
             if noLyrics.count > 500 { noLyrics = noLyrics.filter { Date().timeIntervalSince($0.value) < 30 * 60 } }
@@ -1235,20 +1253,42 @@ final class Player {
         }
         if lyricsCache.count >= 30 { lyricsCache.removeAll() }
         lyricsCache[key] = lyrics
-        if key.source == nil, lyrics.fromGenius { backupLyrics.insert(key.id) }
+        // Deezer aussi : avant, une fois affichées en secours, l'autre source restait cochée.
+        if key.source == nil { backupShown[key.id] = LyricsSource(rawValue: lyrics.source) }
         return lyrics
     }
 
-    /// Réglage : paroles de secours sur Genius pour les titres sans paroles chez Deezer (activé par défaut).
-    private(set) var geniusLyrics = UserDefaults.standard.object(forKey: "geniusLyrics") as? Bool ?? true
+    /// Le titre tel qu'il est maintenant : lancé depuis l'historique, sa durée n'arrive qu'après.
+    private func latest(_ track: Track) -> Track {
+        if let current, current.id == track.id { current } else { track }
+    }
 
-    func setGeniusLyrics(_ on: Bool) {
-        geniusLyrics = on
-        UserDefaults.standard.set(on, forKey: "geniusLyrics")
-        // Titres « sans paroles » redemandés avec le nouveau réglage ; désactivé, les paroles de Genius ne s'affichent plus.
-        backupLyrics = []
+    private func askLyrics(_ track: Track, from source: LyricsSource, _ core: Core) async throws -> Lyrics? {
+        switch source {
+        case .deezer: try await core.lyrics(id: track.id)
+        case .lrclib: try await core.lrclibLyrics(title: track.title, artist: track.artist, durationS: latest(track).durationS)
+        case .genius: try await core.geniusLyrics(title: track.title, artist: track.artist)
+        }
+    }
+
+    /// Réglage : sources de secours pour les titres sans paroles chez Deezer, dans l'ordre (vide : aucune).
+    private(set) var backupSources = Player.savedBackupSources()
+
+    /// Au départ LRCLIB (souvent synchronisées), puis Genius. Genius éteint avant l'arrivée de LRCLIB : toujours aucune.
+    private static func savedBackupSources() -> [LyricsSource] {
+        let settings = UserDefaults.standard
+        if let saved = settings.stringArray(forKey: "backupLyrics") { return saved.compactMap { LyricsSource(rawValue: $0) } }
+        return settings.object(forKey: "geniusLyrics") as? Bool == false ? [] : [.lrclib, .genius]
+    }
+
+    func setBackupSources(_ sources: [LyricsSource]) {
+        backupSources = sources
+        UserDefaults.standard.set(sources.map(\.rawValue), forKey: "backupLyrics")
+        // Tout est redemandé dans le nouvel ordre, le titre en cours aussi ; source retirée : ses paroles ne s'affichent plus.
+        backupShown = [:]
         lyricsCache = [:]
         noLyrics = [:]
+        lyricsRetry += 1
     }
 
     /// Un titre plus loin ou plus tôt dans la file, sans la règle « précédent = retour au début »
@@ -2652,6 +2692,8 @@ final class Player {
         likeTasks[track.id] = Task {
             await previous?.value
             do {
+                // Autre profil ouvert pendant l'attente de l'envoi d'avant : celui-ci irait chez lui.
+                guard gen == profileGeneration else { throw CancellationError() }
                 try await core.setLiked(id: track.id, liked: liked)
                 _ = heartSent(heart, accepted: liked)
                 // Titres aimés téléchargés : seul ce titre est ajouté ou retiré (avant, toute la liste était rechargée).

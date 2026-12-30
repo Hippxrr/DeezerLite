@@ -424,9 +424,12 @@ impl DeezerClient {
     /// déjà rédigé par Deezer, en anglais sans elle.
     pub async fn pipe_in(&self, operation: &str, query: &str, variables: Value, lang: Option<&str>) -> Result<Value> {
         let body = json!({ "operationName": operation, "query": query, "variables": variables });
+        // Une modification reste sur le profil qui l'a demandée (voir `owned_by`).
+        let owner = if query.starts_with("mutation") { self.asking() } else { 0 };
         let mut retried = false;
         let r: Value = loop {
             let jwt = self.access_token().await?;
+            self.owned_by(owner, self.ensure_session().await?.user_id)?;
             let mut req = self.http().post(PIPE_URL).bearer_auth(&jwt).json(&body).timeout(std::time::Duration::from_secs(20));
             if let Some(lang) = lang {
                 req = req.header(reqwest::header::ACCEPT_LANGUAGE, lang);

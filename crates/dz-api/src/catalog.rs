@@ -41,7 +41,7 @@ const LOVED_INCOMPLETE: &str = "titres aimés incomplets (réseau), réessaie";
 
 /// Lignes synchronisées (« ligne, durée chantée en ms ») avec une ligne vide à chaque passage sans voix : avant le premier mot
 /// (4 s au moins), et quand la ligne suivante part plus de 5 s après la fin de celle-ci. Les lignes vides de Deezer sont gardées.
-fn with_breaks(lines: Vec<(LyricLine, u64)>) -> Vec<LyricLine> {
+pub(crate) fn with_breaks(lines: Vec<(LyricLine, u64)>) -> Vec<LyricLine> {
     let blank = |l: &LyricLine| l.text.trim().is_empty();
     let mut out: Vec<LyricLine> = Vec::with_capacity(lines.len() + 4);
     // Fin du chant jusqu'ici, et silence minimal pour montrer une pause. Deux voix à la fois : la fin la plus tardive (un
@@ -102,7 +102,7 @@ pub struct Lyrics {
     pub synced: bool,
     pub lines: Vec<LyricLine>,
     pub copyright: String,
-    /// Provenance : "deezer" ou "genius" (paroles de secours, voir `lyrics_genius`).
+    /// Provenance : "deezer", ou une source de secours : "lrclib" (voir `lyrics_lrclib`), "genius" (voir `lyrics_genius`).
     pub source: &'static str,
 }
 

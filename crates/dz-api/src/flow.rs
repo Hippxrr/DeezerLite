@@ -9,6 +9,9 @@ const STYLES: &str = "query FlowStyles($flow: String!, $others: Int!, $after: St
 const SET_STYLES: &str = "mutation SetFlowStyles($input: UpdateFlowConfigClustersInput!) { updateFlowConfigClusters(input: $input) { __typename } }";
 const RESET_STYLES: &str = "mutation ResetFlowStyles($input: ResetFlowConfigClustersInput!) { resetFlowConfigClusters(input: $input) { __typename } }";
 const BAN: &str = "mutation BanTrack($id: String!) { result: banTrackFromRecommendation(trackId: $id) { status } }";
+const AI_FILTER: &str = "query AiFilter { me { settings { isFilterAIContentEnabled } } }";
+const AI_FILTER_ON: &str = "mutation SetAiFilter { result: enableFilterAIContent { ... on EnableFilterAIContentOutput { settings { isFilterAIContentEnabled } } } }";
+const AI_FILTER_OFF: &str = "mutation SetAiFilter { result: disableFilterAIContent { ... on DisableFilterAIContentOutput { settings { isFilterAIContentEnabled } } } }";
 const UNBAN: &str = "mutation UnbanTrack($id: String!) { result: unbanTrackFromRecommendation(trackId: $id) { status } }";
 
 /// Un style du Flow (« Rap français ») et quelques-uns de ses artistes.
@@ -53,6 +56,11 @@ fn styles(list: &Value) -> Vec<FlowStyle> {
 /// Réponse « …Output » : accepté. « …Error » ou rien : refusé.
 fn accepted(data: &Value, key: &str) -> Result<()> {
     if data.get(key).is_some_and(|r| vs(r, "__typename").ends_with("Output")) { Ok(()) } else { Err(DeezerError::Gateway("Deezer a refusé la modification".into())) }
+}
+
+/// Filtre de la musique faite par IA, lu dans les réglages du compte ; `None` : Deezer ne l'a pas dit.
+fn ai_filter_of(owner: &Value) -> Option<bool> {
+    owner.pointer("/settings/isFilterAIContentEnabled").and_then(Value::as_bool)
 }
 
 /// Styles d'un titre du Flow, avec les identifiants de `FlowStyle`.
@@ -109,6 +117,18 @@ impl DeezerClient {
         accepted(&data, "resetFlowConfigClusters")
     }
 
+    /// Filtre de Deezer contre la musique faite par IA : allumé sur ce compte ou profil ?
+    pub async fn ai_filter(&self) -> Result<bool> {
+        let data = self.pipe("AiFilter", AI_FILTER, json!({})).await?;
+        ai_filter_of(&data["me"]).ok_or(DeezerError::EmptyResults)
+    }
+
+    /// Allume ou coupe ce filtre ; rend l'état donné par Deezer.
+    pub async fn set_ai_filter(&self, on: bool) -> Result<bool> {
+        let data = self.pipe("SetAiFilter", if on { AI_FILTER_ON } else { AI_FILTER_OFF }, json!({})).await?;
+        ai_filter_of(&data["result"]).ok_or_else(|| DeezerError::Gateway("Deezer a refusé la modification".into()))
+    }
+
     /// « Je n'aime pas » : Deezer ne recommande plus ce titre (`banned`), ou de nouveau.
     pub async fn ban_track(&self, id: i64, banned: bool) -> Result<()> {
         let (name, query) = if banned { ("BanTrack", BAN) } else { ("UnbanTrack", UNBAN) };
@@ -140,6 +160,16 @@ mod tests {
     fn a_flow_track_tells_its_styles() {
         assert_eq!(genres(&json!({ "__PAYLOAD__": { "genres": ["a", "b"] } })), Some(vec!["a".into(), "b".into()]));
         assert_eq!(genres(&json!({})), None);
+    }
+
+    #[test]
+    fn the_ai_filter_is_never_guessed() {
+        assert_eq!(ai_filter_of(&json!({ "settings": { "isFilterAIContentEnabled": true } })), Some(true));
+        assert_eq!(ai_filter_of(&json!({ "settings": { "isFilterAIContentEnabled": false } })), Some(false));
+        // Refus de Deezer (réponse « …Error », sans réglages) ou valeur absente.
+        for v in [json!({}), json!(null), json!({ "settings": { "isFilterAIContentEnabled": null } })] {
+            assert_eq!(ai_filter_of(&v), None);
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! Paroles de secours via Genius, pour les titres sans paroles chez Deezer (et seulement eux : jamais demandé avant Deezer,
-//! ni sans l'accord de l'utilisateur). Genius n'a pas d'API publique pour les paroles : le titre est cherché avec la
+//! Paroles de secours via Genius, pour les titres sans paroles chez Deezer, ou choisie pour un titre (jamais sans l'accord
+//! de l'utilisateur). Genius n'a pas d'API publique pour les paroles : le titre est cherché avec la
 //! recherche du site, puis les paroles sont lues dans la page du morceau (même méthode que la librairie LyricsGenius).
 //! Texte simple, jamais synchronisé. Ce qui part chez Genius : le titre et l'artiste recherchés. Aucun compte, aucun cookie.
 //! Si Genius change sa page, la fonction renvoie simplement « pas de paroles ».
@@ -11,7 +11,7 @@ use crate::catalog::{LyricLine, Lyrics};
 use crate::{DeezerClient, Result};
 
 /// L'app se présente sous son propre nom : la protection de Genius refuse le navigateur imité pour Deezer.
-const UA: &str = concat!("DeezerLite/", env!("CARGO_PKG_VERSION"));
+pub(crate) const UA: &str = concat!("DeezerLite/", env!("CARGO_PKG_VERSION"));
 const SITE: &str = "https://genius.com/";
 
 /// Morceau dont on cherche les paroles.
@@ -55,7 +55,7 @@ impl DeezerClient {
         }))
     }
 
-    /// Client à part, sans cookies, pour les services autres que Deezer (Genius, Shazam) : ils ne gardent ni ne retrouvent
+    /// Client à part, sans cookies, pour les services autres que Deezer (Genius, LRCLIB, Shazam) : ils ne gardent ni ne retrouvent
     /// rien d'une recherche à l'autre (avant, Genius partageait la réserve de cookies de la session Deezer).
     /// Connexion inactive fermée après 10 s, comme celle de Deezer (batterie, voir `build_http`).
     pub(crate) fn bare_http(&self) -> reqwest::Client {
@@ -109,7 +109,7 @@ fn pick(hits: Vec<Hit>, q: &LyricsQuery) -> Option<Hit> {
 }
 
 /// Titre sans ses feats entre parenthèses, mais avec sa version (« Remix », « Live »…), qui a souvent d'autres paroles.
-fn without_feat(title: &str) -> String {
+pub(crate) fn without_feat(title: &str) -> String {
     let (mut out, mut rest) = (String::with_capacity(title.len()), title);
     while let Some(start) = rest.find(['(', '[']) {
         let end = rest[start..].find([')', ']']).map_or(rest.len(), |n| start + n + 1);
@@ -126,7 +126,7 @@ fn without_feat(title: &str) -> String {
 /// `artist` est l'un des artistes crédités par Genius (« A, B & C », « A x B »), sans les précisions entre parenthèses qui
 /// y distinguent les homonymes (« Zed (NZL) » → « zed ») ni les feats ajoutés ainsi (« A (Ft. B) »). Un nom qui contient
 /// lui-même « & » ou « , » (Bigflo & Oli) est retrouvé en recollant les morceaux qui se suivent.
-fn credited(artists: &str, artist: &str) -> bool {
+pub(crate) fn credited(artists: &str, artist: &str) -> bool {
     let parts: Vec<String> = clean_title(artists).split([',', '&']).flat_map(|a| a.split(" x ")).map(norm).filter(|a| !a.is_empty()).collect();
     (0..parts.len()).any(|i| (i + 1..=parts.len()).any(|j| parts[i..j].concat() == artist))
 }
@@ -324,7 +324,7 @@ pub(crate) fn main_artist(artist: &str) -> String {
 }
 
 /// Titre sans mention entre parenthèses ou crochets (« feat. », « Remastered »…), qui varie d'un catalogue à l'autre.
-fn clean_title(title: &str) -> String {
+pub(crate) fn clean_title(title: &str) -> String {
     let mut out = String::with_capacity(title.len());
     let mut depth = 0u32;
     for c in title.chars() {
@@ -340,7 +340,7 @@ fn clean_title(title: &str) -> String {
 }
 
 /// Pour comparer : minuscules, sans accents, sans ponctuation ni espaces.
-fn norm(s: &str) -> String {
+pub(crate) fn norm(s: &str) -> String {
     s.chars()
         .flat_map(char::to_lowercase)
         .map(|c| match c {

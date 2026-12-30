@@ -392,6 +392,9 @@ struct SettingsView: View {
     @AppStorage("tabLabelsHidden") private var tabLabelsHidden = false
     /// « E » sur les titres explicites (voir `ExplicitBadge`).
     @AppStorage(ExplicitBadge.key) private var explicitBadges = false
+    /// Filtre de la musique faite par IA, gardé par Deezer sur le compte ; `nil` : pas encore lu, ou Deezer injoignable (grisé).
+    @State private var aiFilter: Bool?
+    @State private var aiSending = false
     @AppStorage("tabBarSearchApart") private var tabBarSearchApart = false
     /// Onglet ouvert au lancement (voir `MainTabs.launchTab`).
     @AppStorage("startTab") private var startTab = "home"
@@ -528,8 +531,39 @@ struct SettingsView: View {
         group(tr("Contenu explicite")) {
             toggle("e.square", tr("Signaler les titres explicites"), $explicitBadges, detail: tr("Sur les titres, les albums et les lecteurs, comme dans Deezer"))
         }
+        group(tr("Musique faite par IA")) { aiRow }
         account
         updates
+    }
+
+    private var aiRow: some View {
+        toggle("cpu", tr("Filtrer la musique faite par IA"), Binding(get: { aiFilter ?? false }, set: { setAiFilter($0) }),
+               detail: tr("Sur ton compte Deezer, donc aussi dans l'app officielle"))
+            .disabled(aiFilter == nil || aiSending)
+            // Relu au changement de profil : chacun a le sien.
+            .task(id: player.profileEpoch) {
+                aiFilter = nil
+                let read = try? await player.core?.aiFilter()
+                if !Task.isCancelled { aiFilter = read }
+            }
+    }
+
+    /// Tout de suite à l'écran ; remis comme avant si Deezer refuse.
+    private func setAiFilter(_ on: Bool) {
+        guard let core = player.core else { return }
+        let (before, epoch) = (aiFilter, player.profileEpoch)
+        aiFilter = on
+        aiSending = true
+        Task {
+            defer { aiSending = false }
+            do {
+                let real = try await core.setAiFilter(on: on)
+                if epoch == player.profileEpoch { aiFilter = real }
+            } catch {
+                if epoch == player.profileEpoch { aiFilter = before }
+                player.showToast(player.describe(error), seconds: 4)
+            }
+        }
     }
 
     /// Nouvelle version sur GitHub : cherchée seule à l'ouverture de l'app (si allumé), ou à la demande.
@@ -722,12 +756,40 @@ struct SettingsView: View {
         group(tr("Lecture")) {
             toggle("clock.arrow.circlepath", tr("Reprendre la dernière écoute"),
                    Binding(get: { player.resumeOnLaunch }, set: { player.setResumeOnLaunch($0) }))
-            divider
-            // Seule précision gardée : ce que Genius reçoit (un autre service que Deezer).
-            toggle("quote.bubble", tr("Paroles de secours (Genius)"),
-                   Binding(get: { player.geniusLyrics }, set: { player.setGeniusLyrics($0) }),
-                   detail: tr("Genius reçoit le titre et l'artiste"))
         }
+        // Deezer d'abord, toujours ; les autres seulement s'il n'a rien. Avant, un interrupteur pour Genius seul.
+        group(tr("Paroles")) {
+            let backups = player.backupSources
+            row("1.circle", tr("1re source")) { Text(verbatim: "Deezer").foregroundStyle(.secondary) }
+            divider
+            // Seule précision gardée : ce que reçoivent LRCLIB et Genius (d'autres services que Deezer).
+            row("2.circle", tr("2e source"), detail: tr("LRCLIB et Genius reçoivent le titre et l'artiste")) {
+                // L'autre source passe en 3e, s'il y en avait une.
+                lyricsSourcePicker(tr("2e source"), [.lrclib, .genius], backups.first) { picked in
+                    guard let picked else { return player.setBackupSources([]) }
+                    player.setBackupSources(backups.count > 1 ? [picked, picked == .lrclib ? .genius : .lrclib] : [picked])
+                }
+            }
+            if let second = backups.first {
+                divider
+                row("3.circle", tr("3e source")) {
+                    lyricsSourcePicker(tr("3e source"), [second == .lrclib ? .genius : .lrclib], backups.dropFirst().first) { picked in
+                        player.setBackupSources([second] + (picked.map { [$0] } ?? []))
+                    }
+                }
+            }
+        }
+    }
+
+    private func lyricsSourcePicker(_ title: String, _ choices: [Player.LyricsSource], _ current: Player.LyricsSource?,
+                                    _ pick: @escaping (Player.LyricsSource?) -> Void) -> some View {
+        Picker(title, selection: Binding(get: { current }, set: { if $0 != current { pick($0) } })) {
+            ForEach(choices, id: \.self) { Text($0.name).tag(Optional($0)) }
+            Text(tr("Aucune")).tag(Player.LyricsSource?.none)
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .tint(.secondary)
     }
 
     /// Fondu enchaîné, égaliseur.
@@ -934,10 +996,13 @@ struct SettingsView: View {
         .padding(14)
     }
 
-    private func row<Trailing: View>(_ icon: String, _ title: String, @ViewBuilder trailing: () -> Trailing) -> some View {
+    private func row<Trailing: View>(_ icon: String, _ title: String, detail: String? = nil, @ViewBuilder trailing: () -> Trailing) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon).foregroundStyle(Theme.accent).frame(width: 26)
-            Text(title)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+            }
             Spacer()
             trailing()
         }

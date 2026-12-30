@@ -46,6 +46,7 @@ impl DeezerClient {
     /// `progress(envoyé, total)` : octets, à chaque morceau parti.
     pub async fn upload_personal_song(&self, file_name: &str, mp3: Vec<u8>, progress: impl Fn(u64, u64) + Send + 'static) -> Result<Value> {
         let session = self.session().await.ok_or_else(|| DeezerError::Gateway("session Deezer fermée".into()))?;
+        self.owned_by(self.asking(), session.user_id)?; // jamais chez un autre profil
         let sid = session.sid.ok_or_else(|| DeezerError::Gateway("session Deezer sans identifiant".into()))?;
         // Nom du fichier : sans « & » (le site les retire) ni guillemet (il cassait l'en-tête du formulaire), et
         // toujours en .mp3.

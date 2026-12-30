@@ -655,14 +655,25 @@ pub struct Mp3Tags {
     pub cover: Option<Vec<u8>>,
 }
 
-/// Paroles d'un titre : celles de Deezer, ou celles de Genius en secours (`from_genius`).
+/// Paroles d'un titre, et d'où elles viennent (`source`).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct Lyrics {
     pub synced: bool,
     pub lines: Vec<LyricLine>,
     pub copyright: String,
-    /// Paroles de secours venues de Genius : l'app le précise en haut des paroles (rien pour celles de Deezer).
-    pub from_genius: bool,
+    /// « deezer », « lrclib » ou « genius » (les noms de `Player.LyricsSource`).
+    pub source: String,
+}
+
+impl From<dz_api::Lyrics> for Lyrics {
+    fn from(l: dz_api::Lyrics) -> Self {
+        Self {
+            synced: l.synced,
+            lines: l.lines.into_iter().map(|x| LyricLine { ms: x.ms, text: x.text }).collect(),
+            copyright: l.copyright,
+            source: l.source.into(),
+        }
+    }
 }
 
 /// Qualité audio demandée (Deezer se rabat sur la meilleure disponible pour le compte).
@@ -2029,9 +2040,6 @@ impl Core {
     /// Titre téléchargé avec des paroles synchronisées : lues sur le téléphone. Sinon (pas de paroles gardées, ou
     /// seulement le texte) : redemandées à Deezer, qui a pu en ajouter depuis, et gardées si elles ont changé ; sans
     /// réseau, ce qui est gardé.
-    /// Paroles de secours sur Genius (texte simple), demandées par l'app seulement quand Deezer n'en a pas et si le réglage
-    /// le permet. Jamais gardées avec les titres téléchargés : en ligne seulement. Genius injoignable : erreur
-    /// (avant, `None` : Genius choisi exprès sans réseau affichait « pas de paroles »).
     /// MP3 importés : titre et artiste écrits dans le fichier (son début suffit).
     pub fn mp3_tags(&self, head: Vec<u8>) -> Mp3Tags {
         let (title, artist, album) = dz_api::read_mp3_tags(&head);
@@ -2141,16 +2149,20 @@ impl Core {
         }))
     }
 
+    /// Paroles de secours sur Genius (texte simple), demandées par l'app quand Deezer n'en a pas et si le réglage le permet, ou
+    /// quand elles sont choisies. Jamais gardées avec les titres téléchargés : en ligne seulement. Genius injoignable : erreur
+    /// (avant, `None` : Genius choisi exprès sans réseau affichait « pas de paroles »).
     pub async fn genius_lyrics(&self, title: String, artist: String) -> Result<Option<Lyrics>, CoreError> {
         let api = self.api.clone();
         let q = dz_api::LyricsQuery { title, artist };
-        let found = self.run(async move { api.lyrics_genius(&q).await }).await??;
-        Ok(found.map(|l| Lyrics {
-            synced: false,
-            lines: l.lines.into_iter().map(|x| LyricLine { ms: x.ms, text: x.text }).collect(),
-            copyright: l.copyright,
-            from_genius: true,
-        }))
+        Ok(self.run(async move { api.lyrics_genius(&q).await }).await??.map(Lyrics::from))
+    }
+
+    /// Pareil sur LRCLIB, souvent synchronisées. La durée sert à choisir la bonne version, elle n'est pas envoyée.
+    pub async fn lrclib_lyrics(&self, title: String, artist: String, duration_s: u64) -> Result<Option<Lyrics>, CoreError> {
+        let api = self.api.clone();
+        let q = dz_api::LyricsQuery { title, artist };
+        Ok(self.run(async move { api.lyrics_lrclib(&q, duration_s).await }).await??.map(Lyrics::from))
     }
 
     pub async fn lyrics(&self, id: i64) -> Result<Option<Lyrics>, CoreError> {
@@ -2158,7 +2170,7 @@ impl Core {
             synced: l.synced,
             lines: l.lines.into_iter().map(|x| LyricLine { ms: x.ms, text: x.text }).collect(),
             copyright: l.copyright,
-            from_genius: false,
+            source: "deezer".into(),
         };
         let stored = self.offline.lyrics(id);
         // Sans paroles synchronisées : redemandées une fois par jour au plus. Avant, à la première ouverture des paroles après
@@ -2300,6 +2312,18 @@ impl Core {
         let api = self.api.clone();
         let tracks = self.run(async move { api.flow().await }).await??;
         self.send(PlayerCmd::FlowRenew { tracks })
+    }
+
+    /// Filtre de Deezer contre la musique faite par IA, réglé sur le compte ou profil ouvert.
+    pub async fn ai_filter(&self) -> Result<bool, CoreError> {
+        let api = self.api.clone();
+        Ok(self.run(async move { api.ai_filter().await }).await??)
+    }
+
+    /// Allume ou coupe ce filtre ; rend l'état donné par Deezer.
+    pub async fn set_ai_filter(&self, on: bool) -> Result<bool, CoreError> {
+        let api = self.api.clone();
+        Ok(self.run(async move { api.set_ai_filter(on).await }).await??)
     }
 
     /// « Je n'aime pas » : Deezer ne recommande plus ce titre (`banned`), ou de nouveau.
@@ -2874,7 +2898,7 @@ fn friendly_error(raw: &str) -> Option<String> {
         // Le numéro reste : l'app y reconnaît le manque de place (`isOutOfSpace`).
         (&["os error 28"], "Stockage de l'iPhone plein (os error 28)."),
         (&["data_error"], "Introuvable chez Deezer (contenu retiré ?)."),
-        (&["valid_token_required", "need_user_auth", "invalid csrf"], "Session Deezer à renouveler. Réessaie ; si ça continue, reconnecte-toi."),
+        (&["valid_token_required", "need_user_auth", "invalid csrf", "invalid api token"], "Session Deezer à renouveler. Réessaie ; si ça continue, reconnecte-toi."),
     ];
     if let Some((_, text)) = CAUSES.iter().find(|(keys, _)| has(keys)) {
         return Some((*text).into());

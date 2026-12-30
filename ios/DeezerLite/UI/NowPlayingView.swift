@@ -1440,7 +1440,7 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.pressable)
             .accessibilityHint(tr("Revient à la pochette"))
-            trackButtons(size: 20)
+            trackButtons(size: 20, arrow: .top)
         }
         .padding(.bottom, 14)
     }
@@ -1449,7 +1449,9 @@ struct NowPlayingView: View {
     @ViewBuilder
     /// `presents` : ce « + » ouvre la bulle (un seul à la fois). Avant, le titre caché (paroles ou file) gardait la sienne,
     /// reliée au même choix que celle de l'en-tête : les deux s'ouvraient ensemble.
-    private func trackButtons(size: CGFloat, presents: Bool = true) -> some View {
+    /// `arrow` : bord de la bulle où est sa flèche ; `.top`, elle s'ouvre sous le bouton. Avant, toujours au-dessus : dans
+    /// l'en-tête, en haut de l'écran, elle n'avait pas la place et s'affichait écrasée.
+    private func trackButtons(size: CGFloat, presents: Bool = true, arrow: Edge = .bottom) -> some View {
         if let t = player.current, t.id != 0 {
             Button { addToPlaylist = t } label: {
                 Image(systemName: "plus.circle.fill")
@@ -1459,7 +1461,7 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.pressable)
             .accessibilityLabel(tr("Ajouter à une playlist"))
-            .popover(item: presents ? $addToPlaylist : .constant(nil), arrowEdge: .bottom) { picked in
+            .popover(item: presents ? $addToPlaylist : .constant(nil), arrowEdge: arrow) { picked in
                 PlaylistPicker(track: picked) { addToPlaylist = nil }
                     .environment(player)
                     .presentationCompactAdaptation(.popover)
@@ -1716,8 +1718,8 @@ private struct PanelIcon: View {
     }
 }
 
-/// Paroles : un appui ouvre le panneau, un second revient à la pochette ; un appui long choisit leur source, Deezer ou
-/// Genius, pour le titre en cours. Bulle d'iOS, comme le bouton « Son » : avant, avec un `Menu` SwiftUI, iOS 26 laissait un
+/// Paroles : un appui ouvre le panneau, un second revient à la pochette ; un appui long choisit leur source, Deezer,
+/// LRCLIB ou Genius, pour le titre en cours. Bulle d'iOS, comme le bouton « Son » : avant, avec un `Menu` SwiftUI, iOS 26 laissait un
 /// carré sombre sur le bouton (comme sur le titre, voir `TitleMenuButton`) et mettait la coche à gauche.
 private struct LyricsButton: View {
     @Environment(Player.self) private var player
@@ -1762,7 +1764,7 @@ private struct LyricsButton: View {
                     choose()
                 } label: {
                     HStack {
-                        Text(source.rawValue).foregroundStyle(Color.primary)
+                        Text(source.name).foregroundStyle(Color.primary)
                         Spacer()
                         if source == shown { Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Theme.accent) }
                     }
@@ -3241,10 +3243,12 @@ private struct LyricsPanel: View {
     private var chosen: Player.LyricsSource? { player.chosenLyrics[player.current?.id ?? 0] }
 
     private var noLyricsText: String {
-        switch chosen {
-        case .genius: tr("Pas de paroles sur Genius.")
-        case nil where player.geniusLyrics: tr("Pas de paroles chez Deezer ni sur Genius.")
-        default: tr("Pas de paroles pour ce titre sur Deezer.")
+        if let chosen, chosen != .deezer { return tr("Pas de paroles sur %@.", chosen.name) }
+        let backups = chosen == nil ? player.backupSources.map(\.name) : []
+        return switch backups.count {
+        case 0: tr("Pas de paroles pour ce titre sur Deezer.")
+        case 1: tr("Pas de paroles sur Deezer ni %@.", backups[0])
+        default: tr("Pas de paroles sur Deezer, %@ ni %@.", backups[0], backups[1])
         }
     }
 
@@ -3277,7 +3281,7 @@ private struct LyricsList: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, UICollectionViewDelegate {
-        enum Item: Hashable { case genius, line(Int), copyright }
+        enum Item: Hashable { case source, line(Int), copyright }
 
         var onTap: (Int) -> Void = { _ in }
         var onShare: (Int) -> Void = { _ in }
@@ -3309,15 +3313,16 @@ private struct LyricsList: UIViewRepresentable {
 
             let lines = lyrics.lines
             let copyright = lyrics.copyright
+            let source = Player.LyricsSource(rawValue: lyrics.source) ?? .deezer
             let cell = UICollectionView.CellRegistration<UICollectionViewListCell, Item> { [weak self] cell, _, item in
                 cell.backgroundConfiguration = .clear()
                 cell.accessibilityTraits = []
                 cell.accessibilityCustomActions = nil
                 switch item {
-                case .genius:
-                    // Paroles de secours : Genius précisé en haut, comme sur ordinateur (rien pour celles de Deezer).
+                case .source:
+                    // Paroles de secours : leur source en haut, comme sur ordinateur (rien pour celles de Deezer).
                     cell.contentConfiguration = UIHostingConfiguration {
-                        Text(tr("Paroles : Genius")).font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.6))
+                        Text(tr("Paroles : %@", source.name)).font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.6))
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }.margins(.horizontal, 0).margins(.vertical, 9)
                     cell.contentView.alpha = 1
@@ -3358,7 +3363,7 @@ private struct LyricsList: UIViewRepresentable {
             }
             var snapshot = NSDiffableDataSourceSnapshot<Int, Item>()
             snapshot.appendSections([0])
-            if lyrics.fromGenius { snapshot.appendItems([.genius]) }
+            if source != .deezer { snapshot.appendItems([.source]) }
             snapshot.appendItems(lines.indices.map { .line($0) })
             if !copyright.isEmpty { snapshot.appendItems([.copyright]) }
             dataSource.apply(snapshot, animatingDifferences: false)
