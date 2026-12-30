@@ -11,6 +11,8 @@ final class UpdateCheck {
     nonisolated static let autoKey = "updateCheckAuto"
     /// Page de la dernière version.
     static let page = URL(string: "https://github.com/Hippxrr/DeezerLite/releases/latest")!
+    /// Invitation sans date de fin (celle du README) : une app installée ne peut pas changer de lien.
+    static let discord = URL(string: "https://discord.gg/u6q8cavdVW")!
     private static let api = URL(string: "https://api.github.com/repos/Hippxrr/DeezerLite/releases/latest")!
     /// Dernière version dont la fenêtre a été fermée, et quand la rappeler. Avant, les 5 jours d'attente bloquaient la vérification elle-même :
     /// une version sortie entre-temps n'était pas annoncée.
@@ -188,6 +190,7 @@ struct UpdateNotice: ViewModifier {
                 .background(Theme.card, in: box)
                 .clipShape(box)
             }
+            discordButton
             Button {
                 UpdateCheck.shared.announced = nil
                 openURL(UpdateCheck.shared.download)
@@ -215,6 +218,30 @@ struct UpdateNotice: ViewModifier {
         .overlay(shape.strokeBorder(Theme.accent.opacity(0.3)))
         .frame(maxWidth: 350, maxHeight: 620)
         .padding(24)
+    }
+
+    /// Invitation au serveur Discord. En anglais pour tous, comme les nouveautés. La fenêtre reste ouverte : la mise à jour est
+    /// encore là au retour.
+    private var discordButton: some View {
+        Button { openURL(UpdateCheck.discord) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "bubble.left.and.bubble.right.fill").font(.title3)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: "Join our Discord").font(.subheadline.bold())
+                    Text(verbatim: "Got a question, an idea or a bug? Feel free to drop by!").font(.caption)
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right").font(.footnote.bold())
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            // Le violet-bleu de Discord.
+            .background(Color(red: 0.345, green: 0.396, blue: 0.949), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.pressable)
     }
 
     private func notesText(_ version: String, _ notes: String) -> some View {

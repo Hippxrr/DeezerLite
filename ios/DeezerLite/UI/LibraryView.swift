@@ -1167,7 +1167,7 @@ struct RecoSettingsView: View {
 struct LyricsSourcesView: View {
     @Environment(Player.self) private var player
 
-    /// « -0,3 s »
+    /// « +0,4 s »
     private var shift: String {
         let style = FloatingPointFormatStyle<Double>(locale: LanguageStore.shared.locale)
             .precision(.fractionLength(1))

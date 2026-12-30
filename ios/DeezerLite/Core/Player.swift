@@ -1234,7 +1234,7 @@ final class Player {
     }
 
     /// Réglage : décalage des paroles de LRCLIB, en millisecondes (négatif : plus tôt).
-    private(set) var lrclibShift = UserDefaults.standard.object(forKey: "lrclibShift") as? Int ?? -300
+    private(set) var lrclibShift = UserDefaults.standard.object(forKey: "lrclibShift") as? Int ?? 400
 
     func setLrclibShift(_ ms: Int) {
         lrclibShift = ms
