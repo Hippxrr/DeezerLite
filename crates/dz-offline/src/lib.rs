@@ -581,6 +581,40 @@ impl OfflineStore {
         Ok(changed)
     }
 
+    /// Titres demandés pour eux-mêmes alors qu'une playlist ou un album les a déjà téléchargés, ou va le faire : gardés si cette
+    /// collection est supprimée. Avant, seul un titre pas encore demandé l'était. Vrai si un titre a changé ; sinon rien n'est écrit.
+    pub fn pin(&self, ids: &[i64]) -> io::Result<bool> {
+        // Attendus d'abord : l'un d'eux rangé entre-temps l'est avec sa marque, ou se retrouve dans `entries` (voir `insert_if_pending`).
+        let mut waiting = false;
+        {
+            let mut pending = self.pending.write().map_err(|_| io::Error::other("file des téléchargements verrouillée"))?;
+            for id in ids {
+                if let Some(job) = pending.get_mut(id).filter(|job| !job.pinned) {
+                    job.pinned = true;
+                    waiting = true;
+                }
+            }
+        }
+        if waiting {
+            self.persist_pending()?;
+        }
+        let _guard = self.persist_lock.lock().map_err(|_| io::Error::other("écriture des manifests verrouillée"))?;
+        let mut stored = false;
+        {
+            let mut entries = self.entries.write().map_err(|_| io::Error::other("index verrouillé"))?;
+            for id in ids {
+                if let Some(entry) = entries.get_mut(id).filter(|entry| !entry.pinned) {
+                    entry.pinned = true;
+                    stored = true;
+                }
+            }
+        }
+        if stored {
+            self.persist_entries_locked()?;
+        }
+        Ok(waiting || stored)
+    }
+
     /// Titres explicites vus dans une liste de Deezer : notés sur leur fiche, pour ceux téléchargés avant que l'app le garde.
     /// Renvoie le nombre de fiches changées ; aucune : rien n'est écrit.
     pub fn mark_explicit(&self, ids: &[i64]) -> io::Result<usize> {
@@ -2661,6 +2695,10 @@ mod tests {
         store.save_pending(job(true)).unwrap();
         store.save_pending(job(false)).unwrap();
         assert!(store.pending(8).unwrap().pinned);
+        // Attendu pour une collection, puis demandé pour lui-même.
+        store.remove_pending(8).unwrap();
+        store.save_pending(job(false)).unwrap();
+        assert!(store.pin(&[8]).unwrap() && store.pending(8).unwrap().pinned);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2682,6 +2720,11 @@ mod tests {
         assert!(store.local(1).is_some(), "téléchargé seul : gardé");
         assert!(store.local(3).is_some(), "encore dans une playlist téléchargée");
         assert!(store.standalone_infos().iter().all(|t| t.id != 3));
+        // Téléchargé par la playlist, puis demandé pour lui-même : gardé quand il en sort, même après un relancement.
+        assert!(store.pin(&[3, 99]).unwrap() && !store.pin(&[3]).unwrap());
+        let store = OfflineStore::open(root.clone()).unwrap();
+        assert!(store.remove_collection_tracks("playlist", 10, &[3]).unwrap().is_some());
+        assert!(store.local(3).is_some());
         std::fs::remove_dir_all(root).unwrap();
     }
 

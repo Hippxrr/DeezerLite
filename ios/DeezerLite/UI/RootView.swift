@@ -162,8 +162,8 @@ struct RootView: View {
                 LaunchCover { launchCover = false }
             }
         }
-        // Grand lecteur présenté par iOS : le message s'affiche sur lui (voir `PlayerCover`).
-        .alert("Deezer Lite", isPresented: Binding(get: { player.message != nil && !player.coverShown }, set: { if !$0 { player.message = nil } })) {
+        // Grand lecteur présenté par iOS : le message s'affiche sur lui (voir `PlayerCover`). Réglages ouverts : à leur fermeture.
+        .alert("Deezer Lite", isPresented: Binding(get: { player.message != nil && !player.covered }, set: { if !$0 { player.message = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(player.message ?? "")
@@ -455,7 +455,8 @@ struct MainTabs: View {
                 crop = CoverCrop(card: card, image: image)
             }
         }
-        .fullScreenCover(item: $crop) { c in
+        // Photo lente à arriver (iCloud) : cadrée une fois le lecteur ou les Réglages fermés. Avant, sa fenêtre ne s'ouvrait pas.
+        .fullScreenCover(item: Binding(get: { crop.flatMap { player.covered ? nil : $0 } }, set: { crop = $0 })) { c in
             CoverCropView(image: c.image) { data in
                 Task { await player.setCustomCover(c.card, data: data) }
             }
@@ -479,7 +480,7 @@ struct MainTabs: View {
         .onChange(of: player.renamingMp3) { _, open in if open { mp3Name = player.mp3Title } }
         // Compte Famille : « Qui écoute ? » à la première connexion (fermée sans choisir : le profil ouvert est gardé).
         .sheet(isPresented: Binding(get: { player.choosingProfile && !player.settingsOpen }, set: { player.choosingProfile = $0 }), onDismiss: { player.keepCurrentProfile() }) {
-            ProfilePicker().environment(player).presentationDetents([.medium, .large])
+            ProfilePicker().modifier(ClosesForShortcut()).environment(player).presentationDetents([.medium, .large])
         }
         // Grand lecteur présenté par iOS : les crédits demandés depuis lui s'ouvrent sur lui (voir `PlayerCover`). Son ouverture
         // n'est lue que s'il y en a : sinon, toutes ces fenêtres étaient refaites à chaque ouverture et fermeture du lecteur.
@@ -524,7 +525,7 @@ struct MainTabs: View {
         }
         // Télécharger ou supprimer une collection depuis le menu d'une carte (voir `Player.downloadAsk`).
         .alert(player.downloadAsk?.remove == true ? tr("Supprimer le téléchargement ?") : tr("Télécharger « %@ » ?", player.downloadAsk?.title ?? ""),
-               isPresented: Binding(get: { player.downloadAsk != nil }, set: { if !$0 { player.downloadAsk = nil } }),
+               isPresented: Binding(get: { player.downloadAsk != nil && !player.covered }, set: { if !$0 { player.downloadAsk = nil } }),
                presenting: player.downloadAsk) { ask in
             Button(ask.remove ? tr("Supprimer") : tr("Télécharger"), role: ask.remove ? .destructive : nil) { ask.run() }
             Button(tr("Annuler"), role: .cancel) {}

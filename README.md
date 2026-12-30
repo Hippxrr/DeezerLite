@@ -88,8 +88,8 @@ Good to know:
 ### Player
 
 - **Full player**: rises from the bottom of the screen and follows the finger when pulled down to close; swipe the
-  artwork to change track. Synced lyrics (LRCLIB, often synced, and Genius, plain text, as optional fallbacks in the order
-  you choose, online only; long press the lyrics button to switch a track between Deezer, LRCLIB and Genius)
+  artwork to change track. Synced lyrics (Deezer, plus LRCLIB, often synced, and Genius, plain text, as optional sources in the
+  order you choose, online only; long press the lyrics button to switch a track between Deezer, LRCLIB and Genius)
   with three dots that light up one by one until the singing resumes, track credits, sharing, blurred background taken from
   the cover. Lyrics and the queue open like Apple Music: the artwork glides into the header thumbnail and the title rises
   with it.
@@ -262,7 +262,7 @@ keychain, on this device only.
 ## 🔐 Privacy
 
 - **No tracking, no analytics, no ads.** The app talks to Deezer's own servers, plus lrclib.net and genius.com (title and
-  artist only) when a track has no lyrics on Deezer and these optional fallbacks are on, or when you pick one for a track,
+  artist only) if you turn on these optional lyrics sources, off by default, or pick one for a track,
   the podcast's own host when an episode is played or downloaded, and shazam.com when you identify a song: the
   recording stays on the phone, only its acoustic fingerprint is sent (no account, cookie, location, time or device details), 3 times at most per listen. The microphone
   is only on while that window listens. The update check asks GitHub for the latest release, nothing more: once when the

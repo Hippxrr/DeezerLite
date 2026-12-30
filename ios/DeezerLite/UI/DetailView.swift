@@ -253,12 +253,14 @@ struct DetailView: View {
             }
         }
         .animation(.easeOut(duration: 0.25), value: detail == nil)
-        .onChange(of: player.renamedPlaylist) { _, renamed in
-            if let renamed, let d = detail, d.kind == "playlist", d.id == renamed.id { detail?.title = renamed.title }
+        .onChange(of: player.editedPlaylist) { _, edited in
+            guard let edited, let d = detail, d.kind == "playlist", d.id == edited.id else { return }
+            // Titres ajoutés depuis le lecteur ou une autre page : relue. Avant, ils manquaient jusqu'à la visite suivante.
+            if let title = edited.title { detail?.title = title } else { Task { await load(force: true) } }
         }
         .onChange(of: lovedIds) { old, new in followHearts(old, new) }
         .sheet(isPresented: $reordering) {
-            PlaylistOrderView(tracks: detail?.tracks ?? [], onDone: { reorder($0) }).environment(player)
+            PlaylistOrderView(tracks: detail?.tracks ?? [], onDone: { reorder($0) }).modifier(ClosesForShortcut()).environment(player)
         }
     }
 
@@ -305,8 +307,18 @@ struct DetailView: View {
                 detail?.tracks.removeAll { ids.contains($0.id) }
                 Task {
                     await sent.value
-                    // Deezer a refusé (réseau coupé…) : ceux encore aimés reviennent dans la page.
-                    if !player.lovedIds.isDisjoint(with: ids) { await load(force: true) }
+                    // Deezer a refusé (réseau coupé…) : ceux encore aimés reviennent dans la page, à leur place. Avant, seulement en la
+                    // relisant : sans réseau, ils y manquaient alors qu'ils étaient toujours aimés.
+                    let kept = ids.intersection(player.lovedIds)
+                    guard !kept.isEmpty else { return }
+                    if var tracks = detail?.tracks {
+                        let shown = Set(tracks.map(\.id))
+                        for (at, track) in d.tracks.enumerated() where kept.contains(track.id) && !shown.contains(track.id) {
+                            tracks.insert(track, at: min(at, tracks.count))
+                        }
+                        detail?.tracks = tracks
+                    }
+                    await load(force: true)
                 }
             }
         }
@@ -473,7 +485,13 @@ struct DetailView: View {
         .task(id: player.mp3Revision) {
             guard player.mp3Revision != seenMp3Revision else { return }
             seenMp3Revision = player.mp3Revision
-            if detail?.kind == "mp3" { await load(force: true) }
+            // Autre page où il y a des MP3 : relue si la copie gardée a été oubliée (MP3 supprimé), sinon reprise avec le nouveau nom.
+            // Avant, le MP3 supprimé ou renommé y restait tel quel.
+            if detail?.kind == "mp3" {
+                await load(force: true)
+            } else if detail?.offline == false, detail?.tracks.contains(where: { $0.id < 0 }) == true {
+                await load(force: false)
+            }
         }
         // Copie hors ligne : un titre supprimé de ce téléphone disparaît aussi de la page.
         .onChange(of: offlineIds) { _, ids in

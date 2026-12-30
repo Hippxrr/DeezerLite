@@ -2,6 +2,9 @@
 //! Mêmes appels que le site (`personal_song.*`, envoi sur `upload.deezer.com`). Les MP3 importés ont des identifiants
 //! négatifs ; ils se lisent comme les autres titres (format `MP3_MISC`).
 
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -70,19 +73,26 @@ impl DeezerClient {
         let total = body.len();
         // Client à part, sans délai de lecture : Deezer ne répond qu'une fois tout reçu. Avec celui de la session, un envoi de plus
         // de 20 s (gros MP3, réseau lent) échouait toujours.
-        let answer: Value = Self::http_builder(self.jar.clone())
+        let moved = Arc::new(Mutex::new(Instant::now()));
+        let last = moved.clone();
+        let progress = move |sent, total| {
+            if let Ok(mut at) = last.lock() {
+                *at = Instant::now();
+            }
+            progress(sent, total)
+        };
+        let request = Self::http_builder(self.jar.clone())
             .build()?
             .post(url)
             .header(reqwest::header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
             // Taille donnée : sans elle, un corps envoyé par morceaux part en « chunked ».
             .header(reqwest::header::CONTENT_LENGTH, total)
             .body(reqwest::Body::wrap_stream(in_pieces(body, progress)))
-            .timeout(std::time::Duration::from_secs(300))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+            .send();
+        // 5 minutes sans que rien parte ni réponse. Avant, 5 minutes pour tout l'envoi : un gros MP3 sur un réseau lent n'arrivait
+        // jamais au bout.
+        let answer: Value =
+            unless_stalled(async { Ok(request.await?.error_for_status()?.json().await?) }, &moved, Duration::from_secs(300)).await?;
         if let Some(e) = answer.get("error").filter(|e| crate::cover::has_content(e)) {
             return Err(DeezerError::Gateway(format!("envoi du MP3 refusé : {e}")));
         }
@@ -96,6 +106,7 @@ impl DeezerClient {
         if ok == Value::Bool(false) {
             return Err(DeezerError::Gateway("Deezer a refusé la modification".into()));
         }
+        self.invalidate_loved(); // il y est peut-être : la liste gardée 5 min montrait encore l'ancien nom
         Ok(())
     }
 
@@ -109,33 +120,51 @@ impl DeezerClient {
     /// MP3 (il restait dans les titres aimés et les playlists). Supprimé d'abord : si Deezer refuse, rien d'autre n'a
     /// changé (avant, il quittait les titres aimés et les playlists tout en restant sur le compte). Puis retiré des titres
     /// aimés s'il y est, et de chaque playlist de l'utilisateur qui le contient (4 regardées à la fois). Renvoie ces
-    /// playlists.
-    pub async fn delete_personal_song_everywhere(&self, id: i64) -> Result<Vec<u64>> {
+    /// playlists, et si tout a pu être vérifié et retiré (avant, un échec restait caché derrière « MP3 supprimé »).
+    pub async fn delete_personal_song_everywhere(&self, id: i64) -> Result<(Vec<u64>, bool)> {
         use futures_util::{stream, StreamExt};
         self.delete_personal_song(id).await?;
         // Liste illisible : on tente quand même (sans effet s'il n'y est pas).
+        let mut all = true;
         if self.loved_tracks().await.map_or(true, |loved| loved.iter().any(|t| t.id == id)) {
-            let _ = self.unlike_track(id).await;
+            all = self.unlike_track(id).await.is_ok();
         }
         let loved = self.session().await.map_or(0, |s| s.loved_playlist_id);
-        let mine: Vec<u64> = self
-            .user_playlists()
-            .await
+        let mine = self.user_playlists().await;
+        all &= mine.is_ok();
+        let mine: Vec<u64> = mine
             .unwrap_or_default()
             .into_iter()
             .filter(|c| c.kind == "playlist" && c.owned && c.id != loved)
             .map(|c| c.id)
             .collect();
-        let cleaned: Vec<u64> = stream::iter(mine)
+        let looked: Vec<Result<Option<u64>>> = stream::iter(mine)
             .map(|pid| async move {
-                let has = self.collection("playlist", pid).await.is_ok_and(|c| c.tracks.iter().any(|t| t.id == id));
-                (has && self.playlist_remove(pid, &[id]).await.is_ok()).then_some(pid)
+                if !self.collection("playlist", pid).await?.tracks.iter().any(|t| t.id == id) {
+                    return Ok(None);
+                }
+                self.playlist_remove(pid, &[id]).await.map(|()| Some(pid))
             })
             .buffer_unordered(4)
-            .filter_map(|pid| async move { pid })
             .collect()
             .await;
-        Ok(cleaned)
+        all &= looked.iter().all(Result::is_ok);
+        Ok((looked.into_iter().filter_map(|r| r.ok().flatten()).collect(), all))
+    }
+}
+
+/// Attend `work`, abandonné si `moved` (dernier avancement) date de plus de `limit`.
+async fn unless_stalled<T>(work: impl std::future::Future<Output = Result<T>>, moved: &Mutex<Instant>, limit: Duration) -> Result<T> {
+    tokio::pin!(work);
+    loop {
+        let left = limit.saturating_sub(moved.lock().map_or(limit, |at| at.elapsed()));
+        if left.is_zero() {
+            return Err(DeezerError::Unreachable);
+        }
+        tokio::select! {
+            done = &mut work => return done,
+            () = tokio::time::sleep(left) => {}
+        }
     }
 }
 
@@ -499,6 +528,23 @@ fn info_frame(audio: &[u8], frames: u32, vbr: bool) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Envoi lent mais qui avance : jamais coupé, même bien plus long que la limite ; à l'arrêt : abandonné.
+    #[tokio::test]
+    async fn only_a_stalled_upload_is_given_up() {
+        let limit = Duration::from_millis(400);
+        let moved = Mutex::new(Instant::now());
+        let slow = async {
+            for _ in 0..12 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                *moved.lock().unwrap() = Instant::now();
+            }
+            Ok(7)
+        };
+        assert_eq!(unless_stalled(slow, &moved, limit).await.unwrap(), 7);
+        let dead = std::future::pending::<Result<()>>();
+        assert!(matches!(unless_stalled(dead, &moved, limit).await, Err(DeezerError::Unreachable)));
+    }
 
     /// Envoi par morceaux : le serveur reçoit le même corps, avec sa taille, et la progression va jusqu'au bout.
     #[tokio::test(flavor = "multi_thread")]

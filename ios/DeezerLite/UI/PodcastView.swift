@@ -11,6 +11,7 @@ struct PodcastView: View {
     @State private var failed = false
     @State private var loadingMore = false
     @State private var following = false
+    @State private var changingFollow = false
     @State private var descriptionOpen = false
     /// Profil pour lequel la page a été chargée.
     @State private var loadedEpoch: Int?
@@ -148,10 +149,13 @@ struct PodcastView: View {
 
     /// Suivre / ne plus suivre : tout de suite à l'écran, annulé si Deezer refuse.
     private func toggleFollow(_ card: Card) {
-        guard let core = player.core else { return }
+        // Un envoi à la fois : avant, deux appuis rapides sans réseau laissaient « Suivi » sur un podcast qui ne l'est pas.
+        guard let core = player.core, !changingFollow else { return }
         let on = !following
         following = on
+        changingFollow = true
         Task {
+            defer { changingFollow = false }
             do {
                 try await core.setPodcastFavorite(id: card.id, on: on)
                 player.podcastFollows += 1

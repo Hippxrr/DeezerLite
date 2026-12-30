@@ -72,7 +72,7 @@ struct HomeView: View {
         .onGeometryChange(for: CGFloat.self) { max(0, $0.size.width - 32) } action: { width = $0 }
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $reordering) {
-            HomeOrderView().environment(player).presentationDetents([.medium, .large])
+            HomeOrderView().modifier(ClosesForShortcut()).environment(player).presentationDetents([.medium, .large])
         }
         .refreshable { await player.loadHome(force: true) }
         .onAppear { player.homePages += 1 }

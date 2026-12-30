@@ -99,6 +99,9 @@ pub struct Shared {
     /// Le titre suivant est le titre en cours (« Répéter le titre ») : à la fin, le moteur le rejoue lui-même depuis le
     /// début, avec ce qu'il a déjà reçu (voir `Engine::set_loop`).
     pub loop_current: AtomicBool,
+    /// Titre demandé pas encore obtenu de Deezer : une reprise ne relance pas l'ancien, en pause (voir `PlayerHandle::resume`
+    /// dans dz-core).
+    pub preparing: AtomicBool,
     /// Saut vers le suivant préparé demandé, pas encore traité par le moteur (voir `Engine::skip_next`).
     skip_asked: AtomicBool,
 }
@@ -121,6 +124,7 @@ impl Default for Shared {
             levels: [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)],
             idle: AtomicBool::new(false),
             loop_current: AtomicBool::new(false),
+            preparing: AtomicBool::new(false),
             skip_asked: AtomicBool::new(false),
         }
     }
@@ -1546,6 +1550,12 @@ impl Worker {
 
     /// Met en marche ou arrête le flux de sortie (sans le fermer : la reprise est immédiate, le tampon est gardé).
     fn run_stream(&mut self, run: bool) {
+        // iPhone : l'arrêt est toujours transmis, l'app a pu lancer le moteur elle-même (voir `AudioOutput.resumeNow`). Avant, titre
+        // refusé juste après : il tournait sur du silence, même en pause.
+        #[cfg(target_os = "ios")]
+        if !run {
+            ios_out::stop();
+        }
         let Some(o) = self.out.as_mut() else { return };
         // iPhone : une demande de lecture redemande toujours le démarrage (sans effet s'il tourne déjà) ; si iOS avait
         // refusé de relancer le moteur, la reprise le relance au lieu de croire qu'il tourne.
@@ -1556,8 +1566,6 @@ impl Worker {
         let done = {
             if run {
                 ios_out::start();
-            } else {
-                ios_out::stop();
             }
             true
         };
@@ -1615,6 +1623,9 @@ impl Worker {
                 if id != self.shared.current_id.load(Ordering::Relaxed) {
                     self.shared.position_ms.store(0, Ordering::Relaxed);
                 }
+                // Lecture demandée : la pause d'avant est finie, même si l'ouverture échoue. Avant, elle restait notée, et la nouvelle
+                // tentative annoncée n'arrivait jamais. Une pause demandée pendant l'ouverture, elle, est notée après.
+                self.shared.paused.store(false, Ordering::Relaxed);
                 match open_track(Pending { id, src, ext, can_fade: Box::new(|| true) }, rate, ch) {
                     Ok(t) => {
                         self.start_track(t, 0);
@@ -1728,7 +1739,11 @@ impl Worker {
                 // En pause, l'arrêt prévu n'est pas surveillé (voir `run`) : la sortie tournerait pour toujours.
                 if self.cur.is_none() && self.segments.is_empty() && !self.shared.paused.load(Ordering::Relaxed) {
                     self.idle_stop_at = Some(Instant::now() + time);
-                    self.run_stream(true);
+                    // Rien lu depuis le lancement : pas encore de sortie. Avant, rien ne tournait, iOS endormait l'app, et la musique
+                    // promise ne repartait pas.
+                    if self.ensure_output() {
+                        self.run_stream(true);
+                    }
                 }
             }
             Cmd::Stop => {
@@ -2347,16 +2362,32 @@ mod tests {
         }
     }
 
+    /// Titre lancé pendant une pause, qui ne s'ouvre pas : la pause est finie, la nouvelle tentative peut partir.
+    #[test]
+    fn a_failed_load_ends_the_pause() {
+        let (_tx, rx) = mpsc::channel();
+        let (events, mut rx_events) = tokio::sync::mpsc::unbounded_channel();
+        let mut w = Worker::new(rx, events, Arc::new(Shared::default()));
+        w.shared.paused.store(true, Ordering::Relaxed);
+        w.handle(Cmd::Load { id: 7, src: Box::new(Cursor::new(vec![0u8; 64])), ext: Some("mp3".into()) });
+        let failed = std::iter::from_fn(|| rx_events.try_recv().ok()).any(|e| matches!(e, EngineEvent::Error { id: 7, .. }));
+        // Machine sans sortie audio (GitHub) : le titre n'est pas ouvert du tout.
+        assert!(!failed || !w.shared.paused.load(Ordering::Relaxed));
+    }
+
     /// Attente du réseau : la sortie est gardée le temps demandé ; pas en pause, où son arrêt ne serait plus surveillé.
     #[test]
     fn the_output_is_held_while_waiting_but_not_when_paused() {
         for paused in [false, true] {
             let (_tx, rx) = mpsc::channel();
-            let (events, _rx_events) = tokio::sync::mpsc::unbounded_channel();
+            let (events, mut rx_events) = tokio::sync::mpsc::unbounded_channel();
             let mut w = Worker::new(rx, events, Arc::new(Shared::default()));
             w.shared.paused.store(paused, Ordering::Relaxed);
             w.handle(Cmd::Hold(Duration::from_secs(600)));
             assert_eq!(w.idle_stop_at.is_some_and(|at| at > Instant::now() + IDLE_STOP), !paused);
+            // Rien lu depuis le lancement : la sortie est ouverte exprès (sauf machine sans sortie audio, GitHub).
+            let no_output = std::iter::from_fn(|| rx_events.try_recv().ok()).any(|e| matches!(e, EngineEvent::Error { id: 0, .. }));
+            assert!(w.out.is_some() || paused || no_output);
         }
     }
 

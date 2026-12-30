@@ -820,7 +820,7 @@ struct TrackMenu: View, Equatable {
         if track.id < 0 {
             // MP3 importé sur le compte.
             Button {
-                player.mp3Editor = Mp3Edit(track: track, file: nil, fileName: "", title: track.title, artist: track.artist, album: track.album)
+                player.editMp3(track)
             } label: { Label(tr("Modifier…"), systemImage: "pencil") }
             Button(role: .destructive) { player.deletingMp3 = track } label: { Label { Text(tr("Supprimer du compte…")) } icon: { Self.red("trash") } }
         }

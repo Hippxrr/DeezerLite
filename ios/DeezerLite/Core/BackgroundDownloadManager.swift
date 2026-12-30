@@ -438,6 +438,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         var accepted: [Track] = []
         for track in tracks {
             if jobs[track.id] != nil {
+                if alone { jobs[track.id]?.alone = true } // demandé aussi pour lui-même : voir `cancelLeftCollection`
                 if retryFailed(track.id) { accepted.append(track) }
             } else {
                 jobs[track.id] = Job(id: track.id, title: track.title, artist: track.artist,
@@ -661,7 +662,9 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                     return
                 }
                 self.preparations[id] = nil
-                self.start(prepared, job: job)
+                // Demandé pour lui-même pendant sa préparation (voir `enqueue`).
+                if job.alone != true, self.jobs[id]?.alone == true { _ = try? core.pinDownloads(ids: [id]) }
+                self.start(prepared, job: self.jobs[id] ?? job) // celui d'avant la préparation effaçait cette marque
                 self.pump()
                 // Relance en arrière-plan : iOS attend ce signal pour suspendre l'app. Une préparation en cours le
                 // retardait, et personne ne le redonnait une fois finie : il n'était jamais envoyé.

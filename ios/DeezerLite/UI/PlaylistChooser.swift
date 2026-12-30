@@ -76,6 +76,8 @@ private struct NewPlaylistSheet: View {
     @State private var cover: Data?
     @State private var preview: UIImage?
     @State private var photo: PhotosPickerItem?
+    /// Photo en cours de lecture (elle peut venir d'iCloud) : pas de création avant. Avant, la playlist était créée sans elle.
+    @State private var loadingPhoto: PhotosPickerItem?
     @State private var crop: CropRequest?
 
     private struct CropRequest: Identifiable {
@@ -91,7 +93,7 @@ private struct NewPlaylistSheet: View {
                 TextField(tr("Nom de la playlist"), text: $name)
                     .focused($focused)
                     .submitLabel(.done)
-                    .onSubmit { if valid { done() } }
+                    .onSubmit { if valid, loadingPhoto == nil { done() } }
                 Section {
                     Picker(tr("Visibilité"), selection: $isPublic) {
                         Label(tr("Privée"), systemImage: "lock").tag(false)
@@ -135,7 +137,7 @@ private struct NewPlaylistSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(tr("Annuler")) { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button(tr("Créer")) { done() }.disabled(!valid) }
+                ToolbarItem(placement: .confirmationAction) { Button(tr("Créer")) { done() }.disabled(!valid || loadingPhoto != nil) }
             }
             .onAppear { focused = true }
         }
@@ -143,10 +145,13 @@ private struct NewPlaylistSheet: View {
         .onChange(of: photo) { _, item in
             guard let item else { return }
             photo = nil
+            loadingPhoto = item
             Task {
                 // Photo introuvable (iCloud sans réseau…) : dit. Avant, il ne se passait rien.
                 let data = try? await item.loadTransferable(type: Data.self)
                 let image = await Task.detached(priority: .userInitiated) { data.flatMap { CoverCropView.load($0) } }.value
+                guard loadingPhoto == item else { return } // une autre choisie entre-temps
+                loadingPhoto = nil
                 guard let image else { player.showToast(tr("Image illisible : choisis une autre photo."), seconds: 4); return }
                 crop = CropRequest(image: image)
             }

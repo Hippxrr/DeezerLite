@@ -55,6 +55,16 @@ enum QuickAction: String, CaseIterable, Identifiable {
     }
 }
 
+/// Fenêtre fermée par un raccourci de l'icône. Avant, la page demandée s'ouvrait dessous.
+struct ClosesForShortcut: ViewModifier {
+    @Environment(Player.self) private var player
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View {
+        content.onChange(of: player.quickAction) { if player.quickAction != nil { dismiss() } }
+    }
+}
+
 /// Lance le raccourci choisi sur l'icône : Flow part tout de suite, les autres ouvrent leur page.
 struct QuickActionRunner: ViewModifier {
     @Environment(Player.self) private var player
@@ -64,10 +74,13 @@ struct QuickActionRunner: ViewModifier {
     func body(content: Content) -> some View {
         content.onChange(of: player.quickAction, initial: true) { _, action in
             guard let action else { return }
-            let covered = player.showFullPlayer || player.settingsOpen || player.playlistTracks != nil || player.creditsTrack != nil
+            // Toute autre fenêtre (réorganiser, styles de Flow…) : vue par iOS.
+            let covered = player.covered || player.playlistTracks != nil || player.creditsTrack != nil
+                || UIApplication.shared.topController?.presentingViewController != nil
             player.showFullPlayer = false
             player.playlistTracks = nil
             player.creditsTrack = nil
+            player.importingMp3 = false
             if action != .recognize { player.recognizing = false } // sinon la page demandée s'ouvrait dessous
             if action == .search { tab = 1 }
             // Aucune page à ouvrir : tout de suite. Avant, 0,4 s plus tard, comme les autres.
@@ -84,7 +97,7 @@ struct QuickActionRunner: ViewModifier {
                 case .search: searchFocus += 1
                 case .downloads: player.openLibrarySection = .downloads
                 case .recognize:
-                    // Lecteur ou Réglages encore en train de se fermer : iOS n'ouvrirait pas une fenêtre par-dessus.
+                    // Lecteur ou fenêtre encore en train de se fermer : iOS n'ouvrirait pas une fenêtre par-dessus.
                     if covered { try? await Task.sleep(for: .milliseconds(400)) }
                     player.recognizing = true
                 }

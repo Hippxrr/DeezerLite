@@ -60,7 +60,7 @@ struct MonthView: View {
                 }
             }
         }
-        .sheet(item: $shared) { ActivitySheet(items: [$0.image]).presentationDetents([.medium, .large]) }
+        .sheet(item: $shared) { ActivitySheet(items: [$0.image]).modifier(ClosesForShortcut()).environment(player).presentationDetents([.medium, .large]) }
         // Rechargé au changement de mois, de profil (chaque profil a ses statistiques) et à l'actualisation.
         .task(id: key) {
             // iOS relance la tâche à chaque retour sur la page (d'un artiste, d'un album) : déjà affiché, rien n'est redemandé

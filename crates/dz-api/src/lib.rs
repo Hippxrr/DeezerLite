@@ -121,6 +121,9 @@ pub enum DeezerError {
     /// Modification demandée par un profil, session passée à un autre entre-temps (voir `owned_by`).
     #[error("le profil Deezer a changé : rien n'a été envoyé")]
     ListenerChanged,
+    /// Ajout à une playlist qui contient déjà tous ces titres.
+    #[error("Déjà dans cette playlist.")]
+    AlreadyThere,
     /// Deezer a répondu mais refuse ce titre : code et message de Deezer (droits, pays, jeton périmé…).
     #[error("Deezer a refusé ce titre : {0}")]
     MediaRefused(String),

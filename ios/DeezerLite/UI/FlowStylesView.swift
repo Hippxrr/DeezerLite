@@ -34,7 +34,7 @@ struct FlowStylesButton: View {
                 .frame(width: 44, height: 44)
         }
         .accessibilityLabel(tr("Personnaliser Flow"))
-        .sheet(isPresented: $open) { FlowStylesSheet().environment(player).environment(\.scenePhase, phase).presentationDetents([.large]) }
+        .sheet(isPresented: $open) { FlowStylesSheet().modifier(ClosesForShortcut()).environment(player).environment(\.scenePhase, phase).presentationDetents([.large]) }
     }
 }
 

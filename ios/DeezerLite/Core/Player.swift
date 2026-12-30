@@ -118,6 +118,8 @@ final class Player {
     }
     /// Grand lecteur présenté par-dessus l'app : ce qui s'ouvre depuis lui doit s'ouvrir sur lui.
     var coverShown: Bool { showFullPlayer }
+    /// Grand lecteur ou Réglages ouverts : une fenêtre posée sur l'app resterait cachée dessous ; elle attend leur fermeture.
+    var covered: Bool { coverShown || settingsOpen }
     /// Mise à jour des lignes prévue pendant que le grand lecteur est ouvert, et le titre qu'elle attend.
     @ObservationIgnored private var currentIdSync: Task<Void, Never>?
     @ObservationIgnored private var currentIdPending: Int64?
@@ -368,13 +370,17 @@ final class Player {
         // Oublié tous les mois : Deezer complète son catalogue. Avant, un titre noté une fois n'était plus jamais proposé.
         let now = Date().timeIntervalSince1970
         if now - UserDefaults.standard.double(forKey: "qualityUnavailableSince") > 30 * 24 * 3600 {
-            for quality in [AudioQuality.flac, .mp3High, .mp3Low] {
-                UserDefaults.standard.removeObject(forKey: Self.qualityUnavailableKey(quality))
-            }
+            forgetUnavailableQualities()
             UserDefaults.standard.set(now, forKey: "qualityUnavailableSince")
         }
         let saved = UserDefaults.standard.array(forKey: Self.qualityUnavailableKey(q)) as? [NSNumber] ?? []
         return Set(saved.map(\.int64Value))
+    }
+
+    private func forgetUnavailableQualities() {
+        for quality in [AudioQuality.flac, .mp3High, .mp3Low] {
+            UserDefaults.standard.removeObject(forKey: Self.qualityUnavailableKey(quality))
+        }
     }
 
     private static func qualityUnavailableKey(_ q: AudioQuality) -> String { "qualityUnavailable-\(raw(q))" }
@@ -464,7 +470,13 @@ final class Player {
             let known = Array(skippedDownloads.union(downloadStates.keys))
             guard let changed = try await core.downloadedChanges(kind: kind, id: id, known: known) else { return true } // inchangée
             fresh = changed
-        } catch { return !BackgroundDownloadManager.shared.isNetworkError(error) }
+        } catch {
+            // Réseau coupé : refaite à son retour, quelle que soit la demande. Avant, des titres ajoutés à une playlist téléchargée
+            // attendaient la prochaine ouverture de l'app.
+            guard BackgroundDownloadManager.shared.isNetworkError(error) else { return true }
+            syncPending = true
+            return false
+        }
         // Dans la file des modifications, et relue là : une suppression demandée pendant la requête passe avant (avant,
         // la collection supprimée était recréée puis retéléchargée en entier).
         await editDownloads {
@@ -472,9 +484,14 @@ final class Player {
             // Pendant un changement de profil aussi : le cœur range déjà chez le nouveau, avant que `profileGeneration` change.
             // Titre ajouté ou retiré pendant la requête : la liste lue est déjà dépassée (prochaine synchro). Avant, un titre aimé
             // au lancement était aussitôt effacé des téléchargements.
-            guard edits == self.collectionEdits,
-                  gen == self.profileGeneration, !self.switchingProfile, self.downloadedCollection(kind: kind, id: id) != nil,
-                  let missing = try? await self.storeDownloadCollection(fresh, refresh: false) else { return }
+            guard gen == self.profileGeneration, !self.switchingProfile, self.downloadedCollection(kind: kind, id: id) != nil else { return }
+            // Refaite au retour dans l'app ou du réseau : la modification peut venir d'une autre collection. Avant, les nouveaux titres de
+            // celle-ci attendaient la prochaine ouverture.
+            guard edits == self.collectionEdits else {
+                self.syncPending = true
+                return
+            }
+            guard let missing = try? await self.storeDownloadCollection(fresh, refresh: false) else { return }
             // Sauf ceux annulés ou supprimés à la main (voir `skippedDownloads`).
             let new = missing.filter { self.downloadStates[$0.id] == nil && !self.skippedDownloads.contains($0.id) }
             guard !new.isEmpty else { return }
@@ -494,10 +511,7 @@ final class Player {
         for collection in saved {
             // Autre profil ouvert entre-temps : il a sa propre synchro.
             guard gen == profileGeneration, sessionReady else { return }
-            guard await syncDownloadedCollection(kind: collection.kind, id: collection.id, stops: stops) else {
-                syncPending = true
-                return
-            }
+            guard await syncDownloadedCollection(kind: collection.kind, id: collection.id, stops: stops) else { return }
         }
     }
 
@@ -764,6 +778,15 @@ final class Player {
         let accepted = BackgroundDownloadManager.shared.enqueue(tracks.filter {
             !downloadedIds.contains($0.id) || downloadStates[$0.id]?.state == .failed
         }, alone: alone)
+        // Attendus grâce à une playlist ou un album : gardés maintenant pour eux-mêmes. Avant, ils partaient avec sa suppression. Pas ceux
+        // déjà téléchargés : « Tout » puis « Télécharger » pour les quelques qui manquent gardait toute la playlist après sa suppression.
+        let waiting = ids.filter { !downloadedIds.contains($0) }
+        if alone, !waiting.isEmpty, let core {
+            editDownloads {
+                let changed = await Task.detached(priority: .userInitiated) { (try? core.pinDownloads(ids: waiting)) ?? false }.value
+                if changed { await self.refreshDownloadsInBackground() }
+            }
+        }
         var nextTracks = downloadTracks
         var nextStates = downloadStates
         for track in accepted {
@@ -1179,14 +1202,14 @@ final class Player {
         let source: LyricsSource?
     }
 
-    /// Source choisie pour un titre (appui long sur le bouton Paroles), tant que l'app reste ouverte. Sans choix : Deezer,
-    /// puis les sources de secours, dans l'ordre du réglage (`backupSources`).
+    /// Source choisie pour un titre (appui long sur le bouton Paroles), tant que l'app reste ouverte. Sans choix : la
+    /// première source allumée qui en a, dans l'ordre du réglage (`lyricsSources`).
     private(set) var chosenLyrics: [Int64: LyricsSource] = [:]
-    /// Titres affichés avec des paroles de secours, sans choix : la source cochée dans le menu.
+    /// Titres affichés sans choix : la source de leurs paroles, cochée dans le menu.
     private var backupShown: [Int64: LyricsSource] = [:]
 
     func lyricsSource(_ id: Int64) -> LyricsSource {
-        chosenLyrics[id] ?? backupShown[id] ?? .deezer
+        chosenLyrics[id] ?? backupShown[id] ?? lyricsSources.first ?? .deezer
     }
 
     /// Change quand la source déjà choisie, sans paroles, est choisie à nouveau : avant, rien n'était redemandé.
@@ -1198,9 +1221,9 @@ final class Player {
         chosenLyrics[id] = source
     }
 
-    /// Paroles du titre : Deezer d'abord. Seulement s'il n'en a pas (pas sur une erreur réseau) et si le réglage le permet,
-    /// LRCLIB et Genius en secours : en ligne seulement, jamais gardées avec les titres téléchargés. `nil` : pas de
-    /// paroles. Erreur si Deezer ne répond pas (réseau) : avant, elle passait pour « pas de paroles ».
+    /// Paroles du titre : celles de la première source allumée qui en a, dans l'ordre du réglage. LRCLIB et Genius : en ligne
+    /// seulement, jamais gardées avec les titres téléchargés. `nil` : pas de paroles. Erreur si Deezer ne répond pas (réseau) :
+    /// avant, elle passait pour « pas de paroles ».
     func lyrics(_ track: Track) async throws -> Lyrics? {
         // Épisode de podcast : jamais de paroles. Avant, panneau resté ouvert, il partait quand même chez Deezer puis Genius.
         guard !track.isEpisode else { return nil }
@@ -1221,27 +1244,31 @@ final class Player {
 
     private func loadLyrics(_ track: Track, _ key: LyricsKey) async throws -> Lyrics? {
         guard let core, noLyrics[key].map({ Date().timeIntervalSince($0) > 30 * 60 }) ?? true else { return nil }
-        // Celles de secours sont marquées comme telles : la mention est en haut des paroles (voir `LyricsPanel`).
-        let order = backupSources
-        var found = try await askLyrics(track, from: key.source ?? .deezer, core)
-        // En secours, une source en échec compte comme « pas de paroles » (Deezer, lui, a répondu), et la suivante est essayée,
-        // mais rien n'est noté : avant, une coupure à ce moment-là valait 30 min sans nouvel essai. Sans réseau, c'est une
-        // erreur, avec « Réessayer ».
-        if found == nil, key.source == nil {
-            var failed = false
+        var found: Lyrics?
+        if let source = key.source {
+            found = try await askLyrics(track, from: source, core)
+        } else {
+            // LRCLIB ou Genius en échec : la source suivante est essayée (celles de Deezer sont peut-être téléchargées), et rien n'est
+            // noté : avant, une coupure à ce moment-là valait 30 min sans nouvel essai. Deezer en échec : c'est une erreur.
+            let order = lyricsSources
+            var failure: Error?
             for source in order where found == nil {
                 // Titre passé entre-temps : il n'est pas cherché ailleurs, et rien n'est noté.
-                guard current?.id == track.id else { throw CancellationError() }
+                guard source == .deezer || current?.id == track.id else { throw CancellationError() }
                 do {
                     found = try await askLyrics(track, from: source, core)
                 } catch {
-                    if networkSignature == "none" { throw error }
-                    failed = true
+                    if source == .deezer { throw error }
+                    failure = error
                 }
             }
             // Réglage changé pendant la demande : refaite dans le nouvel ordre, sinon une source retirée s'affichait encore.
-            if order != backupSources { return try await loadLyrics(track, key) }
-            if found == nil, failed { return nil }
+            if order != lyricsSources { return try await loadLyrics(track, key) }
+            if found == nil, let failure {
+                // Sans réseau, ou seule source allumée : une erreur, avec « Réessayer ».
+                if networkSignature == "none" || order.count == 1 { throw failure }
+                return nil
+            }
         }
         guard let lyrics = found else {
             // Durée pas encore arrivée (titre de l'historique) : LRCLIB n'a rien pu comparer, rien n'est noté.
@@ -1271,19 +1298,34 @@ final class Player {
         }
     }
 
-    /// Réglage : sources de secours pour les titres sans paroles chez Deezer, dans l'ordre (vide : aucune).
-    private(set) var backupSources = Player.savedBackupSources()
+    /// Réglage : toutes les sources, dans l'ordre choisi, et celles éteintes. Au départ, Deezer seul est allumé. « backupLyrics » :
+    /// réglage d'avant (« 2e source », « 3e source »), repris s'il avait été touché.
+    private(set) var lyricsOrder = Player.savedLyricsOrder()
+    private(set) var lyricsOff = Player.savedLyricsOff()
+    /// Sources allumées, dans l'ordre.
+    var lyricsSources: [LyricsSource] { lyricsOrder.filter { !lyricsOff.contains($0) } }
 
-    /// Au départ LRCLIB (souvent synchronisées), puis Genius. Genius éteint avant l'arrivée de LRCLIB : toujours aucune.
-    private static func savedBackupSources() -> [LyricsSource] {
+    private static func savedLyricsOrder() -> [LyricsSource] {
         let settings = UserDefaults.standard
-        if let saved = settings.stringArray(forKey: "backupLyrics") { return saved.compactMap { LyricsSource(rawValue: $0) } }
-        return settings.object(forKey: "geniusLyrics") as? Bool == false ? [] : [.lrclib, .genius]
+        let saved = settings.stringArray(forKey: "lyricsOrder") ?? (["deezer"] + (settings.stringArray(forKey: "backupLyrics") ?? []))
+        let order = saved.compactMap { LyricsSource(rawValue: $0) }
+        return order + LyricsSource.allCases.filter { !order.contains($0) }
     }
 
-    func setBackupSources(_ sources: [LyricsSource]) {
-        backupSources = sources
-        UserDefaults.standard.set(sources.map(\.rawValue), forKey: "backupLyrics")
+    private static func savedLyricsOff() -> Set<LyricsSource> {
+        let settings = UserDefaults.standard
+        if let off = settings.stringArray(forKey: "lyricsOff") { return Set(off.compactMap { LyricsSource(rawValue: $0) }) }
+        let on = settings.stringArray(forKey: "backupLyrics") ?? []
+        return Set([LyricsSource.lrclib, .genius].filter { !on.contains($0.rawValue) })
+    }
+
+    func setLyricsSources(order: [LyricsSource], off: Set<LyricsSource>) {
+        let before = lyricsSources
+        lyricsOrder = order
+        lyricsOff = off
+        UserDefaults.standard.set(order.map(\.rawValue), forKey: "lyricsOrder")
+        UserDefaults.standard.set(off.map(\.rawValue), forKey: "lyricsOff")
+        guard lyricsSources != before else { return } // source éteinte déplacée : rien ne change
         // Tout est redemandé dans le nouvel ordre, le titre en cours aussi ; source retirée : ses paroles ne s'affichent plus.
         backupShown = [:]
         lyricsCache = [:]
@@ -1352,13 +1394,17 @@ final class Player {
         isFlow = false
         queueFrom = nil
         startLoading()
+        // Épisode de podcast : il reprend où il en était, comme depuis sa page. Avant, relancé d'ici, il repartait de zéro et sa position
+        // était remplacée.
+        let episode = current?.isEpisode == true
+        if let current, episode { resumeEpisodes([current]) }
         let request = playRequests
         Task {
             do {
                 try await core.playById(id: id)
                 // Suivi de son mix, comme le même titre touché dans les résultats. Avant, il jouait seul puis tout s'arrêtait.
                 // Pas si une autre lecture a été demandée pendant le chargement de sa fiche : le mix irait dans sa file.
-                if request == playRequests { followWithMix(id, entry.title ?? "") }
+                if request == playRequests, !episode { followWithMix(id, entry.title ?? "") }
             } catch {
                 playFailed(error, before: before, request: request, showing: id)
             }
@@ -1478,6 +1524,7 @@ final class Player {
         crossfade = min(max(seconds, 0), 10)
         if crossfade == 0 { UserDefaults.standard.removeObject(forKey: "crossfade") } else { UserDefaults.standard.set(crossfade, forKey: "crossfade") }
         core?.setCrossfade(seconds: UInt32(crossfade))
+        if sleepTimer == .trackEnd { scheduleSleep() }
     }
 
     /// Envoyé au moteur ; il l'applique aussitôt, sans couper le son.
@@ -1842,6 +1889,7 @@ final class Player {
         let info = await core.accountInfo()
         // Déconnexion pendant la lecture de la liste : rien n'est affiché.
         guard loggedIn == true else { return }
+        noteAccount(list.map(\.id))
         profiles = list
         account = info
         // Choix laissé par un autre compte (connexion après expiration…) : oublié sans message, et plus redemandé à
@@ -1888,6 +1936,7 @@ final class Player {
             // Déconnexion pendant le changement : rien n'est gardé pour le compte suivant.
             guard loggedIn == true else { return }
             noteEpisodeProgress() // épisode en cours : sa position reste au profil quitté
+            noteAccount(profiles.map(\.id))
             Self.savedProfile = p.id
             choosingProfile = false
             profileGeneration += 1
@@ -2159,6 +2208,45 @@ final class Player {
         }
     }
 
+    /// Ce que le compte a choisi ou laissé sur ce téléphone : recherches, épinglés, avancée des épisodes, noms, ordres et pochettes.
+    private func forgetAccountChoices() {
+        clearHistory()
+        pins = []
+        Pin.save(pins)
+        ProfileData.clearAll() // historique, épinglés, dernière écoute et avancée des épisodes de chaque profil
+        episodeProgress = [:]
+        episodeRecent = []
+        homeOrder = []
+        UserDefaults.standard.removeObject(forKey: "homeOrder")
+        libraryOrder = [] // ordre des playlists du compte
+        UserDefaults.standard.removeObject(forKey: "libraryOrder")
+        setLovedTitle("")
+        setMp3Title("") // nom de la page MP3 choisi sur ce téléphone : oublié aussi
+        coverTarget = nil
+        pickingCover = false
+        customCovers = [:]
+        CustomCovers.store(customCovers)
+        CustomCovers.removeAll()
+        forgetUnavailableQualities()
+    }
+
+    /// Profils vus sur le compte connecté (un seul pour un compte simple), gardés pour reconnaître un autre compte.
+    private static let accountIdsKey = "accountIds"
+
+    /// Compte connecté : ses profils sont `ids`. Aucun en commun avec ceux d'avant (session expirée, puis connexion avec un autre
+    /// compte) : rien de l'ancien ne reste. Avant, le nouveau voyait ses épinglés, ses recherches et ses pochettes.
+    private func noteAccount(_ ids: [UInt64]) {
+        let new = Set(ids.map(String.init))
+        guard !new.isEmpty else { return }
+        var known = Set(UserDefaults.standard.stringArray(forKey: Self.accountIdsKey) ?? [])
+        if !known.isEmpty, known.isDisjoint(with: new) {
+            forgetAccountChoices()
+            known = []
+        }
+        // Jamais raccourcie : un profil enfant ne voit que lui dans la liste.
+        UserDefaults.standard.set(Array(known.union(new)), forKey: Self.accountIdsKey)
+    }
+
     /// Déconnexion en cours : `loggedIn` reste vrai jusqu'à la fin, donc aucun téléchargement ne doit partir pendant ce temps.
     @ObservationIgnored private var loggingOut = false
 
@@ -2225,30 +2313,15 @@ final class Player {
         deletingPlaylist = nil
         renamingPlaylist = nil
         showFullPlayer = false
-        clearHistory()
         pendingRestore = nil
         unsentSession = nil
         LastSession.clear()
-        pins = []
-        Pin.save(pins)
-        ProfileData.clearAll() // historique, épinglés, dernière écoute et avancée des épisodes de chaque profil
-        episodeProgress = [:]
-        episodeRecent = []
+        forgetAccountChoices()
+        UserDefaults.standard.removeObject(forKey: Self.accountIdsKey)
         audibleEpisode = nil
         skippedDownloads = []
         saveSkippedDownloads()
-        homeOrder = []
-        UserDefaults.standard.removeObject(forKey: "homeOrder")
-        libraryOrder = [] // ordre des playlists du compte
-        UserDefaults.standard.removeObject(forKey: "libraryOrder")
-        setLovedTitle("")
-        setMp3Title("") // nom de la page MP3 choisi sur ce téléphone : oublié aussi
-        coverTarget = nil
-        pickingCover = false
         lovedCard = nil
-        customCovers = [:]
-        CustomCovers.store(customCovers)
-        CustomCovers.removeAll()
         CoverLoader.shared.clear()
         NowPlaying.update(track: nil, status: status, cover: nil)
         // Plus aucune reprise automatique en attente, ni de minuterie.
@@ -2862,6 +2935,7 @@ final class Player {
         // État réel du moteur relu (l'état gardé pouvait dater de plusieurs minutes : la barre de l'écran
         // verrouillé reculait).
         refreshStatus()
+        if sleepTimer == .trackEnd { scheduleSleep() } // l'ancien titre continue (voir `startLoading`)
         showToast(describe(error), seconds: 4)
     }
 
@@ -3028,7 +3102,12 @@ final class Player {
             return
         }
         // Plus de 3 s de lecture : retour au début du titre (le cœur s'en charge).
-        if skipTarget == nil, position(at: Date()) > 3 { attempt { try $0.previous() }; return }
+        if skipTarget == nil, position(at: Date()) > 3 {
+            // Demandé pendant le fondu de la minuterie : pas pris pour la répétition du titre (voir `scheduleSleep`), qui arrêtait la musique.
+            if sleepTimer == .trackEnd { cancelSleepTask() }
+            attempt { try $0.previous() }
+            return
+        }
         skip(-1)
     }
 
@@ -3141,7 +3220,10 @@ final class Player {
         // Le curseur reste là où on l'a lâché, sans attendre le moteur.
         status = Status(playing: status.playing, positionMs: ms, durationMs: status.durationMs)
         statusAt = Date()
-        if sleepTimer == .trackEnd { scheduleSleep() }
+        if sleepTimer == .trackEnd {
+            cancelSleepTask() // déplacé à la main : pas pris pour un titre qui se répète (voir `scheduleSleep`)
+            scheduleSleep()
+        }
     }
 
     /// Podcast : recule ou avance de quelques secondes, sans dépasser la fin de l'épisode.
@@ -3203,8 +3285,9 @@ final class Player {
             guard let at = sleepAt else { return }
             delay = at.timeIntervalSinceNow
         case .trackEnd?:
-            // En pause : le son est déjà coupé, le volume revient à la normale pour la reprise.
-            guard status.playing, status.durationMs > 0, let id = current?.id else {
+            // En pause : le son est déjà coupé, le volume revient à la normale pour la reprise. Titre demandé en chargement : pareil,
+            // l'échéance est refaite à son départ. Avant, « suivant » pendant le fondu le mettait aussitôt en pause.
+            guard status.playing, !loading, status.durationMs > 0, let id = current?.id else {
                 if sleepOverdue, sleepQuietSince == nil { sleepQuietSince = Date() }
                 cancelSleepTask()
                 restoreSleepVolume()
@@ -3218,15 +3301,17 @@ final class Player {
             }
             sleepQuietSince = nil
             // Avec le fondu enchaîné, le titre suivant commence avant la fin : arrêt juste avant lui.
-            delay = (Double(status.durationMs) / 1000 - position(at: Date()) - Double(crossfade)) / playRate - 0.3
+            delay = (Double(status.durationMs) / 1000 - position(at: Date()) - (fadesIntoNext ? Double(crossfade) : 0)) / playRate - 0.3
             let end = Date().addingTimeInterval(delay)
             // Même titre, même échéance (à 1 s près) : la tâche en cours continue. Avant, chaque état envoyé pendant la
             // lecture la relançait : le fondu recommençait sans fin, la pause n'arrivait jamais, et les titres suivants
             // continuaient à jouer sans le son.
             if sleepTask != nil, let plan = sleepPlan, plan.id == id, abs(plan.end.timeIntervalSince(end)) < 1 { return }
             // Titre fini pendant le fondu (durée annoncée un peu plus longue que le son) : c'était la fin demandée, la
-            // musique s'arrête maintenant. Avant, le titre suivant jouait en entier à plein volume.
-            if let plan = sleepPlan, plan.id != id, sleepVolume < 1 {
+            // musique s'arrête maintenant. Avant, le titre suivant jouait en entier à plein volume. « Répéter » : le même titre,
+            // reparti de son début juste à l'échéance.
+            let looped = repeatMode != .off && position(at: Date()) < 5
+            if let plan = sleepPlan, sleepVolume < 1, plan.id != id || (looped && plan.end.timeIntervalSinceNow < 2) {
                 cancelSleepTask()
                 finishSleep()
                 return
@@ -3289,6 +3374,14 @@ final class Player {
         sleepTask?.cancel()
         sleepTask = nil
         sleepPlan = nil
+    }
+
+    /// Le titre en cours finira en fondu dans le suivant : pas le dernier de la file, ni un titre répété, ni avec un podcast (voir
+    /// `maybe_prefetch` dans dz-core). Avant, la minuterie les arrêtait jusqu'à 10 s trop tôt.
+    private var fadesIntoNext: Bool {
+        guard crossfade > 0, current?.isEpisode != true, isFlow || repeatMode != .one else { return false }
+        let next = queueIndex + 1 < queue.count || isFlow || repeatMode != .all ? queueIndex + 1 : 0
+        return next != queueIndex && queue.indices.contains(next) && !queue[next].isEpisode
     }
 
     private func finishSleep() {
@@ -3702,8 +3795,10 @@ final class Player {
             } else if let track = edit.track {
                 // Champ vidé : l'artiste et l'album d'avant restent (Deezer refuse une modification sans eux).
                 if title != track.title || (!artist.isEmpty && artist != track.artist) || (!album.isEmpty && album != track.album) {
-                    try await core.personalUpdate(id: track.id, title: title, artist: artist.isEmpty ? track.artist : artist,
-                                                  album: !album.isEmpty ? album : track.album.isEmpty ? "MP3" : track.album)
+                    let artist = artist.isEmpty ? track.artist : artist
+                    let album = !album.isEmpty ? album : track.album.isEmpty ? "MP3" : track.album
+                    try await core.personalUpdate(id: track.id, title: title, artist: artist, album: album)
+                    noteMp3Names(track, title: title, artist: artist, album: album)
                     // Copie téléchargée renommée par le cœur : la liste des téléchargements suit.
                     if downloadedIds.contains(track.id) {
                         forgetOfflineDetails()
@@ -3738,15 +3833,45 @@ final class Player {
         }
     }
 
+    /// MP3 renommés depuis le lancement : leurs noms d'avant, et la fiche actuelle.
+    @ObservationIgnored private var mp3Renames: [Int64: (before: Set<[String]>, now: Track)] = [:]
+
+    /// MP3 renommé : les pages gardées en mémoire (titres aimés, playlists) aussi. Avant, elles montraient l'ancien nom.
+    private func noteMp3Names(_ track: Track, title: String, artist: String, album: String) {
+        var now = track
+        (now.title, now.artist, now.album) = (title, artist, album)
+        var before = mp3Renames[track.id]?.before ?? []
+        before.insert([track.title, track.artist, track.album])
+        before.remove([title, artist, album])
+        mp3Renames[track.id] = (before, now)
+        for (route, page) in details {
+            for i in page.tracks.indices where page.tracks[i].id == track.id {
+                details[route]?.tracks[i].title = title
+                details[route]?.tracks[i].artist = artist
+                details[route]?.tracks[i].album = album
+            }
+        }
+    }
+
+    /// Fenêtre « Modifier… » d'un MP3. Ligne restée à un ancien nom (file, lecteur) : le nom actuel est repris. Avant, l'ancien repartait
+    /// chez Deezer avec la modification.
+    func editMp3(_ row: Track) {
+        var track = row
+        if let renamed = mp3Renames[row.id], renamed.before.contains([row.title, row.artist, row.album]) {
+            (track.title, track.artist, track.album) = (renamed.now.title, renamed.now.artist, renamed.now.album)
+        }
+        mp3Editor = Mp3Edit(track: track, file: nil, fileName: "", title: track.title, artist: track.artist, album: track.album)
+    }
+
     func deleteMp3(_ track: Track) async {
         guard let core else { return }
         do {
             showToast(tr("Suppression du MP3…"), seconds: 30)
-            let playlists = try await core.personalDelete(id: track.id)
+            let deleted = try await core.personalDelete(id: track.id)
             // Retiré aussi des titres aimés et des playlists : leurs pages gardées en mémoire seront rechargées.
             lovedIds.remove(track.id)
             details[.loved] = nil
-            for id in playlists { forgetDetail(kind: "playlist", id: id) }
+            for id in deleted.playlists { forgetDetail(kind: "playlist", id: id) }
             // Plus sur le compte : la copie téléchargée part aussi.
             // Plus sur le compte : la copie téléchargée (ou en cours de téléchargement) part aussi.
             if downloadedIds.contains(track.id) || downloadStates[track.id] != nil { removeDownload(track.id) }
@@ -3756,7 +3881,11 @@ final class Player {
                 CustomCovers.store(customCovers)
                 CustomCovers.remove(key: key)
             }
-            showToast(tr("MP3 supprimé"))
+            if deleted.everywhere {
+                showToast(tr("MP3 supprimé"))
+            } else {
+                showToast(tr("MP3 supprimé, mais peut-être encore dans une playlist ou tes titres aimés."), seconds: 4)
+            }
             refreshMp3s()
         } catch {
             showToast(describe(error), seconds: 4)
@@ -3780,8 +3909,27 @@ final class Player {
     /// Playlist dont la fenêtre « Renommer » est ouverte.
     var renamingPlaylist: Card?
     /// Dernière playlist renommée : sa page, si elle est ouverte, prend le nouveau nom sans se recharger.
-    private(set) var renamedPlaylist: RenamedPlaylist?
-    struct RenamedPlaylist: Equatable { let id: UInt64, title: String }
+    private(set) var editedPlaylist: EditedPlaylist?
+    /// `title` : nouveau nom ; `nil` : titres ajoutés. `edit` : deux ajouts de suite sont deux modifications.
+    struct EditedPlaylist: Equatable {
+        let id: UInt64
+        let title: String?
+        let edit = UUID()
+    }
+
+    /// Cartes de cette playlist sur l'accueil (« Écouté récemment ») : renommées, ou retirées (`title` nil). Avant, elles restaient
+    /// jusqu'à la relecture de l'accueil.
+    private func updateHome(playlist id: UInt64, title: String?) {
+        guard var shelves = home else { return }
+        for s in shelves.indices {
+            for i in shelves[s].items.indices.reversed() where shelves[s].items[i].kind == "playlist" && shelves[s].items[i].id == id {
+                if let title { shelves[s].items[i].title = title } else { shelves[s].items.remove(at: i) }
+            }
+        }
+        guard shelves != home else { return }
+        shelves.removeAll { $0.items.isEmpty }
+        home = shelves
+    }
 
     /// Crée une playlist, publique ou privée (avec ces titres, éventuellement aucun), et envoie sa pochette chez Deezer
     /// si une image est choisie. `false` si Deezer refuse (message affiché). Avant, toujours privée.
@@ -3829,7 +3977,8 @@ final class Player {
             forgetDetail(kind: "playlist", id: card.id)
             refreshPins([Card(kind: "playlist", id: card.id, title: title, subtitle: card.subtitle, coverUrl: nil, owned: true, key: "")])
             if let i = library[0]?.firstIndex(where: { $0.kind == "playlist" && $0.id == card.id }) { library[0]?[i].title = title }
-            renamedPlaylist = RenamedPlaylist(id: card.id, title: title)
+            updateHome(playlist: card.id, title: title)
+            editedPlaylist = EditedPlaylist(id: card.id, title: title)
             showToast(tr("Playlist renommée"))
         } catch {
             showToast(describe(error), seconds: 4)
@@ -3848,6 +3997,7 @@ final class Player {
                 Pin.save(pins)
             }
             library[0]?.removeAll { $0.kind == "playlist" && $0.id == card.id }
+            updateHome(playlist: card.id, title: nil)
             forgetDetail(kind: "playlist", id: card.id)
             if lastPlaylist?.id == card.id { UserDefaults.standard.removeObject(forKey: ProfileData.key("lastPlaylist")) }
             // Sa pochette perso aussi (avant, son fichier restait sur le téléphone).
@@ -3865,6 +4015,7 @@ final class Player {
             do {
                 try await core.playlistAdd(playlistId: playlist.id, trackIds: tracks.map(\.id))
                 forgetDetail(kind: "playlist", id: playlist.id) // rechargée à la prochaine visite
+                editedPlaylist = EditedPlaylist(id: playlist.id, title: nil) // ou tout de suite, ouverte sous le lecteur
                 refreshed.remove("library0") // la liste aussi : avant, le nombre de titres restait l'ancien
                 showToast(tr("Ajouté à « %@ »", playlist.title))
                 // Playlist téléchargée : seul le titre ajouté est téléchargé, sans recharger toute la playlist. Plusieurs :
@@ -3872,6 +4023,12 @@ final class Player {
                 if tracks.count == 1 {
                     addDownloadedTrack(kind: "playlist", id: playlist.id, track: tracks[0])
                 } else {
+                    // Annulés ou supprimés un jour : redemandés ici, comme pour un seul titre. Avant, ils manquaient sans le dire.
+                    if downloadedCollection(kind: "playlist", id: playlist.id) != nil {
+                        skippedDownloads.subtract(tracks.map(\.id))
+                        saveSkippedDownloads()
+                        collectionEdits += 1 // une synchro déjà en route a lu la liste d'avant
+                    }
                     await syncDownloadedCollection(kind: "playlist", id: playlist.id)
                 }
             } catch { showToast(describe(error), seconds: 4) }
@@ -3955,7 +4112,11 @@ final class Player {
             // Avant, la roue s'arrêtait sans un mot.
             if loading, !status.playing { showToast(failureReason ?? tr("Ce titre met trop de temps à arriver : réseau trop faible ?"), seconds: 4) }
             loading = false
+            if sleepTimer == .trackEnd { scheduleSleep() }
         }
+        // Choisi pendant le fondu de la minuterie : fondu abandonné tout de suite. Avant, il finissait pendant le chargement, et ce
+        // titre arrivait en pause.
+        if sleepTimer == .trackEnd { scheduleSleep() }
     }
     func queueRemove(_ index: Int) {
         let pending = editPendingQueue { queue, current in
@@ -4010,6 +4171,7 @@ final class Player {
         repeatMode = switch repeatMode { case .off: .all; case .all: .one; case .one: .off }
         let mode = repeatMode
         attempt { try $0.setRepeat(mode: mode) }
+        if sleepTimer == .trackEnd { scheduleSleep() } // voir `fadesIntoNext`
         NowPlaying.setSkips(next: hasNext, previous: hasPrevious)
     }
 
@@ -4271,6 +4433,8 @@ final class Player {
             showOnLockScreen(lockScreenStatus)
             // Minuterie « fin du titre » : échéance recalculée (autre titre, pause, reprise).
             if sleepTimer == .trackEnd { scheduleSleep() }
+        // Titre demandé raté : l'ancien continue. File changée : il peut finir en fondu, ou plus (voir `fadesIntoNext`).
+        case .error, .queue, .queueInsert, .queueRemove, .queueMove: if sleepTimer == .trackEnd { scheduleSleep() }
         default: break
         }
         switch event {

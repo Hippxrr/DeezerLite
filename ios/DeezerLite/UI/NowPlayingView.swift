@@ -905,8 +905,9 @@ final class PullState {
             view.transform = CGAffineTransform(translationX: 0, y: end)
         } completion: { [weak self] finished in
             // Fermeture coupée par iOS (téléphone verrouillé, appel pendant la descente) : fermé quand même, sauf si le
-            // doigt a repris le lecteur. Avant, il restait « ouvert » hors de l'écran et l'app ne répondait plus.
-            guard finished || (!open && self?.held == false) else { return }
+            // doigt a repris le lecteur ou qu'un autre ressort est parti. Avant, il restait « ouvert » hors de l'écran et l'app ne
+            // répondait plus. Remontée coupée : pareil, sinon les coins restaient arrondis.
+            guard finished || (self?.held == false && self?.target == end) else { return }
             if open { self?.round(false) }
             Self.moving = false
             done?()
@@ -1047,6 +1048,8 @@ struct NowPlayingView: View {
     /// qu'à apparaître. Avant, construite à chaque ouverture (environ 60 ms bloqués), donc montrée seulement une fois la
     /// pochette arrêtée, vers 0,45 s ; Apple Music la montre dès 0,12 s.
     @State private var queueReady = false
+    /// Remet la file sur « À suivre » une fois cachée (voir `show`). Avant, elle rouvrait là où on l'avait laissée, dans l'historique.
+    @State private var queueTop = QueueTop()
     /// File montrée (sinon cachée, 40 pt plus bas) ; en train de partir avec le retour à la pochette.
     @State private var queueShown = false
     @State private var queueLeaving = false
@@ -1195,7 +1198,7 @@ struct NowPlayingView: View {
         if queueReady {
             // Recalculée seulement quand la file change (elle suit le lecteur elle-même) : avant, à chaque redessin du lecteur,
             // 3 fois par appui (vu dans le compte rendu), avec toute sa liste remise à jour.
-            QueuePanel()
+            QueuePanel(top: queueTop)
                 .equatable()
                 .padding(.bottom, 12)
                 .offset(y: queueShown ? 0 : 40)
@@ -1661,6 +1664,7 @@ struct NowPlayingView: View {
                 queueLeaving = false
                 queueReady = true
             }
+            if from == .queue, target != .queue, panelTaps == tap { queueTop.show?() }
         }
         // Grand titre : revient après la pochette, d'un peu plus haut (Apple Music), par le dernier appui seulement. Attente
         // avant l'animation, pas dans l'animation : avec `.delay`, le fondu gardait l'ancien déplacement (jusqu'à l'en-tête)
@@ -2746,6 +2750,7 @@ private struct QueueRow: Hashable {
 /// appui long = déplacer, vers le haut ou le bas seulement ; glissement à gauche = retirer.
 private struct QueuePanel: View, Equatable {
     @Environment(Player.self) private var player
+    let top: QueueTop
     /// Réglages › Apparence : titres déjà écoutés au-dessus d'« À suivre » (activé par défaut).
     @AppStorage("queueHistory") private var showHistory = true
 
@@ -2779,8 +2784,14 @@ private struct QueuePanel: View, Equatable {
     var body: some View {
         // Pochettes réparées suivies ici : leurs lignes sont alors refaites (la liste d'iOS ne les suit pas elle-même).
         QueueList(player: player, rows: rows, current: player.queueIndex, fixes: player.coverFixes.count, history: showHistory,
-                  source: player.queueSource)
+                  source: player.queueSource, top: top)
     }
+}
+
+/// Lien direct du lecteur vers la liste de la file : la remettre en haut sans rien redessiner.
+@MainActor
+private final class QueueTop {
+    var show: (() -> Void)?
 }
 
 /// Liste d'iOS qui prévient à chaque mise en page (taille connue, lignes mesurées) : file d'attente et paroles.
@@ -2805,10 +2816,14 @@ private struct QueueList: UIViewRepresentable {
     let history: Bool
     /// D'où vient la file (« de Jefe »), sous « À suivre ».
     let source: String?
+    let top: QueueTop
 
     func makeCoordinator() -> Coordinator { Coordinator(player: player) }
 
-    func makeUIView(context: Context) -> UICollectionView { context.coordinator.makeView() }
+    func makeUIView(context: Context) -> UICollectionView {
+        top.show = { [weak list = context.coordinator] in list?.showNext() }
+        return context.coordinator.makeView()
+    }
 
     func updateUIView(_ view: UICollectionView, context: Context) {
         context.coordinator.showsHistory = history
@@ -3018,8 +3033,8 @@ private struct QueueList: UIViewRepresentable {
             if abs(view.contentInset.bottom - inset) > 1 { view.contentInset.bottom = inset }
         }
 
-        /// À l'ouverture : « À suivre » en haut, l'historique caché au-dessus (visible en remontant).
-        private func showNext() {
+        /// À l'ouverture, et une fois la file refermée : « À suivre » en haut, l'historique caché au-dessus (visible en remontant).
+        func showNext() {
             guard let view, let section = dataSource.snapshot().indexOfSection(.next) else { return }
             view.scrollToItem(at: IndexPath(item: 0, section: section), at: .top, animated: false)
             view.layoutIfNeeded()
@@ -3172,6 +3187,9 @@ private struct LyricsPanel: View {
                             tapped = nil
                             active = i
                         }
+                        // Refait avec la liste : la ligne en cours est redite. Avant, source déjà ouverte : aucune ligne allumée jusqu'à la
+                        // suivante.
+                        .id(shownFor)
                     }
                 }
             } else if failed {
@@ -3243,12 +3261,12 @@ private struct LyricsPanel: View {
     private var chosen: Player.LyricsSource? { player.chosenLyrics[player.current?.id ?? 0] }
 
     private var noLyricsText: String {
-        if let chosen, chosen != .deezer { return tr("Pas de paroles sur %@.", chosen.name) }
-        let backups = chosen == nil ? player.backupSources.map(\.name) : []
-        return switch backups.count {
-        case 0: tr("Pas de paroles pour ce titre sur Deezer.")
-        case 1: tr("Pas de paroles sur Deezer ni %@.", backups[0])
-        default: tr("Pas de paroles sur Deezer, %@ ni %@.", backups[0], backups[1])
+        let names = (chosen.map { [$0] } ?? player.lyricsSources).map(\.name)
+        return switch names.count {
+        case 0: tr("Toutes les sources de paroles sont désactivées.")
+        case 1: tr("Pas de paroles sur %@.", names[0])
+        case 2: tr("Pas de paroles sur %@ ni %@.", names[0], names[1])
+        default: tr("Pas de paroles sur %@, %@ ni %@.", names[0], names[1], names[2])
         }
     }
 

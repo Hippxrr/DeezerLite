@@ -1186,7 +1186,7 @@ impl DeezerClient {
         Ok(out)
     }
 
-    fn invalidate_loved(&self) {
+    pub(crate) fn invalidate_loved(&self) {
         self.loved_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.forget_loved();
     }
@@ -1507,7 +1507,14 @@ impl DeezerClient {
                     let total = disco.as_ref().map(|v| vn(v, "total") as usize).ok().filter(|&t| t > 0).unwrap_or(5_000).min(5_000);
                     let pages = stream::iter((raw.len()..total).step_by(500)).map(|start| {
                         let body = json!({ "art_id": sid, "discography_mode": "all", "nb": 500, "nb_songs": 0, "start": start });
-                        async move { self.gw::<Value>("album.getDiscography", &body).await.map(|v| rows(&v)).unwrap_or_default() }
+                        async move {
+                            // Page perdue (réseau) : redemandée une fois. Avant, ses 500 sorties manquaient sans le dire.
+                            let page = match self.gw::<Value>("album.getDiscography", &body).await {
+                                Err(_) => self.gw::<Value>("album.getDiscography", &body).await,
+                                got => got,
+                            };
+                            page.map(|v| rows(&v)).unwrap_or_default()
+                        }
                     });
                     raw.extend(pages.buffered(4).collect::<Vec<_>>().await.into_iter().flatten());
                 }
@@ -1661,7 +1668,9 @@ impl DeezerClient {
 
     /// Renomme une de ses playlists chez Deezer.
     pub async fn playlist_rename(&self, playlist_id: u64, title: &str) -> Result<()> {
-        self.playlist_update(playlist_id, Some(title), None).await
+        self.playlist_update(playlist_id, Some(title), None).await?;
+        self.forget_home(); // « Écouté récemment » gardé 5 min : l'ancien nom y restait
+        Ok(())
     }
 
     /// Change le nom ou le statut d'une de ses playlists. Deezer efface la description si elle n'est pas renvoyée
@@ -1682,22 +1691,27 @@ impl DeezerClient {
     /// Supprime définitivement une playlist de l'utilisateur.
     pub async fn playlist_delete(&self, playlist_id: u64) -> Result<()> {
         let _: Value = self.gw("playlist.delete", &json!({ "playlist_id": playlist_id.to_string() })).await?;
+        self.forget_home(); // sa carte restait dans « Écouté récemment »
         Ok(())
     }
 
     /// Ajoute des titres à la fin d'une playlist de l'utilisateur, dans l'ordre donné. Plusieurs titres refusés parce que
-    /// certains y sont déjà : seuls ceux qui manquent sont envoyés.
+    /// certains y sont déjà : seuls ceux qui manquent sont envoyés. Tous y sont : dit simplement (avant, la réponse brute de Deezer).
     pub async fn playlist_add(&self, playlist_id: u64, track_ids: &[i64]) -> Result<()> {
         let add = |ids: Vec<i64>| async move {
             let body = json!({ "playlist_id": playlist_id.to_string(), "songs": playlist_songs(&ids), "offset": -1 });
             self.gw::<Value>("playlist.addSongs", &body).await.map(|_| ())
         };
         match add(track_ids.to_vec()).await {
-            Err(DeezerError::Gateway(g)) if track_ids.len() > 1 => {
-                let there: std::collections::HashSet<i64> = self.collection("playlist", playlist_id).await?.tracks.iter().map(|t| t.id).collect();
+            Err(DeezerError::Gateway(g)) => {
+                let Ok(list) = self.collection("playlist", playlist_id).await else { return Err(DeezerError::Gateway(g)) };
+                let there: std::collections::HashSet<i64> = list.tracks.iter().map(|t| t.id).collect();
                 let missing: Vec<i64> = track_ids.iter().copied().filter(|id| !there.contains(id)).collect();
-                // Aucun n'y est, ou tous : le refus vient d'ailleurs, ou il n'y a rien à ajouter.
-                if missing.is_empty() || missing.len() == track_ids.len() { Err(DeezerError::Gateway(g)) } else { add(missing).await }
+                match missing.len() {
+                    0 => Err(DeezerError::AlreadyThere),
+                    n if n == track_ids.len() => Err(DeezerError::Gateway(g)), // aucun n'y est : le refus vient d'ailleurs
+                    _ => add(missing).await,
+                }
             }
             done => done,
         }
@@ -1739,15 +1753,15 @@ impl DeezerClient {
     }
 
     pub async fn like_track(&self, id: i64) -> Result<()> {
-        let _: Value = self.gw("favorite_song.add", &json!({ "SNG_ID": id.to_string() })).await?;
-        self.invalidate_loved();
-        Ok(())
+        let sent = self.gw::<Value>("favorite_song.add", &json!({ "SNG_ID": id.to_string() })).await;
+        self.invalidate_loved(); // même en échec : Deezer a pu l'enregistrer sans que sa réponse arrive
+        sent.map(|_| ())
     }
 
     pub async fn unlike_track(&self, id: i64) -> Result<()> {
-        let _: Value = self.gw("favorite_song.remove", &json!({ "SNG_ID": id.to_string() })).await?;
+        let sent = self.gw::<Value>("favorite_song.remove", &json!({ "SNG_ID": id.to_string() })).await;
         self.invalidate_loved();
-        Ok(())
+        sent.map(|_| ())
     }
 
     /// Ajoute (`on`) ou retire un album ou un artiste des favoris (albums et artistes de la Bibliothèque).

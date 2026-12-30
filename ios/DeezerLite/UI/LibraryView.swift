@@ -127,7 +127,7 @@ struct LibraryView: View {
         .glassGroup()
         .animation(.snappy(duration: 0.3), value: rows.map(\.id))
         .sheet(isPresented: $reordering) {
-            LibraryOrderView().environment(player).presentationDetents([.medium, .large])
+            LibraryOrderView().modifier(ClosesForShortcut()).environment(player).presentationDetents([.medium, .large])
         }
     }
 
@@ -511,7 +511,7 @@ struct SettingsView: View {
             }
             .buttonStyle(.plain)
             divider
-            toggle("square.grid.3x3", tr("Affichage en grille"), $homeGrid, detail: tr("Flow, titres aimés et épinglés"))
+            toggle("square.grid.3x3", tr("Affichage en grille"), $homeGrid)
             if homeGrid {
                 divider
                 row("rectangle.split.3x1", tr("Par ligne")) {
@@ -525,11 +525,10 @@ struct SettingsView: View {
         }
         lecture
         group(tr("Podcasts")) {
-            toggle("mic", tr("Podcasts"), Binding(get: { player.podcastsOn }, set: { player.podcastsOn = $0 }),
-                   detail: tr("Dans la recherche, l'accueil et la Bibliothèque"))
+            toggle("mic", tr("Podcasts"), Binding(get: { player.podcastsOn }, set: { player.podcastsOn = $0 }))
         }
         group(tr("Contenu explicite")) {
-            toggle("e.square", tr("Signaler les titres explicites"), $explicitBadges, detail: tr("Sur les titres, les albums et les lecteurs, comme dans Deezer"))
+            toggle("e.square", tr("Signaler les titres explicites"), $explicitBadges)
         }
         group(tr("Musique faite par IA")) { aiRow }
         account
@@ -537,8 +536,7 @@ struct SettingsView: View {
     }
 
     private var aiRow: some View {
-        toggle("cpu", tr("Filtrer la musique faite par IA"), Binding(get: { aiFilter ?? false }, set: { setAiFilter($0) }),
-               detail: tr("Sur ton compte Deezer, donc aussi dans l'app officielle"))
+        toggle("cpu", tr("Filtrer la musique faite par IA"), Binding(get: { aiFilter ?? false }, set: { setAiFilter($0) }))
             .disabled(aiFilter == nil || aiSending)
             // Relu au changement de profil : chacun a le sien.
             .task(id: player.profileEpoch) {
@@ -570,7 +568,7 @@ struct SettingsView: View {
     private var updates: some View {
         let check = UpdateCheck.shared
         return group(tr("Mises à jour")) {
-            toggle("bell.badge", tr("Vérifier automatiquement"), $autoUpdateCheck, detail: tr("À l'ouverture de l'app, auprès de GitHub"))
+            toggle("bell.badge", tr("Vérifier automatiquement"), $autoUpdateCheck)
             divider
             if let version = check.newer {
                 Button { openURL(UpdateCheck.page) } label: {
@@ -757,39 +755,12 @@ struct SettingsView: View {
             toggle("clock.arrow.circlepath", tr("Reprendre la dernière écoute"),
                    Binding(get: { player.resumeOnLaunch }, set: { player.setResumeOnLaunch($0) }))
         }
-        // Deezer d'abord, toujours ; les autres seulement s'il n'a rien. Avant, un interrupteur pour Genius seul.
         group(tr("Paroles")) {
-            let backups = player.backupSources
-            row("1.circle", tr("1re source")) { Text(verbatim: "Deezer").foregroundStyle(.secondary) }
-            divider
-            // Seule précision gardée : ce que reçoivent LRCLIB et Genius (d'autres services que Deezer).
-            row("2.circle", tr("2e source"), detail: tr("LRCLIB et Genius reçoivent le titre et l'artiste")) {
-                // L'autre source passe en 3e, s'il y en avait une.
-                lyricsSourcePicker(tr("2e source"), [.lrclib, .genius], backups.first) { picked in
-                    guard let picked else { return player.setBackupSources([]) }
-                    player.setBackupSources(backups.count > 1 ? [picked, picked == .lrclib ? .genius : .lrclib] : [picked])
-                }
+            NavigationLink { LyricsSourcesView() } label: {
+                row("quote.bubble", tr("Sources des paroles")) { chevron }
             }
-            if let second = backups.first {
-                divider
-                row("3.circle", tr("3e source")) {
-                    lyricsSourcePicker(tr("3e source"), [second == .lrclib ? .genius : .lrclib], backups.dropFirst().first) { picked in
-                        player.setBackupSources([second] + (picked.map { [$0] } ?? []))
-                    }
-                }
-            }
+            .buttonStyle(.plain)
         }
-    }
-
-    private func lyricsSourcePicker(_ title: String, _ choices: [Player.LyricsSource], _ current: Player.LyricsSource?,
-                                    _ pick: @escaping (Player.LyricsSource?) -> Void) -> some View {
-        Picker(title, selection: Binding(get: { current }, set: { if $0 != current { pick($0) } })) {
-            ForEach(choices, id: \.self) { Text($0.name).tag(Optional($0)) }
-            Text(tr("Aucune")).tag(Player.LyricsSource?.none)
-        }
-        .pickerStyle(.menu)
-        .labelsHidden()
-        .tint(.secondary)
     }
 
     /// Fondu enchaîné, égaliseur.
@@ -895,7 +866,7 @@ struct SettingsView: View {
             }
             .buttonStyle(.plain)
             divider
-            toggle("chart.bar", tr("Annoncer le récap du mois"), $recapAnnounce, detail: tr("Une bulle sous ta photo quand Deezer le publie"))
+            toggle("chart.bar", tr("Annoncer le récap du mois"), $recapAnnounce)
         }
 
         group(tr("Stockage")) {
@@ -980,29 +951,22 @@ struct SettingsView: View {
         .padding(14)
     }
 
-    /// Interrupteur : icône et titre, et une précision seulement quand le titre ne suffit pas.
-    private func toggle(_ icon: String, _ title: String, _ isOn: Binding<Bool>, detail: String? = nil,
-                        iconColor: Color? = nil) -> some View {
+    /// Interrupteur : icône et titre, sans phrase d'explication.
+    private func toggle(_ icon: String, _ title: String, _ isOn: Binding<Bool>, iconColor: Color? = nil) -> some View {
         Toggle(isOn: isOn) {
             HStack(spacing: 12) {
                 Image(systemName: icon).foregroundStyle(iconColor ?? Theme.accent).frame(width: 26)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                    if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
-                }
+                Text(title)
             }
         }
         .tint(Theme.accent)
         .padding(14)
     }
 
-    private func row<Trailing: View>(_ icon: String, _ title: String, detail: String? = nil, @ViewBuilder trailing: () -> Trailing) -> some View {
+    private func row<Trailing: View>(_ icon: String, _ title: String, @ViewBuilder trailing: () -> Trailing) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon).foregroundStyle(Theme.accent).frame(width: 26)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
-            }
+            Text(title)
             Spacer()
             trailing()
         }
@@ -1198,6 +1162,33 @@ struct RecoSettingsView: View {
     }
 }
 
+/// Sources des paroles : interrupteur et ordre, comme les catégories de l'accueil. La première allumée qui en a est affichée.
+/// Avant, Deezer toujours en premier et un menu « 2e source », « 3e source ».
+struct LyricsSourcesView: View {
+    @Environment(Player.self) private var player
+
+    var body: some View {
+        List {
+            ForEach(player.lyricsOrder, id: \.self) { source in
+                Toggle(source.name, isOn: Binding(
+                    get: { !player.lyricsOff.contains(source) },
+                    set: { on in player.setLyricsSources(order: player.lyricsOrder, off: on ? player.lyricsOff.subtracting([source]) : player.lyricsOff.union([source])) }
+                ))
+            }
+            .onMove { from, to in
+                var order = player.lyricsOrder
+                order.move(fromOffsets: from, toOffset: to)
+                player.setLyricsSources(order: order, off: player.lyricsOff)
+            }
+        }
+        .environment(\.editMode, .constant(.active))
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .sheetBackground(Theme.accent, strength: 0.3)
+        .navigationTitle(tr("Sources des paroles"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
 
 /// Icône de l'app : violette (par défaut) ou blanche. iOS affiche lui-même une confirmation au changement.
 private struct AppIconPicker: View {

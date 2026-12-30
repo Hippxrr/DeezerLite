@@ -762,6 +762,13 @@ pub enum Repeat {
     One,
 }
 
+/// MP3 supprimé : playlists d'où il est parti ; `everywhere` faux : il est peut-être encore dans une playlist ou les titres aimés.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Mp3Deleted {
+    pub playlists: Vec<u64>,
+    pub everywhere: bool,
+}
+
 /// État de lecture lu directement dans les atomiques du moteur : aucune allocation.
 #[derive(Debug, Clone, Copy, uniffi::Record)]
 pub struct Status {
@@ -1175,6 +1182,7 @@ impl Core {
         // Un chargement encore en route (accueil, bibliothèque) n'écrit plus sa copie : la déconnexion attend jusqu'à
         // 7 s (écoutes), il la réécrivait après l'effacement.
         COPIES_GEN.fetch_add(1, Ordering::AcqRel);
+        self.new_play(); // un Flow ou un mix encore attendu ne remplit plus la file après la déconnexion
         let mut first_error: Option<CoreError> = None;
         let _ = self.player.send(PlayerCmd::Close);
         // Écoutes du compte : la dernière est terminée (le lecteur a traité l'arrêt), puis tout ce qui attend part à
@@ -2030,6 +2038,12 @@ impl Core {
         tracks(&self.offline.standalone_infos())
     }
 
+    /// Garde ces titres si la playlist ou l'album qui les contient est supprimé (voir `OfflineStore::pin`). Écrit sur le disque : à
+    /// appeler hors du thread principal.
+    pub fn pin_downloads(&self, ids: Vec<i64>) -> Result<bool, CoreError> {
+        self.offline.pin(&ids).map_err(|e| CoreError::Api(e.to_string()))
+    }
+
     /// Parcourt tout le dossier des téléchargements : à appeler hors du thread principal.
     pub fn download_bytes(&self) -> u64 {
         self.offline.total_bytes()
@@ -2121,15 +2135,23 @@ impl Core {
         let (title, artist, album) = (title.trim().to_owned(), artist.trim().to_owned(), album.trim().to_owned());
         let name = (id, title.clone(), artist.clone(), album.clone());
         self.run(async move { api.update_personal_song(id, &title, &artist, &album).await }).await??;
+        // Fiche gardée : lancé depuis une page déjà ouverte, le lecteur affichait encore l'ancien nom.
+        if let Ok(mut known) = self.known.lock() {
+            if let Some(mut info) = known.get(&id).cloned() {
+                (info.title, info.artist, info.album) = (name.1.clone(), name.2.clone(), name.3.clone());
+                known.insert(info);
+            }
+        }
         // Copie téléchargée : nouveau nom tout de suite, même hors de la page MP3.
         let _ = self.offline.rename(&[name]);
         Ok(())
     }
 
     /// Supprime un MP3 importé du compte, et d'abord des titres aimés et des playlists où il est. Renvoie ces playlists.
-    pub async fn personal_delete(&self, id: i64) -> Result<Vec<u64>, CoreError> {
+    pub async fn personal_delete(&self, id: i64) -> Result<Mp3Deleted, CoreError> {
         let api = self.api.clone();
-        Ok(self.run(async move { api.delete_personal_song_everywhere(id).await }).await??)
+        let (playlists, everywhere) = self.run(async move { api.delete_personal_song_everywhere(id).await }).await??;
+        Ok(Mp3Deleted { playlists, everywhere })
     }
 
     /// Reconnaît la musique enregistrée au micro : `pcm`, mono 16 bits à 16 kHz. `None` : pas reconnue. `last` : dernier essai
@@ -2422,6 +2444,7 @@ impl Core {
     /// Ferme la file du lecteur (session expirée). Avant, il n'était qu'en pause : un « suivant » (écran verrouillé,
     /// écouteurs) ou une annonce arrivée après coup relançait l'ancienne file derrière l'écran de connexion.
     pub fn close_player(&self) -> Result<(), CoreError> {
+        self.new_play(); // pareil que `logout`
         self.player.send(PlayerCmd::Close).map_err(|_| CoreError::Player)
     }
 

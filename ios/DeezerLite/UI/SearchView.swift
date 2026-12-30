@@ -276,6 +276,11 @@ struct SearchView: View {
             }
             return
         }
+        // « Réessayer » : les résultats de la recherche d'avant ne reviennent pas sous le nouveau texte en attendant.
+        if delay == .zero, q != resultsQuery {
+            results = nil
+            searching = true
+        }
         pending = Task {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
@@ -379,6 +384,11 @@ private struct LibraryResults: View {
     /// Change quand `index` est refait : la recherche affichée est refaite avec.
     @State private var builds = 0
     @State private var found: LibraryIndex.Found?
+    /// L'index, puis les résultats affichés, tiennent compte des titres aimés et des MP3.
+    @State private var indexedAll = false
+    @State private var foundInAll = false
+    /// Playlists, albums et artistes lus.
+    @State private var listed = false
 
     /// Tout ce dont l'index dépend : il est refait quand l'un d'eux change.
     private struct Source: Equatable {
@@ -409,7 +419,12 @@ private struct LibraryResults: View {
     private func results(_ found: LibraryIndex.Found) -> some View {
         let (tracks, cards) = (found.tracks, found.cards)
         if tracks.isEmpty, cards.isEmpty, !quiet {
-            Text(tr("Aucun résultat.")).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 40)
+            // Titres aimés, MP3 ou listes pas encore lus : on ne sait pas encore. Avant, « Aucun résultat. » puis le titre apparaissait.
+            Group {
+                if foundInAll, listed { Text(tr("Aucun résultat.")).foregroundStyle(.secondary) } else { ProgressView() }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 40)
         }
         // `.id` : une nouvelle recherche repart au début de la rangée.
         if !cards.isEmpty { ShelfRow(title: tr("Artistes, albums et playlists"), cards: cards, onOpen: onOpen).id(found.query) }
@@ -440,25 +455,28 @@ private struct LibraryResults: View {
         guard !Task.isCancelled else { return }
         reads += 1
         _ = await (playlists, albums, artists)
+        listed = true
     }
 
     private func build() async {
         // Titres téléchargés à la suite : l'index n'est pas refait à chacun.
         if index != nil { try? await Task.sleep(for: .milliseconds(300)) }
         guard !Task.isCancelled, let core = player.core else { return }
-        let (cards, own) = (allCards, loved + mp3)
+        let (cards, own, all) = (allCards, loved + mp3, reads > 0)
         let made = await Task.detached(priority: .userInitiated) { LibraryIndex(cards: cards, tracks: own + core.allDownloads()) }.value
         guard !Task.isCancelled else { return }
         index = made
+        indexedAll = all
         builds += 1
     }
 
     private func search() async {
         guard let index, !query.isEmpty else { return }
-        let wanted = query
+        let (wanted, all) = (query, indexedAll)
         let result = await Task.detached(priority: .userInitiated) { index.find(wanted) }.value
         guard !Task.isCancelled else { return }
         found = result
+        foundInAll = all
     }
 
     /// Artistes, albums et playlists de la Bibliothèque, puis ceux qui ne sont que téléchargés.
