@@ -1561,6 +1561,7 @@ final class Player {
         resumeOnLaunch = on
         UserDefaults.standard.set(on, forKey: "resumeOnLaunch")
         if !on { LastSession.clear() } // plus rien de gardé
+        queueUnsaved = true // file effacée avec le reste : réécrite si l'option est rallumée
     }
 
     /// Dernière écoute retrouvée au lancement, pas encore relancée (voir `LastSession`) : le premier appui la reprend.
@@ -1570,6 +1571,12 @@ final class Player {
     /// La même, gardée jusqu'à ce que le cœur ait vraiment une file. Avant, « suivant » pendant la reprise (réseau lent) visait
     /// une file encore vide et annulait la reprise : titre affiché, aucun son, et plus rien ne répondait.
     @ObservationIgnored private var unsentSession: LastSession?
+    /// La reprise affichée n'a encore que le morceau de file autour du titre : le reste se lit (voir `completeLastSession`).
+    @ObservationIgnored private var restoreIsPartial = false
+    /// File changée depuis sa dernière écriture (voir `LastSession.saveQueue`).
+    @ObservationIgnored private var queueUnsaved = false
+    /// Profil chez qui elle a été écrite : un autre ouvert pendant la lecture, elle est réécrite chez lui.
+    @ObservationIgnored private var queueProfile: UInt64?
     /// Demande de lecture de cette reprise (voir `playRequests`), pour savoir si c'est bien elle qui est en route.
     @ObservationIgnored private var restoreRequest = 0
     /// Autre lecture (Flow, mix…) demandée à la place de cette reprise, pas encore arrivée : « suivant » et « précédent » n'ont rien
@@ -1649,7 +1656,7 @@ final class Player {
         // iOS peut fermer l'app en arrière-plan : la dernière écoute est gardée pour la reprendre au lancement.
         for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willTerminateNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.saveLastSession() }
+                MainActor.assumeIsolated { self?.saveLastSession(leaving: true) }
             }
         }
         NotificationCenter.default.addObserver(forName: CoverLoader.missing, object: nil, queue: .main) { [weak self] note in
@@ -1800,10 +1807,37 @@ final class Player {
         statusAt = Date()
         pendingRestore = last
         queueFrom = last.fromTitle
+        guard last.start != nil else { return }
+        // Longue file : le reste est lu en tâche de fond, l'app s'ouvre aussi vite.
+        restoreIsPartial = true
+        Task {
+            let whole = await Task.detached(priority: .userInitiated) { last.whole() }.value
+            completeLastSession(whole)
+        }
+    }
+
+    /// Le reste de la file reprise est arrivé : même titre, même position, avec tout ce qui suit. Avant, la reprise n'avait que
+    /// 90 titres d'avance, et la musique s'arrêtait au milieu d'une longue playlist.
+    private func completeLastSession(_ whole: LastSession?) {
+        guard restoreIsPartial else { return }
+        restoreIsPartial = false
+        guard let last = pendingRestore, var whole else { return } // déjà remplacée par une autre lecture, ou rien de plus
+        whole.positionMs = last.positionMs // déplacée entre-temps
+        queueGeneration &+= 1
+        queue = whole.tracks.map(\.track)
+        queueIndex = whole.index
+        shownIndex = whole.index
+        pendingRestore = whole
+    }
+
+    /// Reprise demandée avant la fin de cette lecture (tout juste au lancement) : elle est finie tout de suite.
+    private func needWholeQueue() {
+        if restoreIsPartial { completeLastSession(pendingRestore?.whole()) }
     }
 
     /// Garde la dernière écoute (passage en arrière-plan, fermeture) ; rien à garder si aucun titre.
-    private func saveLastSession(atStart: Bool = false) {
+    /// `leaving` : iOS peut arrêter l'app juste après, la file entière est écrite avant de rendre la main.
+    private func saveLastSession(atStart: Bool = false, leaving: Bool = false) {
         noteEpisodeProgress() // pause, arrière-plan, fermeture : la position de l'épisode aussi
         guard resumeOnLaunch else { LastSession.clear(); return }
         // Déjà gardée, pas encore relancée, ou reprise en route (le moteur est encore à 0:00). Avant, verrouiller pendant une
@@ -1822,6 +1856,11 @@ final class Player {
         last.fromTitle = last.fromKind == "flow" ? queueSource : queueFrom
         // Changement de titre : écrite en tâche de fond (l'interface se met à jour au même moment).
         last.save(wait: !atStart)
+        if queueUnsaved || queueProfile != Self.savedProfile {
+            queueUnsaved = false
+            queueProfile = Self.savedProfile
+            LastSession.saveQueue(queue, wait: leaving)
+        }
     }
 
     /// Relance la dernière écoute au titre `index` (et à `position` s'il s'agit du titre gardé).
@@ -3141,6 +3180,7 @@ final class Player {
 
     func resume() {
         resumePolicy.userDecided() // appui de l'utilisateur : il décide, plus de reprise automatique en attente
+        needWholeQueue()
         // Reprise partie, jamais arrivée : l'appui la relance. Pas si une autre lecture a été demandée depuis : avant, Flow en
         // pause ou lent à charger (plus de 20 s), l'ancienne écoute partait à sa place.
         if let last = pendingRestore ?? (!loading && restoreRequest == playRequests ? unsentSession : nil) {
@@ -3183,6 +3223,7 @@ final class Player {
 
     func previous() {
         if restoreReplaced { return }
+        needWholeQueue()
         // Dernière écoute pas encore relancée (moteur vide) : retour au début du titre gardé, pas un appel au cœur.
         // Seulement sur le titre gardé : après un « suivant », sa position est encore celle affichée.
         if let last = pendingRestore ?? unsentSession {
@@ -3223,6 +3264,7 @@ final class Player {
     /// vers le bon titre, au lieu de faire charger au cœur chaque titre intermédiaire.
     private func skip(_ delta: Int) {
         if restoreReplaced { return }
+        needWholeQueue()
         if let last = pendingRestore ?? unsentSession {
             // `shownIndex` : le titre déjà visé par un premier appui, si la reprise est en route.
             if queue.indices.contains(shownIndex + delta) { restoreLastSession(last, index: shownIndex + delta, position: 0) }
@@ -4234,6 +4276,7 @@ final class Player {
     /// en pause, et le bouton lecture relançait ensuite l'ancienne file. `false` : pas de reprise en attente.
     /// Reprise déjà en route : renvoyée avec la file modifiée. Avant, elle arrivait sans le titre ajouté.
     private func editPendingQueue(_ change: (inout [Track], inout Int) -> Void) -> Bool {
+        needWholeQueue()
         let sent = pendingRestore == nil && loading && restoreRequest == playRequests ? unsentSession : nil
         guard var last = pendingRestore ?? sent else { return false }
         // Titre visé (« suivant » pendant la reprise) : il part de son début, seul le titre gardé a une position.
@@ -4246,7 +4289,9 @@ final class Player {
         shownIndex = index
         last.tracks = tracks.map { LastSession.SavedTrack($0) }
         last.index = index
+        last.start = nil
         last.save()
+        LastSession.saveQueue(tracks)
         if sent != nil { restoreLastSession(last, index: index, position: last.positionMs) } else { pendingRestore = last }
         return true
     }
@@ -4394,6 +4439,10 @@ final class Player {
         // Moteur encore vide : la file vide qu'il renvoie (aléatoire activé avant de relancer, ou pendant la reprise) effaçait
         // la file gardée, et lecture, suivant, précédent ne faisaient plus rien.
         if pendingRestore != nil || unsentSession != nil, case .queue(let tracks, _) = event, tracks.isEmpty { return }
+        switch event {
+        case .queue, .queueInsert, .queueRemove, .queueMove: queueUnsaved = true
+        default: break
+        }
         switch event {
         case .track(var track):
             // Rafale de suivant / précédent : un titre intermédiaire encore annoncé par le cœur (il traite les demandes une

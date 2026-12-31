@@ -30,5 +30,6 @@ enum ProfileData {
         for key in defaults.dictionaryRepresentation().keys where bases.contains(where: { key == $0 || key.hasPrefix($0 + ".") }) {
             defaults.removeObject(forKey: key)
         }
+        LastSession.clearQueues()
     }
 }
