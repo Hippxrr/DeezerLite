@@ -132,6 +132,9 @@ struct SearchView: View {
             }
             .padding(.trailing, 6)
             .frame(height: 44)
+            // Toute la bulle ouvre le clavier : le champ ne réagit que sur la hauteur de son texte (la moitié de la bulle). Derrière
+            // lui et les boutons, pour ne prendre que les appuis qu'ils ne reçoivent pas (curseur, sélection, effacer).
+            .background { Color.clear.contentShape(Capsule()).onTapGesture { typing = true } }
             .surface(Capsule(), interactive: false, material: true)
             // Toujours présent, sa largeur va de 0 au mot entier : la bulle rétrécit d'autant, ils ne peuvent pas se chevaucher.
             Button(tr("Annuler")) {

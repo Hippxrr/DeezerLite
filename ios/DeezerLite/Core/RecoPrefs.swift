@@ -18,6 +18,9 @@ struct RecoPrefs: Codable, Equatable {
     var hidden: [String] = ["track-mixes"]
     /// Nombre maximal de sélections de la rédaction (0 à 12).
     var curatedMax = 4
+    /// « Écouté récemment » sans ce qui est déjà en haut de l'accueil. Optionnel : absent des réglages déjà enregistrés, qui
+    /// ne se reliraient plus (retour aux réglages de base) avec une valeur obligatoire.
+    var hidePinned: Bool?
 
     /// Catégories choisies. Option Podcasts éteinte : leur catégorie ne compte pas ; avant, tout masquer laissait l'accueil
     /// demandé à Deezer pour elle, alors que rien ne s'affichait.

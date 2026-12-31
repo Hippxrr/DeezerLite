@@ -361,51 +361,17 @@ struct CoverView: View {
     }
 }
 
-/// Pochette de remplacement (document violet), la même que sur la version bureau.
+/// Pochette de remplacement : une note grise, comme sur la version bureau. Avant, une feuille violette en dégradé, quelle que
+/// soit la couleur du thème.
 struct FallbackArt: View {
     var body: some View {
         GeometryReader { geo in
-            let k = geo.size.width / 512
-            ZStack {
-                DocumentShape(k: k)
-                    .fill(LinearGradient(colors: [Color(red: 0.84, green: 0.69, blue: 1), Color(red: 0.54, green: 0.27, blue: 0.93)], startPoint: .top, endPoint: .bottom))
-                    .overlay(DocumentShape(k: k).stroke(Color(red: 0.43, green: 0.16, blue: 0.85).opacity(0.55), lineWidth: max(1, 5 * k)))
-                    .shadow(color: Color(red: 0.1, green: 0.02, blue: 0.21).opacity(0.5), radius: 14 * k, y: 14 * k)
-                FoldShape(k: k)
-                    .fill(LinearGradient(colors: [Color(red: 0.94, green: 0.86, blue: 1), Color(red: 0.65, green: 0.4, blue: 0.96)], startPoint: .topLeading, endPoint: .bottomTrailing))
-            }
-        }
-    }
-
-    /// Feuille au coin replié (repère 512 x 512 de l'icône du bureau).
-    private struct DocumentShape: Shape {
-        let k: CGFloat
-        func path(in rect: CGRect) -> Path {
-            var p = Path()
-            p.move(to: CGPoint(x: 136 * k, y: 52 * k))
-            p.addLine(to: CGPoint(x: 300 * k, y: 52 * k))
-            p.addLine(to: CGPoint(x: 404 * k, y: 156 * k))
-            p.addLine(to: CGPoint(x: 404 * k, y: 428 * k))
-            p.addQuadCurve(to: CGPoint(x: 376 * k, y: 456 * k), control: CGPoint(x: 404 * k, y: 456 * k))
-            p.addLine(to: CGPoint(x: 136 * k, y: 456 * k))
-            p.addQuadCurve(to: CGPoint(x: 108 * k, y: 428 * k), control: CGPoint(x: 108 * k, y: 456 * k))
-            p.addLine(to: CGPoint(x: 108 * k, y: 80 * k))
-            p.addQuadCurve(to: CGPoint(x: 136 * k, y: 52 * k), control: CGPoint(x: 108 * k, y: 52 * k))
-            p.closeSubpath()
-            return p
-        }
-    }
-
-    private struct FoldShape: Shape {
-        let k: CGFloat
-        func path(in rect: CGRect) -> Path {
-            var p = Path()
-            p.move(to: CGPoint(x: 300 * k, y: 52 * k))
-            p.addLine(to: CGPoint(x: 300 * k, y: 128 * k))
-            p.addQuadCurve(to: CGPoint(x: 328 * k, y: 156 * k), control: CGPoint(x: 300 * k, y: 156 * k))
-            p.addLine(to: CGPoint(x: 404 * k, y: 156 * k))
-            p.closeSubpath()
-            return p
+            Image(systemName: "music.note")
+                .resizable()
+                .scaledToFit()
+                .foregroundStyle(Color.primary.opacity(0.4))
+                .frame(width: geo.size.width * 0.4, height: geo.size.height * 0.4)
+                .frame(width: geo.size.width, height: geo.size.height)
         }
     }
 }

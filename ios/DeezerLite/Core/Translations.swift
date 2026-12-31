@@ -591,6 +591,7 @@ enum Translations {
         "Sortie le %@": ("Out %@", "Sale el %@"),
         "Pas encore disponible sur Deezer": ("Not available on Deezer yet", "Aún no disponible en Deezer"),
         "Écouté récemment": ("Recently played", "Escuchado recientemente"),
+        "Écouté récemment sans les épinglés": ("Recently played without pinned items", "Escuchado recientemente sin los elementos fijados"),
         "Playlists suivies": ("Followed playlists", "Playlists seguidas"),
         "Nouveautés pour toi": ("New for you", "Novedades para ti"),
         "Playlists pour toi": ("Playlists for you", "Playlists para ti"),

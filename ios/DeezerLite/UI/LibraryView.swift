@@ -1162,6 +1162,12 @@ struct RecoSettingsView: View {
                     ), in: 0...12) {
                         LabeledContent(tr("Sélections de la rédaction"), value: "\(player.reco.curatedMax)")
                     }
+                    if player.reco.showsRecent {
+                        Toggle(tr("Écouté récemment sans les épinglés"), isOn: Binding(
+                            get: { player.reco.hidePinned == true },
+                            set: { on in player.updateReco { $0.hidePinned = on } }
+                        ))
+                    }
                 }
             }
         }

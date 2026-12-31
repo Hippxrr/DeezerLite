@@ -4697,6 +4697,15 @@ enum HomeItem: Hashable {
         case .pin(let p): "pin:\(p.kind):\(p.id):\(p.key)"
         }
     }
+
+    /// Cette carte est-elle celle de cet élément ?
+    func shows(_ card: Card) -> Bool {
+        switch self {
+        case .flow: card.kind == "flow"
+        case .loved: card.kind == "loved"
+        case .pin(let p): p.matches(card)
+        }
+    }
 }
 
 // MARK: - Podcasts
@@ -4778,9 +4787,18 @@ extension Player {
         try? core.resumeAt(positions: positions)
     }
 
-    /// Rangées de l'accueil à afficher : celles choisies, sans podcasts si l'option est éteinte.
+    /// Rangées de l'accueil à afficher : celles choisies, sans podcasts si l'option est éteinte, et « Écouté récemment » sans
+    /// ce qui est déjà en haut de l'accueil si demandé.
     func shownShelves(_ all: [Shelf]) -> [Shelf] {
-        let shelves = reco.shelves(all)
+        var shelves = reco.shelves(all)
+        if reco.hidePinned == true {
+            let top = homeItems
+            shelves = shelves.compactMap { shelf in
+                guard shelf.kind == "recent" else { return shelf }
+                let items = shelf.items.filter { card in !top.contains { $0.shows(card) } }
+                return items.isEmpty ? nil : Shelf(kind: shelf.kind, title: shelf.title, items: items)
+            }
+        }
         guard !podcastsOn, shelves.contains(where: { $0.kind == "podcasts" || $0.items.contains { $0.kind == "podcast" } }) else { return shelves }
         return shelves.compactMap { shelf in
             guard shelf.kind != "podcasts" else { return nil }

@@ -14,10 +14,11 @@ struct HomeView: View {
         // Calculé une fois par affichage (avant : retrié à chaque lecture, une fois par élément épinglé).
         let items = player.homeItems
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            // Avant, 28 : à peine plus que les espaces dans une section, elles paraissaient collées.
+            VStack(alignment: .leading, spacing: 40) {
                 PageTitleBar(title: tr("Accueil"))
                     .padding(.horizontal, 16)
-                    .padding(.bottom, -12)
+                    .padding(.bottom, -24) // 16 sous le titre de la page
                 // Flow, titres aimés, épinglés : appui long puis « Réorganiser l'accueil » pour changer l'ordre. En grille : 2, 3 ou
                 // 4 carrés par ligne à la largeur de l'écran (rien avant sa mesure : pas de lignes affichées un instant). Une pile et non un
                 // `Group` : les modificateurs d'un `Group` vont à chacun de ses enfants, et sans enfant (grille avant la mesure) la
@@ -29,7 +30,7 @@ struct HomeView: View {
                         }
                     } else if width > 0 {
                         let tile = ((width - 12 * CGFloat(columns - 1)) / CGFloat(columns)).rounded(.down)
-                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(tile), spacing: 12), count: columns), alignment: .leading, spacing: 16) {
+                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(tile), spacing: 12), count: columns), alignment: .leading, spacing: 20) {
                             ForEach(items, id: \.id) { item in row(item, count: items.count, tile: tile) }
                         }
                     }
