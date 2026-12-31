@@ -97,8 +97,9 @@ Good to know:
   with three dots that light up one by one until the singing resumes, track credits, sharing, blurred background taken from
   the cover. Lyrics and the queue open like Apple Music: the artwork glides into the header thumbnail and the title rises
   with it.
-- **Flow your way**: "Dislike" skips the track and tells Deezer not to suggest it again, and "Customize Flow" picks the
-  styles Flow plays. Both are saved on your Deezer account, so they also apply in the official app.
+- **Flow your way**: "Dislike" skips the track and tells Deezer not to suggest it again (long press: its artist).
+  "Customize Flow" picks the styles Flow plays and lists what you refused, to undo it.
+  All of it is saved on your Deezer account, so it also applies in the official app.
 - **Queue like Apple Music**: tracks already played ("History") sit above "Up Next" and show when scrolling up (can be
   hidden: "History in the queue" setting), and the number of tracks left comes with their total length and where they
   come from (album, playlist, Flow, mix…). Tap a track to play it, long press to move it, swipe left to remove it.

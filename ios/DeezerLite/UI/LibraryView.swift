@@ -395,6 +395,8 @@ struct SettingsView: View {
     /// Filtre de la musique faite par IA, gardé par Deezer sur le compte ; `nil` : pas encore lu, ou Deezer injoignable (grisé).
     @State private var aiFilter: Bool?
     @State private var aiSending = false
+    /// Fenêtre « Personnaliser Flow » ouverte.
+    @State private var flowOpen = false
     @AppStorage("tabBarSearchApart") private var tabBarSearchApart = false
     /// Onglet ouvert au lancement (voir `MainTabs.launchTab`).
     @AppStorage("startTab") private var startTab = "home"
@@ -524,6 +526,7 @@ struct SettingsView: View {
             }
         }
         lecture
+        flowGroup
         group(tr("Podcasts")) {
             toggle("mic", tr("Podcasts"), Binding(get: { player.podcastsOn }, set: { player.podcastsOn = $0 }))
         }
@@ -533,6 +536,16 @@ struct SettingsView: View {
         group(tr("Musique faite par IA")) { aiRow }
         account
         updates
+    }
+
+    private var flowGroup: some View {
+        group("Flow") {
+            Button { flowOpen = true } label: {
+                row("wand.and.stars", tr("Personnaliser Flow")) { chevron }
+            }
+            .buttonStyle(.plain)
+            .modifier(FlowSettings(open: $flowOpen))
+        }
     }
 
     private var aiRow: some View {

@@ -26,7 +26,7 @@ mod history;
 pub use history::{ExportState, History, HistoryLink, HistoryStats, HistoryTop};
 mod listen;
 pub use listen::ListenContext;
-pub use flow::{FlowStyle, FlowStyles};
+pub use flow::{FlowStyle, FlowStyles, Refused, RefusedList};
 /// Pour les crates qui lisent ou écrivent du JSON sans en dépendre elles-mêmes.
 pub use serde_json;
 mod stats;

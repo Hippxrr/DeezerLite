@@ -7,6 +7,12 @@ extension Track: Identifiable {
     /// Épisode de podcast (pas de « J'aime », de téléchargement, de paroles ni d'artiste ; son podcast tient lieu d'album).
     var isEpisode: Bool { id >= Self.episodeBase }
 
+    /// Ses artistes qui ont une page chez Deezer ; le principal seul quand les autres ne sont pas (encore) connus.
+    var credited: [ArtistRef] {
+        let known = artists.filter { $0.id != 0 }
+        return known.isEmpty && artistId != 0 ? [ArtistRef(id: artistId, name: artist)] : known
+    }
+
     /// Lien deezer.com du titre ou de l'épisode (s'ouvre dans l'app Deezer ou le navigateur) ; aucun pour un fichier perso
     /// importé.
     var shareURL: URL? {

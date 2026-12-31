@@ -3043,6 +3043,48 @@ final class Player {
         }
     }
 
+    /// « Ne plus recommander cet artiste », en Flow : au premier titre d'un autre artiste tout de suite, puis la suite de Flow est
+    /// redemandée sans lui. Rien à sauter si Flow est passé à un autre artiste pendant que la bulle était ouverte.
+    func refuseArtist(_ artist: ArtistRef) {
+        guard let core, artist.id != 0 else { return }
+        for _ in queue {
+            guard let now = current, now.credited.contains(where: { $0.id == artist.id }) else { break }
+            next()
+            if current?.id == now.id { break } // bout de la file : le cœur décide
+        }
+        Task {
+            do {
+                try await core.banArtist(id: Int64(artist.id), banned: true)
+                showToast(tr("Flow ne proposera plus %@", artist.name))
+            } catch {
+                showToast(describe(error), seconds: 4)
+                return
+            }
+            guard isFlow else { return }
+            // Plusieurs titres sautés : le dernier choix part 0,18 s après (voir `skip`), et il vise la file d'avant.
+            if let skipWindow { await skipWindow.value }
+            // Sans réponse : l'artiste est refusé quand même, seuls les quelques titres déjà reçus restent.
+            try? await core.renewFlow()
+        }
+    }
+
+    /// Titres et artistes refusés, ici ou dans l'app officielle.
+    func refused() async throws -> RefusedList {
+        guard let core else { throw CoreError.Player }
+        return try await core.refused()
+    }
+
+    /// Deezer peut de nouveau recommander ce titre ou cet artiste.
+    func allowAgain(_ id: Int64, artist: Bool) async throws {
+        guard let core else { throw CoreError.Player }
+        if artist {
+            try await core.banArtist(id: id, banned: false)
+        } else {
+            try await core.banTrack(id: id, banned: false)
+            disliked.remove(id)
+        }
+    }
+
     func flowStyles(all: Bool) async throws -> FlowStyles {
         guard let core else { throw CoreError.Player }
         return try await core.flowStyles(all: all)

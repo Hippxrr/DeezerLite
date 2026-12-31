@@ -1,29 +1,63 @@
 import SwiftUI
 
 /// « Je n'aime pas » du grand lecteur, en Flow : passe au titre suivant, et Deezer ne recommande plus celui-ci. Revenu sur le
-/// titre, un second appui l'annule.
+/// titre, un second appui l'annule. Un appui long refuse son artiste. Bulle d'iOS et pas un `Menu`, comme `LyricsButton`.
 struct DislikeButton: View {
     @Environment(Player.self) private var player
+    /// Artistes proposés par la bulle : ceux du titre à son ouverture. Flow qui passe au titre suivant pendant ce temps ne les change pas.
+    @State private var artists: [ArtistRef] = []
+    @State private var open = false
 
     var body: some View {
         let track = player.current
         let on = track.map { player.disliked.contains($0.id) } ?? false
-        Button { if let track { player.toggleDislike(track) } } label: {
+        // Doigt levé après l'appui long : la bulle est ouverte, le titre n'est pas refusé en plus.
+        Button { if let track, !open { player.toggleDislike(track) } } label: {
             Image(systemName: on ? "hand.thumbsdown.fill" : "hand.thumbsdown").font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(on ? Theme.accent : Color.white.opacity(0.5))
                 .frame(width: 44, height: 44)
         }
         .disabled((track?.id ?? 0) <= 0) // Flow en chargement, MP3 importé
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.4).onEnded { _ in
+            artists = player.current?.credited ?? []
+            if !artists.isEmpty { open = true }
+        })
         .accessibilityLabel(tr("Je n'aime pas"))
         .sensoryFeedback(.impact(weight: .light), trigger: player.disliked)
+        .sensoryFeedback(.impact(weight: .medium), trigger: open) { _, now in now }
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            choices
+                .presentationCompactAdaptation(.popover)
+                .preferredColorScheme(.dark)
+        }
+    }
+
+    private var choices: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(tr("Ne plus recommander")).font(.subheadline).foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            ForEach(artists, id: \.id) { artist in
+                Divider()
+                Button {
+                    open = false
+                    player.refuseArtist(artist)
+                } label: {
+                    Text(artist.name).foregroundStyle(Color.primary).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.pressable)
+            }
+        }
+        .frame(width: 230)
     }
 }
 
 /// Ouvre « Personnaliser Flow » depuis le grand lecteur.
 struct FlowStylesButton: View {
-    @Environment(Player.self) private var player
-    /// Redonnée à la fenêtre : iOS ne la transmet pas à ce qu'il présente, et les photos en dépendent (voir `PlayerCover`).
-    @Environment(\.scenePhase) private var phase
     @State private var open = false
 
     var body: some View {
@@ -34,12 +68,27 @@ struct FlowStylesButton: View {
                 .frame(width: 44, height: 44)
         }
         .accessibilityLabel(tr("Personnaliser Flow"))
-        .sheet(isPresented: $open) { FlowStylesSheet().modifier(ClosesForShortcut()).environment(player).environment(\.scenePhase, phase).presentationDetents([.large]) }
+        .modifier(FlowSettings(open: $open))
     }
 }
 
-/// « Personnaliser Flow », comme dans l'app Deezer : styles inclus (à activer ou couper) et styles proposés. Rien n'est
-/// enregistré avant la coche ; les choix sont sur le compte, donc valables aussi dans l'app officielle.
+/// La fenêtre « Personnaliser Flow », ouverte depuis le grand lecteur ou les Réglages.
+struct FlowSettings: ViewModifier {
+    @Environment(Player.self) private var player
+    /// Redonnée à la fenêtre : iOS ne la transmet pas à ce qu'il présente, et les photos en dépendent (voir `PlayerCover`).
+    @Environment(\.scenePhase) private var phase
+    @Binding var open: Bool
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $open) {
+            FlowStylesSheet().modifier(ClosesForShortcut()).environment(player).environment(\.scenePhase, phase).presentationDetents([.large])
+        }
+    }
+}
+
+/// « Personnaliser Flow », comme dans l'app Deezer : styles inclus (à activer ou couper) et styles proposés, puis ce qui a été
+/// refusé. Rien n'est enregistré avant la coche, sauf un refus annulé ; les choix sont sur le compte,
+/// donc valables aussi dans l'app officielle.
 private struct FlowStylesSheet: View {
     @Environment(Player.self) private var player
     @Environment(\.dismiss) private var dismiss
@@ -116,9 +165,25 @@ private struct FlowStylesSheet: View {
                 }
             }
             if let failure { Text(failure).font(.footnote).foregroundStyle(.secondary) }
+            refusedLink.padding(.top, 14)
         }
         .padding(16)
         .disabled(busy)
+    }
+
+    private var refusedLink: some View {
+        NavigationLink { RefusedView() } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "hand.thumbsdown").foregroundStyle(Theme.accent).frame(width: 26)
+                Text(tr("Titres et artistes refusés"))
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .padding(14)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.pressable)
     }
 
     private func header(_ title: String, button: String?, action: @escaping () -> Void) -> some View {
@@ -229,6 +294,81 @@ private struct FlowStylesSheet: View {
         Task {
             do { try await work() } catch { failure = player.describe(error) }
             busy = false
+        }
+    }
+}
+
+/// Titres et artistes refusés, ici ou dans l'app officielle : « Autoriser » annule le refus tout de suite.
+private struct RefusedView: View {
+    @Environment(Player.self) private var player
+    @State private var list: RefusedList?
+    @State private var failure: String?
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                if let failure { Text(failure).font(.footnote).foregroundStyle(.secondary) }
+                if let list {
+                    if list.artists.isEmpty, list.tracks.isEmpty {
+                        Text(tr("Rien ici pour l'instant")).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(40)
+                    }
+                    section(tr("Artistes"), list.artists, artist: true)
+                    section(tr("Titres"), list.tracks, artist: false)
+                } else if failure != nil {
+                    Button(tr("Réessayer")) { Task { await load() } }.fontWeight(.semibold)
+                } else {
+                    ProgressView().padding(.top, 60).frame(maxWidth: .infinity)
+                }
+            }
+            .padding(16)
+        }
+        .sheetBackground(Theme.accent, strength: 0.3)
+        .navigationTitle(tr("Refusés"))
+        .navigationBarTitleDisplayMode(.inline)
+        .task { if list == nil { await load() } }
+    }
+
+    @ViewBuilder
+    private func section(_ title: String, _ items: [Refused], artist: Bool) -> some View {
+        if !items.isEmpty {
+            Text(title).font(.title3.weight(.bold)).padding(.top, 8)
+            ForEach(items, id: \.id) { row($0, artist: artist) }
+        }
+    }
+
+    private func row(_ item: Refused, artist: Bool) -> some View {
+        HStack(spacing: 12) {
+            CoverView(url: item.picture, side: 46, round: artist)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title).font(.body.weight(.semibold)).lineLimit(1)
+                if !item.subtitle.isEmpty { Text(item.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            }
+            Spacer(minLength: 8)
+            Button(tr("Autoriser")) { allow(item, artist: artist) }
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.pressable)
+        }
+    }
+
+    private func load() async {
+        failure = nil
+        do { list = try await player.refused() } catch {
+            if !Task.isCancelled { failure = player.describe(error) }
+        }
+    }
+
+    /// Retiré de la liste tout de suite ; remis à sa place si Deezer refuse.
+    private func allow(_ item: Refused, artist: Bool) {
+        let items: WritableKeyPath<RefusedList, [Refused]> = artist ? \.artists : \.tracks
+        guard let place = list?[keyPath: items].firstIndex(where: { $0.id == item.id }) else { return }
+        failure = nil
+        _ = withAnimation(.snappy) { list?[keyPath: items].remove(at: place) }
+        Task {
+            do { try await player.allowAgain(item.id, artist: artist) } catch {
+                let last = list?[keyPath: items].count ?? 0
+                withAnimation(.snappy) { list?[keyPath: items].insert(item, at: min(place, last)) }
+                failure = player.describe(error)
+            }
         }
     }
 }

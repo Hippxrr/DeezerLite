@@ -423,11 +423,16 @@ impl DeezerClient {
     /// Pareil, avec la langue des textes renvoyés (`Accept-Language`, par exemple « fr ») : le récap de l'année arrive
     /// déjà rédigé par Deezer, en anglais sans elle.
     pub async fn pipe_in(&self, operation: &str, query: &str, variables: Value, lang: Option<&str>) -> Result<Value> {
+        pipe_data(&self.pipe_reply(operation, query, variables, lang).await?)
+    }
+
+    /// La réponse entière : `data` peut être presque complète à côté d'une erreur (voir `refused`).
+    pub(crate) async fn pipe_reply(&self, operation: &str, query: &str, variables: Value, lang: Option<&str>) -> Result<Value> {
         let body = json!({ "operationName": operation, "query": query, "variables": variables });
         // Une modification reste sur le profil qui l'a demandée (voir `owned_by`).
         let owner = if query.starts_with("mutation") { self.asking() } else { 0 };
         let mut retried = false;
-        let r: Value = loop {
+        loop {
             let jwt = self.access_token().await?;
             self.owned_by(owner, self.ensure_session().await?.user_id)?;
             let mut req = self.http().post(PIPE_URL).bearer_auth(&jwt).json(&body).timeout(std::time::Duration::from_secs(20));
@@ -441,13 +446,8 @@ impl DeezerClient {
                 self.forget_access_token();
                 continue;
             }
-            break resp.error_for_status()?.json().await?;
-        };
-        if let Some(errs) = r.get("errors").and_then(Value::as_array).filter(|a| !a.is_empty()) {
-            let msg: Vec<String> = errs.iter().map(|e| e.get("message").and_then(Value::as_str).unwrap_or("erreur").to_owned()).collect();
-            return Err(DeezerError::Gateway(msg.join(" ; ")));
+            return Ok(resp.error_for_status()?.json().await?);
         }
-        Ok(r.get("data").cloned().unwrap_or(Value::Null))
     }
 
     /// Remet la pochette d'origine (générée par Deezer) d'une playlist, comme « Pochette par défaut » sur le site.
@@ -474,6 +474,15 @@ impl DeezerClient {
         }
         reset_outcome(r.pointer("/data/resetDefaultPlaylistCover").unwrap_or(&Value::Null))
     }
+}
+
+/// Contenu de `data`, ou l'erreur donnée par Deezer.
+pub(crate) fn pipe_data(r: &Value) -> Result<Value> {
+    if let Some(errs) = r.get("errors").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+        let msg: Vec<String> = errs.iter().map(|e| e.get("message").and_then(Value::as_str).unwrap_or("erreur").to_owned()).collect();
+        return Err(DeezerError::Gateway(msg.join(" ; ")));
+    }
+    Ok(r.get("data").cloned().unwrap_or(Value::Null))
 }
 
 /// Réponse de `resetDefaultPlaylistCover` : succès, ou la raison précise du refus.

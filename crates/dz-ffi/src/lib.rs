@@ -160,6 +160,27 @@ pub struct FlowStyles {
     pub more: bool,
 }
 
+/// Un titre ou un artiste refusé (voir `dz_api::Refused`).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Refused {
+    pub id: i64,
+    pub title: String,
+    pub subtitle: String,
+    pub picture: Option<String>,
+}
+
+impl From<dz_api::Refused> for Refused {
+    fn from(r: dz_api::Refused) -> Self {
+        Self { id: r.id, title: r.title, subtitle: r.subtitle, picture: r.picture }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RefusedList {
+    pub tracks: Vec<Refused>,
+    pub artists: Vec<Refused>,
+}
+
 /// Pochette à remplacer dans une page (voir `check_covers`).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct CoverFix {
@@ -2354,6 +2375,21 @@ impl Core {
         self.run(async move { api.ban_track(id, banned).await }).await??;
         Ok(())
     }
+
+    /// Pareil pour tous les titres d'un artiste.
+    pub async fn ban_artist(&self, id: i64, banned: bool) -> Result<(), CoreError> {
+        let api = self.api.clone();
+        self.run(async move { api.ban_artist(id, banned).await }).await??;
+        Ok(())
+    }
+
+    /// Titres et artistes refusés, ici ou dans l'app officielle.
+    pub async fn refused(&self) -> Result<RefusedList, CoreError> {
+        let api = self.api.clone();
+        let l = self.run(async move { api.refused().await }).await??;
+        Ok(RefusedList { tracks: l.tracks.into_iter().map(Refused::from).collect(), artists: l.artists.into_iter().map(Refused::from).collect() })
+    }
+
 
     pub async fn play_flow(&self) -> Result<(), CoreError> {
         let play = self.new_play();
