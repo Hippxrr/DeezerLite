@@ -176,6 +176,38 @@ jobs:
             sleep 1
           done
 
+  # Build jamais démarré (GitHub n'a pas donné de Mac) : annoncé d'ici, sur une machine Linux. Avant, rien sur Discord :
+  # l'étape « build raté » fait partie du build, qui n'existait pas.
+  pas-de-mac:
+    needs: ipa
+    if: always() && needs.ipa.result != 'success' && needs.ipa.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    env:
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Discord (build non démarré)
+        if: env.DISCORD_WEBHOOK != ''
+        run: |
+          # Aucune étape faite : jamais démarré. Sinon, le build a déjà annoncé lui-même son erreur.
+          job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.name == "ipa" and (.steps | length) == 0) | .id')
+          [ -n "$job" ] || exit 0
+          # Arrêté par un push plus récent, ou à la main : rien à annoncer.
+          why=$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" --jq '.[].message')
+          echo "$why"
+          if [ -z "$why" ] || grep -qi "cancel" <<< "$why"; then exit 0; fi
+          python3 scripts/discord.py nomac
+          curl -sS -f -o /dev/null -F "payload_json=<build/discord-00.json" "$DISCORD_WEBHOOK?with_components=true" \
+            || curl -sS -f -o /dev/null -F "payload_json=<build/secours.json" "$DISCORD_WEBHOOK"
+
   release:
     needs: ipa
     if: github.ref_type == 'tag'
