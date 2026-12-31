@@ -188,15 +188,14 @@ struct YearView: View {
             if let rank = s.rank {
                 Text(rank).font(.footnote.weight(.bold))
                     .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(Theme.onAccent.opacity(0.2), in: Capsule())
+                    .background(Color.primary.opacity(0.12), in: Capsule())
                     .padding(.top, 6)
             }
         }
-        .foregroundStyle(Theme.onAccent) // avant, blanc : illisible sur les accents très clairs (Graphite, Ambre…)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(20)
-        .background(LinearGradient(colors: [Theme.accent, Theme.accent.opacity(0.55)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                    in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        // Couleur du thème légère sous un texte normal. Avant, texte posé sur la couleur pleine : peu lisible (Émeraude, Orange…).
+        .background(Theme.accent.opacity(0.2), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     /// Classements : artistes, titres ou albums, un à la fois (choix en haut). Avant, les trois à la suite.
@@ -219,7 +218,7 @@ struct YearView: View {
                     ForEach(Array(lists[shown].1.enumerated()), id: \.offset) { i, t in
                         HStack(spacing: 12) {
                             Text("\(i + 1)").font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
-                            CoverView(url: t.pictureUrl, side: 48, radius: 8, round: round)
+                            CoverView(url: t.pictureUrl, side: 48, radius: 5, round: round)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(t.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                                 if !t.subtitle.isEmpty { Text(t.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
@@ -352,7 +351,7 @@ struct YearView: View {
             }
             ForEach(Array([t.album, t.track].compactMap { $0 }.enumerated()), id: \.offset) { _, part in
                 HStack(spacing: 12) {
-                    CoverView(url: part.pictureUrl, side: 44, radius: 6)
+                    CoverView(url: part.pictureUrl, side: 44, radius: 4)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(part.label).font(.caption).foregroundStyle(.secondary)
                         Text(part.title).font(.subheadline.weight(.semibold)).lineLimit(1)
@@ -368,7 +367,7 @@ struct YearView: View {
     /// Moment de l'année (premier titre, titre en boucle, superfan…), avec les mots de Deezer.
     private func moment(_ m: YearItem) -> some View {
         HStack(spacing: 14) {
-            CoverView(url: m.pictureUrl, side: 64, radius: 10)
+            CoverView(url: m.pictureUrl, side: 64, radius: 6)
             VStack(alignment: .leading, spacing: 2) {
                 if !m.label.isEmpty { Text(m.label).font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
                 Text(m.title).font(.subheadline.weight(.bold)).lineLimit(2)

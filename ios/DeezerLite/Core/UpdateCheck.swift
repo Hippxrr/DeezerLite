@@ -166,7 +166,7 @@ struct UpdateNotice: ViewModifier {
                 .font(.system(size: 30))
                 .foregroundStyle(Theme.onAccent)
                 .frame(width: 60, height: 60)
-                .background(Theme.accent.gradient, in: Circle())
+                .background(Theme.accent, in: Circle())
             Text(tr("Mise à jour disponible")).font(.title3.bold())
             HStack(spacing: 8) {
                 Text(UpdateCheck.current)

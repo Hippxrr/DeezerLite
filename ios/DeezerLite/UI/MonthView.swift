@@ -204,7 +204,7 @@ struct MonthView: View {
                         } label: {
                             HStack(spacing: 12) {
                                 Text("\(i + 1)").font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
-                                CoverView(url: t.coverUrl, side: 48, radius: 8)
+                                CoverView(url: t.coverUrl, side: 48, radius: 5)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(t.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                                     Text(t.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -345,7 +345,7 @@ private struct MonthCard: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(tr("Mon mois")).font(.system(size: 19, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
             Text(title).font(.system(size: 31, weight: .heavy)).lineLimit(1).minimumScaleFactor(0.6)
-            Text(time).font(.system(size: 50, weight: .heavy)).padding(.top, 18)
+            Text(time).font(.system(size: 50, weight: .heavy)).foregroundStyle(accent).padding(.top, 18)
             Text(tr("d'écoute")).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
             Text(tr("%@ écoutes · %@ titres · %@ artistes", number(stats.streams), number(stats.tracks), number(stats.artists)))
                 .font(.system(size: 12.5, weight: .medium)).foregroundStyle(.white.opacity(0.8)).padding(.top, 8)
@@ -365,7 +365,7 @@ private struct MonthCard: View {
             ForEach(Array(stats.topTracks.prefix(5).enumerated()), id: \.offset) { i, t in
                 HStack(spacing: 11) {
                     Text("\(i + 1)").font(.system(size: 14, weight: .heavy)).foregroundStyle(.white.opacity(0.6)).frame(width: 14)
-                    picture(covers.indices.contains(i) ? covers[i] : nil, side: 42, radius: 6)
+                    picture(covers.indices.contains(i) ? covers[i] : nil, side: 42, radius: 4)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(t.title).font(.system(size: 14, weight: .bold)).lineLimit(1)
                         Text(t.artist).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
@@ -382,7 +382,8 @@ private struct MonthCard: View {
         .padding(.horizontal, 26)
         .padding(.vertical, 34)
         .frame(width: 360, height: 640, alignment: .topLeading)
-        .background(LinearGradient(stops: [.init(color: accent, location: 0), .init(color: Color(white: 0.08), location: 0.62), .init(color: Color(white: 0.04), location: 1)], startPoint: .top, endPoint: .bottom))
+        .background(Color(white: 0.07))
+        .environment(\.colorScheme, .dark) // fond toujours sombre : la couleur du thème aussi dans sa version sombre
     }
 
     @ViewBuilder

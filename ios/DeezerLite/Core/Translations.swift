@@ -610,6 +610,8 @@ enum Translations {
         "Citron vert": ("Lime", "Lima"),
         "Cyan": ("Cyan", "Cian"),
         "Indigo": ("Indigo", "Índigo"),
+        "Glacier": ("Glacier", "Glaciar"),
+        "Gris": ("Gray", "Gris"),
         "Fond": ("Background", "Fondo"),
         "Noir": ("Black", "Negro"),
         "Noir OLED": ("OLED black", "Negro OLED"),

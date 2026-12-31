@@ -183,7 +183,7 @@ struct TrackMenuSettingsView: View {
         .environment(\.editMode, .constant(.active))
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .sheetBackground(Theme.accent, strength: 0.3)
+        .sheetBackground()
         .navigationTitle(tr("Menu des titres"))
         .navigationBarTitleDisplayMode(.inline)
     }

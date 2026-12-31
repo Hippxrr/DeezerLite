@@ -79,7 +79,7 @@ struct PodcastView: View {
 
     private func header(_ page: PodcastPage) -> some View {
         VStack(spacing: 14) {
-            CoverView(url: page.card.coverUrl, side: 200, radius: 20)
+            CoverView(url: page.card.coverUrl, side: 200, radius: 12)
                 .shadow(color: .black.opacity(0.45), radius: 20, y: 10)
             VStack(spacing: 4) {
                 Text(page.card.title).font(.title2.bold()).multilineTextAlignment(.center)
@@ -187,10 +187,10 @@ struct EpisodeRow: View {
         let progress = player.episodeProgress[episode.id]
         Button(action: onPlay) {
             HStack(spacing: 12) {
-                CoverView(url: episode.coverUrl, side: 56, radius: 8)
+                CoverView(url: episode.coverUrl, side: 56, radius: 5)
                     .overlay {
                         if isCurrent {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(0.5))
+                            RoundedRectangle(cornerRadius: 5, style: .continuous).fill(.black.opacity(0.5))
                             PlayingBars(playing: player.isPlaying && !player.showFullPlayer)
                         }
                     }

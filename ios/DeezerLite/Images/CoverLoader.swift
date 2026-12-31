@@ -99,7 +99,6 @@ final class CoverLoader: @unchecked Sendable {
             running.removeAll()
         }
         cache.removeAllObjects()
-        colors.removeAllObjects()
         backdrops.removeAllObjects()
         focuses.removeAllObjects()
         session.configuration.urlCache?.removeAllCachedResponses()
@@ -215,37 +214,6 @@ final class CoverLoader: @unchecked Sendable {
         else if focus.minX < center - half { center = focus.minX + half }
         else if focus.maxX > center + half { center = focus.maxX - half }
         return (min(max(center, half), 1 - half) * 100).rounded() / 100
-    }
-
-    private let colors = NSCache<NSString, UIColor>()
-
-    /// Couleur dominante de la pochette, assombrie pour servir de fond. Calculée une fois par pochette
-    /// sur une image de 8 x 8 pixels (quelques microsecondes), puis gardée en mémoire.
-    func color(url: String) async -> UIColor? {
-        if let hit = colors.object(forKey: url as NSString) { return hit }
-        let small: UIImage?
-        if let any = anyCached(url: url) { small = any } else { small = await image(url: url, pixels: 64) }
-        guard let cg = small?.cgImage else { return nil }
-        var px = [UInt8](repeating: 0, count: 8 * 8 * 4)
-        let drawn: Bool = px.withUnsafeMutableBytes { buf in
-            guard let ctx = CGContext(data: buf.baseAddress, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
-                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
-            ctx.interpolationQuality = .medium
-            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 8, height: 8))
-            return true
-        }
-        guard drawn else { return nil }
-        var r = 0, g = 0, b = 0
-        for i in stride(from: 0, to: px.count, by: 4) {
-            r += Int(px[i]); g += Int(px[i + 1]); b += Int(px[i + 2])
-        }
-        let n = CGFloat(px.count / 4 * 255)
-        var hue: CGFloat = 0, sat: CGFloat = 0, bright: CGFloat = 0, alpha: CGFloat = 0
-        UIColor(red: CGFloat(r) / n, green: CGFloat(g) / n, blue: CGFloat(b) / n, alpha: 1).getHue(&hue, saturation: &sat, brightness: &bright, alpha: &alpha)
-        // Ni trop sombre ni trop clair : le texte blanc reste lisible.
-        let color = UIColor(hue: hue, saturation: min(sat * 1.15, 0.85), brightness: min(max(bright, 0.3), 0.55), alpha: 1)
-        colors.setObject(color, forKey: url as NSString)
-        return color
     }
 
     private let backdrops = NSCache<NSString, UIImage>()

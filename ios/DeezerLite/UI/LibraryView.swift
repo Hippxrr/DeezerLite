@@ -156,9 +156,9 @@ struct LibraryView: View {
             Button { openRoute(.loved) } label: {
                 ItemRow(title: player.lovedTitle, subtitle: player.lovedIds.count == 1 ? tr("1 titre") : tr("%@ titres", number(player.lovedIds.count))) {
                     if let url = player.lovedCover {
-                        CoverView(url: url, side: 64, radius: 10)
+                        CoverView(url: url, side: 64, radius: 6)
                     } else {
-                        LovedArt(side: 64, radius: 10)
+                        LovedArt(side: 64, radius: 6)
                     }
                 }
             }
@@ -204,7 +204,7 @@ struct LibraryView: View {
         case .podcasts:
             // Podcasts (option) : comme une playlist ; la page montre les épisodes en cours, les derniers et les podcasts suivis.
             NavigationLink(value: LibrarySection.podcasts) {
-                ItemRow(title: tr("Podcasts"), subtitle: "") { LovedArt(side: 64, radius: 10, icon: "mic.fill") }
+                ItemRow(title: tr("Podcasts"), subtitle: "") { LovedArt(side: 64, radius: 6, icon: "mic.fill") }
             }
             .buttonStyle(.pressable)
             .contextMenu { reorderButton(canReorder) }
@@ -273,7 +273,7 @@ private struct LibraryOrderView: View {
             }
             .environment(\.editMode, .constant(.active))
             .scrollContentBackground(.hidden)
-            .sheetBackground(Theme.accent, strength: 0.3)
+            .sheetBackground()
             .navigationTitle(tr("Réorganiser les playlists"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -289,9 +289,9 @@ private struct LibraryOrderView: View {
         switch row {
         case .flow: FlowArt(side: 40)
         case .loved:
-            if let url = player.lovedCover { CoverView(url: url, side: 40, radius: 8) } else { LovedArt(side: 40, radius: 8) }
+            if let url = player.lovedCover { CoverView(url: url, side: 40, radius: 5) } else { LovedArt(side: 40, radius: 5) }
         case .mp3: CardArt(card: player.mp3MenuCard, side: 40)
-        case .podcasts: LovedArt(side: 40, radius: 8, icon: "mic.fill")
+        case .podcasts: LovedArt(side: 40, radius: 5, icon: "mic.fill")
         case .playlist(let card): CardArt(card: card, side: 40)
         }
     }
@@ -474,7 +474,7 @@ struct SettingsView: View {
                 .background(.ultraThickMaterial)
             }
             .sensoryFeedback(.selection, trigger: tab)
-            .sheetBackground(Theme.accent, strength: 0.3)
+            .sheetBackground()
             .navigationTitle(tr("Réglages"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -620,7 +620,7 @@ struct SettingsView: View {
     @ViewBuilder
     private var backgroundGroup: some View {
         group(tr("Fond")) {
-            HStack(spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 12) {
                 ForEach(AppBackground.allCases) { b in backgroundChoice(b) }
             }
             .padding(14)
@@ -1033,7 +1033,7 @@ struct SettingsView: View {
     }
 }
 
-/// Six pastilles de couleur ; la choisie est entourée.
+/// Pastilles de couleur ; la choisie est entourée.
 private struct ThemeDots: View {
     var body: some View {
         let current = ThemeStore.shared.palette.id
@@ -1169,7 +1169,7 @@ struct RecoSettingsView: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         // Même fond que les autres pages des Réglages.
-        .sheetBackground(Theme.accent, strength: 0.3)
+        .sheetBackground()
         .navigationTitle(tr("Personnaliser l'accueil"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -1214,7 +1214,7 @@ struct LyricsSourcesView: View {
         .environment(\.editMode, .constant(.active))
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .sheetBackground(Theme.accent, strength: 0.3)
+        .sheetBackground()
         .navigationTitle(tr("Sources des paroles"))
         .navigationBarTitleDisplayMode(.inline)
     }

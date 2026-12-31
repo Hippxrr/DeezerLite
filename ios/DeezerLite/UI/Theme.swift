@@ -1,7 +1,7 @@
 import Observation
 import SwiftUI
 
-/// Couleurs de l'app. Onze thèmes en couleurs unies (pas de dégradé) ; le premier est celui de la version bureau.
+/// Couleurs de l'app. Douze thèmes en couleurs unies (pas de dégradé) ; le premier est celui de la version bureau.
 /// Les vues lisent `Theme.accent` / `Theme.background` : la lecture passe par `ThemeStore`, observé par SwiftUI,
 /// donc changer de thème recolore aussitôt tout ce qui est affiché, sans rien reconstruire.
 /// Chaque couleur a sa version sombre et sa version claire : iOS prend la bonne selon le mode affiché
@@ -47,6 +47,7 @@ enum Theme {
         Palette(id: "lime", name: "Citron vert", accent: 0xA3E635, background: 0x0B1206, light: 0x3F7310, darkText: true),
         Palette(id: "cyan", name: "Cyan", accent: 0x22D3EE, background: 0x051216, light: 0x0891B2, darkText: true),
         Palette(id: "indigo", name: "Indigo", accent: 0x6E72FF, background: 0x08081A),
+        Palette(id: "glacier", name: "Glacier", accent: 0x88C0D0, background: 0x2E3440, light: 0x3B7A8C, darkText: true),
     ]
 
     static var accent: Color { ThemeStore.shared.palette.accent }
@@ -57,7 +58,7 @@ enum Theme {
     static let downloadGreen = Color(red: 78 / 255, green: 175 / 255, blue: 77 / 255)
     /// Cartes et emplacements vides : un voile blanc sur fond sombre, un voile gris sur fond clair.
     static let card = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.06) : UIColor(white: 0, alpha: 0.05) })
-    static let radius: CGFloat = 12
+    static let radius: CGFloat = 8
 
     static func dynamic(dark: UInt32, light: UInt32) -> Color {
         let (d, l) = (uiColor(dark), uiColor(light))
@@ -80,7 +81,7 @@ enum Theme {
 
 /// Fond de l'app en mode sombre, choisi dans Réglages > Apparence.
 enum AppBackground: String, CaseIterable, Identifiable {
-    case black, oled, slate, plum
+    case black, oled, gray, slate, glacier, plum
 
     var id: String { rawValue }
 
@@ -89,7 +90,9 @@ enum AppBackground: String, CaseIterable, Identifiable {
         switch self {
         case .black: "Noir"
         case .oled: "Noir OLED"
+        case .gray: "Gris"
         case .slate: "Bleu ardoise"
+        case .glacier: "Glacier"
         case .plum: "Prune"
         }
     }
@@ -98,7 +101,9 @@ enum AppBackground: String, CaseIterable, Identifiable {
         switch self {
         case .black: 0x121216
         case .oled: 0x000000
+        case .gray: 0x313338
         case .slate: 0x1B2531
+        case .glacier: 0x2E3440
         case .plum: 0x201826
         }
     }
@@ -262,19 +267,18 @@ extension View {
 }
 
 extension View {
-    /// Fond d'une feuille (Réglages, Crédits) : teinte en haut. Avec Liquid Glass, pas de fond opaque : la feuille
-    /// d'iOS 26 reste en verre et les cartes en verre ont des couleurs à réfracter au lieu d'un aplat noir.
+    /// Fond d'une feuille (Réglages, Crédits) : celui de l'app. Avec Liquid Glass, pas de fond opaque : la feuille d'iOS 26
+    /// reste en verre. Avant, un dégradé de la couleur du thème ou de la pochette en haut.
     @ViewBuilder
-    func sheetBackground(_ tint: Color, strength: Double) -> some View {
-        let gradient = LinearGradient(colors: [tint.opacity(strength), .clear], startPoint: .top, endPoint: .center)
+    func sheetBackground() -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            self.background { gradient.ignoresSafeArea() }
+            self
         } else {
-            self.background { ZStack { Theme.background; gradient }.ignoresSafeArea() }
+            self.pageBackground()
         }
         #else
-        self.background { ZStack { Theme.background; gradient }.ignoresSafeArea() }
+        self.pageBackground()
         #endif
     }
 }

@@ -213,7 +213,7 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
 
 - **Language**: French, English, Spanish, switched without restarting the app. Home rows, subtitles, credits and errors
   follow the language too.
-- **Appearance**: dark, light or system mode; color themes; black, OLED black, slate blue or plum background;
+- **Appearance**: dark, light or system mode; color themes; black, OLED black, gray, slate blue, glacier or plum background;
   four app icons.
 - **Tab bar** (iOS 26.1 and later): the iOS bar, with the mini player inside it; it shrinks while scrolling when
   something is playing. Tab names can be hidden. On iOS 27, search sits with Home and Library like Apple Music, or

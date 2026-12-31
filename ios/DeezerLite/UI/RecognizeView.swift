@@ -49,7 +49,7 @@ private struct RecognizeView: View {
             content
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .sheetBackground(Theme.accent, strength: 0.3)
+                .sheetBackground()
                 .navigationTitle(tr("Reconnaître une musique"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -220,7 +220,8 @@ private struct UnknownSongCard: View {
         .foregroundStyle(.white)
         .padding(30)
         .frame(width: 360, height: 360, alignment: .topLeading)
-        .background { LinearGradient(colors: [accent.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom).background(.black) }
+        .background(Color(white: 0.07))
+        .environment(\.colorScheme, .dark) // fond toujours sombre : la couleur du thème aussi dans sa version sombre
     }
 }
 
@@ -235,7 +236,7 @@ private struct RecognizedTrack: View {
 
     var body: some View {
         VStack(spacing: 20) {
-            CoverView(url: track.coverUrl, side: 190, radius: 14)
+            CoverView(url: track.coverUrl, side: 190, radius: 10)
             VStack(spacing: 4) {
                 Text(track.title).font(.title3.bold()).lineLimit(2).multilineTextAlignment(.center)
                 Text(track.artist).foregroundStyle(.secondary).lineLimit(1)

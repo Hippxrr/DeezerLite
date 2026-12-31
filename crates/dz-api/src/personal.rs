@@ -271,9 +271,10 @@ fn audio_len(audio: &[u8]) -> usize {
 pub fn read_mp3_tags(mp3: &[u8]) -> (Option<String>, Option<String>, Option<String>) {
     let (mut title, mut artist, mut album) = (None, None, None);
     id3_frames(mp3, |id, body| match id {
-        b"TIT2" => title = decode_text(body),
-        b"TPE1" => artist = decode_text(body),
-        b"TALB" => album = decode_text(body),
+        // Noms de 3 lettres : étiquettes v2.2 (vieux fichiers d'iTunes). Avant, leur titre et leur artiste étaient ignorés.
+        b"TIT2" | b"TT2" => title = decode_text(body),
+        b"TPE1" | b"TP1" => artist = decode_text(body),
+        b"TALB" | b"TAL" => album = decode_text(body),
         _ => {}
     });
     (title, artist, album)
@@ -671,6 +672,8 @@ mod tests {
         // v2.2 : noms de 3 lettres, tailles sur 3 octets.
         let body = [&[0u8], b"JPG".as_slice(), &[3], b"face\0", jpeg].concat();
         assert_eq!(read_mp3_cover(&tag(2, 0, &field(&[b'P', b'I', b'C', 0, 0, body.len() as u8], &body))).as_deref(), Some(jpeg));
+        let old = [field(b"TT2\0\0\x06", b"\0Titre"), field(b"TP1\0\0\x04", b"\0Moi"), field(b"TAL\0\0\x07", b"\0Disque")].concat();
+        assert_eq!(read_mp3_tags(&tag(2, 0, &old)), (Some("Titre".into()), Some("Moi".into()), Some("Disque".into())));
         // v2.4 désynchronisée, description en UTF-16, taille répétée devant ; et une image du dos avant celle de face.
         let picture = |kind: u8, image: &[u8]| [&[1u8], b"image/jpeg\0".as_slice(), &[kind, 0xFF, 0xFE, b'a', 0, 0, 0], image].concat();
         let unsync = |data: &[u8]| data.iter().flat_map(|&b| if b == 0xFF { vec![b, 0] } else { vec![b] }).collect::<Vec<u8>>();

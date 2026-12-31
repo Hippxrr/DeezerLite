@@ -152,7 +152,7 @@ private struct HomeOrderView: View {
             }
             .environment(\.editMode, .constant(.active))
             .scrollContentBackground(.hidden)
-            .sheetBackground(Theme.accent, strength: 0.3)
+            .sheetBackground()
             .navigationTitle(tr("Réorganiser l'accueil"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -168,7 +168,7 @@ private struct HomeOrderView: View {
         switch item {
         case .flow: FlowArt(side: 40)
         case .loved:
-            if let url = player.lovedCover { CoverView(url: url, side: 40, radius: 8) } else { LovedArt(side: 40, radius: 8) }
+            if let url = player.lovedCover { CoverView(url: url, side: 40, radius: 5) } else { LovedArt(side: 40, radius: 5) }
         case .pin(let pin): CardArt(card: pin.card, side: 40)
         }
     }
@@ -194,9 +194,9 @@ private struct LovedRow: View {
             ItemRow(title: player.lovedTitle, subtitle: player.lovedIds.count == 1 ? tr("1 titre") : tr("%@ titres", number(player.lovedIds.count)),
                     tile: tile) {
                 if let url = player.lovedCover {
-                    CoverView(url: url, side: tile ?? 64, radius: 10)
+                    CoverView(url: url, side: tile ?? 64, radius: 6)
                 } else {
-                    LovedArt(side: tile ?? 64, radius: 10)
+                    LovedArt(side: tile ?? 64, radius: 6)
                 }
             }
         }
@@ -235,10 +235,10 @@ private struct TrackMixShelf: View {
         let isCurrent = player.currentId == Int64(bitPattern: card.id)
         return Button { player.playTrackMix(card.id, title: card.title) } label: {
             HStack(spacing: 12) {
-                CoverView(url: card.coverUrl, side: 64, radius: 8)
+                CoverView(url: card.coverUrl, side: 64, radius: 6)
                     .overlay {
                         if isCurrent {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(0.5))
+                            RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.black.opacity(0.5))
                             PlayingBars(playing: player.isPlaying && !player.showFullPlayer)
                         }
                     }
@@ -248,7 +248,7 @@ private struct TrackMixShelf: View {
                 }
                 Spacer(minLength: 8)
             }
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.pressable)

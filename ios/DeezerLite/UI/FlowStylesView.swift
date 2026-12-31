@@ -118,7 +118,7 @@ private struct FlowStylesSheet: View {
                     ProgressView().padding(.top, 60).frame(maxWidth: .infinity)
                 }
             }
-            .sheetBackground(Theme.accent, strength: 0.3)
+            .sheetBackground()
             .navigationTitle(tr("Personnaliser Flow"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -322,7 +322,7 @@ private struct RefusedView: View {
             }
             .padding(16)
         }
-        .sheetBackground(Theme.accent, strength: 0.3)
+        .sheetBackground()
         .navigationTitle(tr("Refusés"))
         .navigationBarTitleDisplayMode(.inline)
         .task { if list == nil { await load() } }

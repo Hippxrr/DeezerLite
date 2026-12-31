@@ -169,11 +169,11 @@ struct Mp3EditView: View {
                             if let preview {
                                 Image(uiImage: preview).resizable().scaledToFill()
                             } else {
-                                CoverView(url: resetCover ? edit.track?.coverUrl : edit.track.flatMap { player.cover($0) }, side: 64, radius: 10)
+                                CoverView(url: resetCover ? edit.track?.coverUrl : edit.track.flatMap { player.cover($0) }, side: 64, radius: 6)
                             }
                         }
                         .frame(width: 64, height: 64)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         PhotosPicker(selection: $photo, matching: .images) {
                             Text(edit.track == nil ? tr("Choisir la pochette…") : tr("Pochette sur ce téléphone…"))
                         }

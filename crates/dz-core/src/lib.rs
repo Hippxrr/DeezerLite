@@ -1790,7 +1790,7 @@ impl Actor {
                 }
                 // Rechargement manqué (reprise après coupure sans réseau…) : rien ne repart, donc le prochain départ de
                 // ce titre (relancé à la main plus tard) sera bien une nouvelle écoute.
-                self.reload_id = None;
+                let reload = self.reload_id.take() == Some(id); // à la position où il s'est arrêté
                 // Le titre demandé n'a pas pu être chargé (réseau coupé, changement de réseau…) : si un autre titre
                 // joue encore, la file revient dessus, pour que l'interface ne montre pas un titre qu'on n'entend pas.
                 let playing = self.engine.shared.current_id.load(Ordering::Relaxed);
@@ -1808,6 +1808,18 @@ impl Actor {
                 } else if playing == id && idle {
                     // Relance d'un titre (moteur vide) impossible : rien ne joue.
                     self.engine.shared.playing.store(false, Ordering::Relaxed);
+                    // Redemandé depuis le début : la position de sa dernière écoute est oubliée. Avant, au retour du réseau, un
+                    // titre fini ne repartait jamais, et « précédent » pendant l'attente reprenait au milieu.
+                    if !reload {
+                        self.engine.seek(0);
+                    }
+                    // L'interface montrait un autre titre (« suivant », puis « précédent », sans réseau) : elle revient sur lui.
+                    if self.snap.lock().is_ok_and(|s| s.index != self.index) {
+                        self.emit_index();
+                        if let Some(info) = self.infos.get(&id) {
+                            let _ = self.events.send(CoreEvent::TrackUpdated(info.clone()));
+                        }
+                    }
                 } else if playing != 0 && playing != id && idle {
                     // L'ancien titre était fini : sa fin est annoncée d'abord (avancée d'un épisode gardée), puis le titre demandé,
                     // que l'interface n'a pas encore reçu si c'est un enchaînement. Un appui sur lecture le retente.
@@ -2112,7 +2124,10 @@ impl Actor {
     /// rechargé, à sa position s'il n'était pas fini, sinon depuis le début.
     async fn reload_idle(&mut self) {
         let sh = &self.engine.shared;
-        let (pos, dur) = (sh.position_ms.load(Ordering::Relaxed), sh.duration_ms.load(Ordering::Relaxed));
+        // Durée du titre d'avant, si celui-ci ne s'est pas encore ouvert : elle ne compte pas. Avant, une reprise à 45 min était
+        // comparée aux 3 min d'une chanson, et repartait du début.
+        let opened = self.queue.get(self.index) == Some(&sh.current_id.load(Ordering::Relaxed));
+        let (pos, dur) = (sh.position_ms.load(Ordering::Relaxed), if opened { sh.duration_ms.load(Ordering::Relaxed) } else { 0 });
         // Durée inconnue (0) : rien n'a encore joué depuis l'ouverture, la position est celle de la reprise demandée.
         // Avant, reprise ratée (réseau) puis nouvel appui : le titre repartait de 0:00.
         let resume_at = (pos > 1000 && (dur == 0 || pos + 2000 < dur)).then_some(pos);
@@ -2181,7 +2196,8 @@ impl Actor {
         }).map(|i| self.infos.insert(i.id, i));
         self.reload_id = self.queue.get(self.index).copied();
         self.play_current().await;
-        if pos > 1000 && self.reload_id.is_some() {
+        // Réseau absent : la position attend avec lui. Avant, l'épisode ou le titre repartait de 0:00 à son retour.
+        if pos > 1000 && (self.reload_id.is_some() || self.net_wait.is_some()) {
             self.engine.seek(pos);
         }
     }
@@ -2907,6 +2923,65 @@ mod tests {
             assert!(matches!(rx.try_recv(), Ok(PlayerCmd::Resume)));
             drop(request);
         }
+    }
+
+    /// Moteur vide, sur le titre `id` arrêté à `pos`.
+    fn stopped_at(a: &Actor, id: i64, pos: u64, dur: u64) {
+        let sh = &a.engine.shared;
+        sh.current_id.store(id, Ordering::Relaxed);
+        sh.position_ms.store(pos, Ordering::Relaxed);
+        sh.duration_ms.store(dur, Ordering::Relaxed);
+        sh.idle.store(true, Ordering::Relaxed);
+    }
+
+    /// Le moteur, sur son propre fil, a mis la position à `ms` (il ouvre parfois la sortie audio d'abord : jusqu'à 3 s).
+    async fn reaches(a: &Actor, ms: u64) -> bool {
+        for _ in 0..30 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if a.engine.shared.position_ms.load(Ordering::Relaxed) == ms {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Sans réseau, un titre fini relancé, ou « précédent » : l'attente vise le début du titre, et l'interface le montre.
+    #[tokio::test]
+    async fn a_track_asked_again_without_network_waits_from_its_start() {
+        let mut a = actor(vec![-500], 0);
+        stopped_at(&a, -500, 200_000, 200_000);
+        a.on_cmd(PlayerCmd::Resume).await;
+        assert!(reaches(&a, 0).await);
+        a.net_wait = Some((Instant::now(), Instant::now())); // essai suivant, tout de suite
+        a.maybe_rejoin().await;
+        assert!(a.net_wait.is_some(), "pas pris pour un titre qui vient de finir");
+
+        let mut a = actor(vec![-500], 0);
+        stopped_at(&a, -500, 125_000, 200_000);
+        a.play_current().await;
+        a.on_cmd(PlayerCmd::Prev).await;
+        assert!(reaches(&a, 0).await);
+
+        let mut a = actor(vec![-500, -501], 0);
+        stopped_at(&a, -500, 1_000, 200_000);
+        a.on_cmd(PlayerCmd::Next).await;
+        assert_eq!(a.snap.lock().unwrap().index, 1);
+        a.on_cmd(PlayerCmd::Prev).await;
+        assert_eq!(a.snap.lock().unwrap().index, 0);
+    }
+
+    /// Reprise à 45 min dont l'ouverture échoue, puis plus de réseau : la position n'est pas perdue, même si le titre d'avant était
+    /// bien plus court.
+    #[tokio::test]
+    async fn a_resumed_position_survives_a_network_cut() {
+        let mut a = actor(vec![-500], 0);
+        stopped_at(&a, -1, 2_700_000, 180_000);
+        a.recover_at = Some(Instant::now());
+        a.maybe_recover().await;
+        assert!(reaches(&a, 2_700_000).await);
+        assert!(a.net_wait.is_some());
+        a.reload_idle().await;
+        assert!(reaches(&a, 2_700_000).await);
     }
 
     /// Pendant l'attente du réseau : sortie gardée après des ouvertures ratées, ouverture en cours pas recommencée, et relance

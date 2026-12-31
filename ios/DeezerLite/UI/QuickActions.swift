@@ -155,7 +155,7 @@ struct QuickActionSettingsView: View {
         .environment(\.editMode, .constant(.active))
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .sheetBackground(Theme.accent, strength: 0.3)
+        .sheetBackground()
         .navigationTitle(tr("Raccourcis de l'icône"))
         .navigationBarTitleDisplayMode(.inline)
     }

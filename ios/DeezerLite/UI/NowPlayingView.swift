@@ -2720,7 +2720,7 @@ private struct PlaylistPicker: View {
                             done()
                         } label: {
                             HStack(spacing: 10) {
-                                CoverView(url: player.coverURL(card), side: 36, radius: 6)
+                                CoverView(url: player.coverURL(card), side: 36, radius: 4)
                                 Text(card.title).font(.subheadline).lineLimit(1)
                                 Spacer()
                             }
@@ -2895,7 +2895,7 @@ private struct QueueList: UIViewRepresentable {
                 let cover = self.player.cover(t)
                 cell.contentConfiguration = UIHostingConfiguration {
                     HStack(spacing: 12) {
-                        CoverView(url: cover, side: 44, radius: 6)
+                        CoverView(url: cover, side: 44, radius: 4)
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 5) {
                                 Text(t.title).font(.subheadline.weight(.medium)).lineLimit(1)
@@ -3561,7 +3561,6 @@ struct CreditsView: View {
     let track: Track
     @State private var credits: Credits?
     @State private var loaded = false
-    @State private var tint: Color = Theme.accent
 
     var body: some View {
         NavigationStack {
@@ -3597,13 +3596,10 @@ struct CreditsView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
             }
-            .sheetBackground(tint, strength: 0.55)
+            .sheetBackground()
             .navigationTitle(tr("Crédits"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("OK") { dismiss() }.fontWeight(.semibold) }
-            .task {
-                if let url = player.cover(track), let c = await CoverLoader.shared.color(url: url) { tint = Color(uiColor: c) }
-            }
             .task { await load() }
         }
         .preferredColorScheme(.dark)
@@ -3617,7 +3613,7 @@ struct CreditsView: View {
 
     private var header: some View {
         VStack(spacing: 12) {
-            CoverView(url: player.cover(track), side: 150, radius: 14)
+            CoverView(url: player.cover(track), side: 150, radius: 10)
                 .shadow(color: .black.opacity(0.4), radius: 16, y: 8)
             VStack(spacing: 4) {
                 Text(track.title).font(.title3.bold()).multilineTextAlignment(.center)

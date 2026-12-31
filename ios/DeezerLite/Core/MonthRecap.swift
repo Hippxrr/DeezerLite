@@ -82,7 +82,7 @@ struct RecapBubble: View {
                             .foregroundStyle(Theme.onAccent)
                             .symbolEffect(.bounce, value: hops)
                             .frame(width: 34, height: 34)
-                            .background(Theme.accent.gradient, in: Circle())
+                            .background(Theme.accent, in: Circle())
                         VStack(alignment: .leading, spacing: 1) {
                             Text(tr("%@, c'est bouclé !", MonthRecap.name(month))).font(.subheadline.weight(.bold))
                             Text(tr("Viens voir ce que tu as le plus écouté")).font(.caption).foregroundStyle(.secondary)

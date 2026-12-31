@@ -82,7 +82,6 @@ final class SortedTracks {
 /// Page d'une playlist, d'un album, d'un artiste, d'un mix ou des titres aimés.
 struct DetailView: View {
     @Environment(Player.self) private var player
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openRoute) private var openRoute
     let route: Route
@@ -96,8 +95,6 @@ struct DetailView: View {
     /// Numéro des changements de MP3 déjà pris en compte par cette page (voir le rechargement de la page MP3).
     @State private var seenMp3Revision = Player.shared.mp3Revision
     @State private var failed = false
-    /// Couleur dominante de la pochette : dégradé derrière l'en-tête.
-    @State private var tint: Color = .clear
     @State private var query = ""
     @State private var sorted = SortedTracks()
     @State private var filtered = SortedTracks()
@@ -457,7 +454,6 @@ struct DetailView: View {
     var body: some View {
         pageContent
         .environment(\.playFrom, playFrom)
-        .background(alignment: .top) { tintGradient }
         // Artiste : son nom est déjà en grand sur sa photo.
         .navigationTitle(detail?.kind == "artist" ? "" : pageTitle)
         .navigationBarTitleDisplayMode(.inline)
@@ -498,23 +494,9 @@ struct DetailView: View {
             guard let ids, detail?.offline == true else { return }
             detail?.tracks.removeAll { !ids.contains($0.id) }
         }
-        .task(id: detail.flatMap(coverURL) ?? "") {
-            guard let d = detail, let url = coverURL(d) else {
-                if detail?.kind == "loved" { tint = Theme.accent }
-                return
-            }
-            if let c = await CoverLoader.shared.color(url: url), !Task.isCancelled { tint = Color(uiColor: c) }
-        }
     }
 
-    // Sortis du `body`, comme `removeDownload` : sa longue chaîne approchait de ce que le compilateur sait vérifier à temps.
-    private var tintGradient: some View {
-        LinearGradient(colors: [tint.opacity(colorScheme == .dark ? 0.75 : 0.3), .clear], startPoint: .top, endPoint: .bottom)
-            .frame(height: 460)
-            .ignoresSafeArea()
-            .animation(.easeInOut(duration: 0.5), value: tint)
-    }
-
+    // Sorti du `body` : sa longue chaîne approchait de ce que le compilateur sait vérifier à temps.
     private func removeDownload() {
         // Relu au moment de l'appui : la collection a pu être supprimée ailleurs entre-temps.
         guard let d = detail, let collection = player.downloadedCollection(kind: d.kind, id: d.id) else { return }
@@ -556,7 +538,7 @@ struct DetailView: View {
 
     private var skeletonHeader: some View {
         VStack(spacing: 14) {
-            RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Theme.card).frame(width: 220, height: 220)
+            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card).frame(width: 220, height: 220)
             RoundedRectangle(cornerRadius: 6).fill(Theme.card).frame(width: 200, height: 22)
         }
         .frame(maxWidth: .infinity)
@@ -568,15 +550,15 @@ struct DetailView: View {
         VStack(spacing: 16) {
             Group {
                 if let url = coverURL(d) {
-                    CoverView(url: url, side: 220, radius: 20, round: d.kind == "artist")
+                    CoverView(url: url, side: 220, radius: 12, round: d.kind == "artist")
                         // Nom du mix sur sa pochette, comme sur sa carte de l'accueil. Avant, la bande du haut restait vide.
                         .overlay(alignment: .topLeading) { if MixTitle.wanted(kind: d.kind, url) { MixTitle(title: d.title, side: 220) } }
                 } else if d.kind == "loved" {
-                    LovedArt(side: 220, radius: 20)
+                    LovedArt(side: 220, radius: 12)
                 } else if d.kind == "mp3" {
-                    Mp3Art(side: 220, radius: 20)
+                    Mp3Art(side: 220, radius: 12)
                 } else {
-                    CoverView(url: nil, side: 220, radius: 20, round: d.kind == "artist")
+                    CoverView(url: nil, side: 220, radius: 12, round: d.kind == "artist")
                 }
             }
             .shadow(color: .black.opacity(0.45), radius: 20, y: 10)

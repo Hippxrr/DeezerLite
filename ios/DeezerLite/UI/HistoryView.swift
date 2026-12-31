@@ -392,7 +392,7 @@ private struct HistoryRow: View {
         } label: {
             HStack(spacing: 12) {
                 Text("\(rank)").font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
-                CoverView(url: link?.pictureUrl, side: 48, radius: 8, round: kind == "artist")
+                CoverView(url: link?.pictureUrl, side: 48, radius: 5, round: kind == "artist")
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                     Text(kind == "artist" ? tr("Depuis %@", HistoryView.day(item.since, withDay: false)) : item.artist)

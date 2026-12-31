@@ -569,7 +569,7 @@ private struct TopArtist: View {
                     open(album)
                 } label: {
                     HStack(spacing: 14) {
-                        CoverView(url: latest.coverUrl, side: 84, radius: 10)
+                        CoverView(url: latest.coverUrl, side: 84, radius: 6)
                         VStack(alignment: .leading, spacing: 5) {
                             Text(tr("Dernière sortie"))
                                 .font(.caption.weight(.bold))
@@ -826,16 +826,16 @@ private struct HistoryList: View {
         // Pochettes choisies sur ce téléphone (MP3, playlists, Titres aimés), comme partout ailleurs. Titre en cours : marqué
         // sur sa pochette, comme dans les listes.
         case .track:
-            CoverView(url: trackCover(entry), side: 44, radius: 6)
+            CoverView(url: trackCover(entry), side: 44, radius: 4)
                 .overlay {
                     if let id = entry.trackId, player.currentId == id {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.black.opacity(0.5))
+                        RoundedRectangle(cornerRadius: 4, style: .continuous).fill(.black.opacity(0.5))
                         PlayingBars(playing: player.isPlaying && !player.showFullPlayer)
                     }
                 }
         case .card:
             CoverView(url: entry.card.flatMap { player.coverURL(kind: $0.kind, id: $0.id, fallback: $0.coverUrl) },
-                      side: 44, radius: 6, round: entry.card?.kind == "artist")
+                      side: 44, radius: 4, round: entry.card?.kind == "artist")
         }
     }
 

@@ -1033,7 +1033,7 @@ impl Core {
                         notified.as_mut().enable();
                         let now = Status {
                             playing: shared.playing.load(Ordering::Relaxed),
-                            position_ms: shared.position_ms.load(Ordering::Relaxed),
+                            position_ms: shared.position_now(f32::from_bits(speed.load(Ordering::Relaxed))),
                             duration_ms: shared.duration_ms.load(Ordering::Relaxed),
                         };
                         let id = shared.current_id.load(Ordering::Relaxed);
@@ -2553,7 +2553,7 @@ impl Core {
         let s = &self.player.shared;
         Status {
             playing: s.playing.load(Ordering::Relaxed),
-            position_ms: s.position_ms.load(Ordering::Relaxed),
+            position_ms: s.position_now(f32::from_bits(self.rate.load(Ordering::Relaxed))),
             duration_ms: s.duration_ms.load(Ordering::Relaxed),
         }
     }

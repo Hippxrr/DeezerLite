@@ -35,7 +35,7 @@ struct PlaylistOrderView: View {
             }
             .environment(\.editMode, .constant(.active))
             .scrollContentBackground(.hidden)
-            .sheetBackground(Theme.accent, strength: 0.3)
+            .sheetBackground()
             .navigationTitle(tr("Réorganiser les titres"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -56,7 +56,7 @@ struct PlaylistOrderView: View {
 
     private func row(_ track: Track) -> some View {
         HStack(spacing: 12) {
-            CoverView(url: track.coverUrl, side: 40, radius: 6)
+            CoverView(url: track.coverUrl, side: 40, radius: 4)
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.title).lineLimit(1)
                 Text(track.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)

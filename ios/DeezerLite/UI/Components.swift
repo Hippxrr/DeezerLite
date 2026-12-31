@@ -254,7 +254,7 @@ extension ButtonStyle where Self == Pressable {
 struct CoverView: View {
     let url: String?
     let side: CGFloat
-    var radius: CGFloat = 6
+    var radius: CGFloat = 4
     var round = false
     /// `false` : seulement ce qui est déjà en mémoire, aucun téléchargement (lecteur plein écran fermé).
     var load = true
@@ -269,7 +269,7 @@ struct CoverView: View {
     @State private var imageSide = 0
     @State private var preview: UIImage?
 
-    init(url: String?, side: CGFloat, radius: CGFloat = 6, round: Bool = false, load: Bool = true, large: Bool = false) {
+    init(url: String?, side: CGFloat, radius: CGFloat = 4, round: Bool = false, load: Bool = true, large: Bool = false) {
         self.url = url
         self.side = side
         self.radius = radius
@@ -611,10 +611,10 @@ struct TrackRow: View {
         } label: {
             HStack(spacing: 12) {
                 if let selection { SelectionMark(selection: selection, id: track.id) }
-                CoverView(url: rowCover(isCurrent: isCurrent), side: 48, radius: 8)
+                CoverView(url: rowCover(isCurrent: isCurrent), side: 48, radius: 5)
                     .overlay {
                         if isCurrent {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(0.5))
+                            RoundedRectangle(cornerRadius: 5, style: .continuous).fill(.black.opacity(0.5))
                             PlayingBars(playing: player.isPlaying && !player.showFullPlayer)
                         }
                     }
@@ -937,9 +937,9 @@ private struct MenuPreviewCover: View {
         if let url, let image = CoverLoader.shared.anyCached(url: url) {
             Image(uiImage: image).resizable().scaledToFill()
                 .frame(width: 80, height: 80)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         } else {
-            CoverView(url: url, side: 80, radius: 10)
+            CoverView(url: url, side: 80, radius: 6)
         }
     }
 }
@@ -1161,7 +1161,7 @@ struct SkeletonRows: View {
         VStack(spacing: 14) {
             ForEach(0..<count, id: \.self) { _ in
                 HStack(spacing: 12) {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.card).frame(width: 48, height: 48)
+                    RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Theme.card).frame(width: 48, height: 48)
                     VStack(alignment: .leading, spacing: 6) {
                         RoundedRectangle(cornerRadius: 4).fill(Theme.card).frame(width: 180, height: 12)
                         RoundedRectangle(cornerRadius: 4).fill(Theme.card).frame(width: 110, height: 10)
@@ -1254,13 +1254,13 @@ struct CardArt: View {
 
     var body: some View {
         if let url = player.coverURL(card) {
-            CoverView(url: url, side: side, radius: 10, round: card.kind == "artist")
+            CoverView(url: url, side: side, radius: 6, round: card.kind == "artist")
         } else if card.kind == "loved" {
-            LovedArt(side: side, radius: 10)
+            LovedArt(side: side, radius: 6)
         } else if card.kind == "mp3" {
-            Mp3Art(side: side, radius: 10)
+            Mp3Art(side: side, radius: 6)
         } else {
-            CoverView(url: nil, side: side, radius: 10, round: card.kind == "artist")
+            CoverView(url: nil, side: side, radius: 6, round: card.kind == "artist")
         }
     }
 }
@@ -1304,7 +1304,7 @@ struct CardRow: View {
 struct FlowArt: View {
     @Environment(Player.self) private var player
     var side: CGFloat = 64
-    var radius: CGFloat = 10
+    var radius: CGFloat = 6
 
     var body: some View {
         if let url = player.flowCover {

@@ -23,7 +23,7 @@ struct RecentListensPage: View {
                         ForEach(Array(listens.enumerated()), id: \.offset) { i, l in
                             if i > 0 { Divider().padding(.leading, 70) }
                             HStack(spacing: 12) {
-                                CoverView(url: l.coverUrl, side: 44, radius: 8)
+                                CoverView(url: l.coverUrl, side: 44, radius: 5)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(l.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                                     Text(l.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)

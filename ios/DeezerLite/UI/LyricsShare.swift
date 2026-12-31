@@ -169,7 +169,7 @@ struct LyricsCard: View {
                         }
                     }
                     .frame(width: 58, height: 58)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .shadow(color: .black.opacity(0.4), radius: 8, y: 4)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(track.title).font(.system(size: 17, weight: .bold)).lineLimit(1)

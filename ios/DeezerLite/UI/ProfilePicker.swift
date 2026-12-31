@@ -8,7 +8,7 @@ struct ProfilePicker: View {
     var body: some View {
         NavigationStack {
             ScrollView { ProfileGrid().padding(24) }
-                .sheetBackground(Theme.accent, strength: 0.3)
+                .sheetBackground()
                 .navigationTitle(tr("Qui écoute ?"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -23,7 +23,7 @@ struct ProfilePicker: View {
 struct ProfilePage: View {
     var body: some View {
         ScrollView { ProfileGrid().padding(24) }
-            .sheetBackground(Theme.accent, strength: 0.3)
+            .sheetBackground()
             .navigationTitle(tr("Changer de profil"))
             .navigationBarTitleDisplayMode(.inline)
     }
