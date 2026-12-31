@@ -3611,7 +3611,7 @@ struct CreditsView: View {
 
     private func load() async {
         loaded = false
-        credits = await player.credits(track.id)
+        credits = await player.credits(track)
         loaded = true
     }
 

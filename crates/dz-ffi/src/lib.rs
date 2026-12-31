@@ -1788,11 +1788,17 @@ impl Core {
         Ok(found.map(|c| self.detail(c)))
     }
 
-    /// Crédits du titre selon Deezer (artistes, composition, paroles, production…).
-    pub async fn credits(&self, id: i64) -> Result<Credits, CoreError> {
+    /// Crédits du titre selon Deezer (artistes, composition, paroles, production…). Le label n'est donné qu'avec l'album, demandé en
+    /// même temps ; sans lui, les crédits s'affichent quand même. Avant, il n'apparaissait jamais.
+    pub async fn credits(&self, id: i64, album_id: u64) -> Result<Credits, CoreError> {
         let api = self.api.clone();
-        let v: serde_json::Value = self.run(async move { api.gw("song.getData", &serde_json::json!({ "sng_id": id.to_string() })).await }).await??;
-        Ok(parse_credits(&v))
+        let (v, a) = self.run(async move {
+            let (song, sheet) = (serde_json::json!({ "sng_id": id.to_string() }), serde_json::json!({ "alb_id": album_id.to_string() }));
+            tokio::join!(api.gw::<serde_json::Value>("song.getData", &song), api.gw::<serde_json::Value>("album.getData", &sheet))
+        }).await?;
+        let mut credits = parse_credits(&v?);
+        credits.label = credits.label.or_else(|| parse_credits(&a.ok()?).label);
+        Ok(credits)
     }
 
     /// `reload` : recharger tout de suite le titre en cours (choix de l'utilisateur) ; sinon, à partir du titre suivant.
@@ -2840,19 +2846,26 @@ fn mark_loved(mut list: Vec<Card>, loved: u64) -> Vec<Card> {
     list
 }
 
-/// Rôles de `SNG_CONTRIBUTORS`, dans l'ordre d'affichage, avec leur nom en français.
-const CREDIT_ROLES: &[(&str, &str)] = &[
-    ("main_artist", "Artiste"),
-    ("featuring", "Featuring"),
-    ("composer", "Composition"),
-    ("author", "Paroles"),
-    ("lyricist", "Paroles"),
-    ("producer", "Production"),
-    ("mixer", "Mixage"),
-    ("engineer", "Ingénieur du son"),
-    ("mastering_engineer", "Mastering"),
-    ("arranger", "Arrangement"),
-    ("musicpublisher", "Édition"),
+/// Rôles de `SNG_CONTRIBUTORS`, dans l'ordre d'affichage : nom en français, puis les clés de Deezer (sans espace ni « _ », voir
+/// `parse_credits`). Relevées sur de vrais titres : avant, « masteringengineer » s'affichait tel quel.
+const CREDIT_ROLES: &[(&str, &[&str])] = &[
+    ("Artiste", &["mainartist", "artist"]),
+    ("Featuring", &["featuring"]),
+    ("Composition", &["composer"]),
+    ("Paroles", &["author", "lyricist"]),
+    ("Production", &["producer", "coproducer", "studioproducer", "additionalproducer", "assistantproducer"]),
+    ("Production exécutive", &["executiveproducer"]),
+    ("Beatmaker", &["beatmaker"]),
+    ("Voix", &["vocalist", "additionalvocalist", "bassvocalist"]),
+    ("Chœurs", &["backgroundvocalist"]),
+    ("Direction d'orchestre", &["conductor"]),
+    ("Orchestre", &["orchestra", "orchestramember"]),
+    ("Programmation", &["programmer", "drumprogrammer", "keyboardsprogrammer"]),
+    ("Arrangement", &["arranger", "coarranger", "rhythmarranger", "vocalarranger", "workarranger"]),
+    ("Mixage", &["mixer", "mixingengineer", "mixingsecondengineer", "additionalmixingengineer"]),
+    ("Ingénieur du son", &["engineer", "recordingengineer", "recordingsecondengineer", "assistantengineer", "balanceengineer", "digitaleditingengineer"]),
+    ("Mastering", &["masteringengineer"]),
+    ("Édition", &["musicpublisher"]),
 ];
 
 fn parse_credits(v: &serde_json::Value) -> Credits {
@@ -2878,14 +2891,15 @@ fn parse_credits(v: &serde_json::Value) -> Credits {
         }
     };
     if let Some(map) = v.get("SNG_CONTRIBUTORS").and_then(|c| c.as_object()) {
-        for (key, label) in CREDIT_ROLES {
-            if let Some(list) = map.get(*key) {
+        let plain = |key: &str| key.replace(['_', ' '], "");
+        for (label, keys) in CREDIT_ROLES {
+            for (_, list) in map.iter().filter(|(key, _)| keys.contains(&plain(key).as_str())) {
                 push(label, names(list));
             }
         }
         // Rôles que l'on ne connaît pas : affichés tels quels, après les autres.
         for (key, list) in map {
-            if !CREDIT_ROLES.iter().any(|(k, _)| k == key) {
+            if !CREDIT_ROLES.iter().any(|(_, keys)| keys.contains(&plain(key).as_str())) {
                 let mut label = key.replace('_', " ");
                 if let Some(first) = label.get(0..1) {
                     label = first.to_uppercase() + &label[1..];
@@ -2898,7 +2912,8 @@ fn parse_credits(v: &serde_json::Value) -> Credits {
     Credits {
         roles,
         label: text("LABEL_NAME"),
-        release_date: text("PHYSICAL_RELEASE_DATE").or_else(|| text("DIGITAL_RELEASE_DATE")),
+        // « 0000-00-00 » : date inconnue, elle s'affichait telle quelle.
+        release_date: ["PHYSICAL_RELEASE_DATE", "DIGITAL_RELEASE_DATE"].into_iter().filter_map(text).find(|d| !d.starts_with("0000")),
     }
 }
 
@@ -3058,17 +3073,22 @@ mod tests {
                 "main_artist": ["Artiste"],
                 "author": ["Auteur"],
                 "lyricist": ["Auteur", "Autre"],
+                "artist": ["Artiste"],
+                "mixingengineer": ["Mix A"],
+                "mixing_second_engineer": ["Mix B"],
                 "vocal_coach": [" Coach "],
                 "composer": []
             },
             "LABEL_NAME": "Label",
-            "PHYSICAL_RELEASE_DATE": "2024-01-02"
+            "PHYSICAL_RELEASE_DATE": "0000-00-00",
+            "DIGITAL_RELEASE_DATE": "2024-01-02"
         });
         let c = parse_credits(&v);
         let roles: Vec<_> = c.roles.iter().map(|r| r.role.as_str()).collect();
-        assert_eq!(roles, ["Artiste", "Paroles", "Production", "Vocal coach"]);
+        assert_eq!(roles, ["Artiste", "Paroles", "Production", "Mixage", "Vocal coach"]);
         assert_eq!(c.roles[1].names, ["Auteur", "Autre"]);
-        assert_eq!(c.roles[3].names, ["Coach"]);
+        assert_eq!((c.roles[0].names.len(), c.roles[3].names.len()), (1, 2));
+        assert_eq!(c.roles[4].names, ["Coach"]);
         assert_eq!(c.label.as_deref(), Some("Label"));
         assert_eq!(c.release_date.as_deref(), Some("2024-01-02"));
     }

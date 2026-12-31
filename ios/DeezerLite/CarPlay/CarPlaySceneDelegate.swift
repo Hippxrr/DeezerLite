@@ -212,7 +212,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private func cardItem(_ card: Card) -> CPListItem? {
         guard let route = Route(card) else { return nil }
         let title = card.kind == "loved" ? player.lovedTitle : card.title
-        let item = CPListItem(text: title, detailText: card.subtitle.isEmpty ? nil : card.subtitle, image: placeholder)
+        let item = CPListItem(text: title, detailText: card.subtitle.isEmpty ? nil : trCard(card.subtitle), image: placeholder)
         setCover(item, player.coverURL(card))
         item.accessoryType = .disclosureIndicator
         item.handler = { [weak self] _, done in

@@ -1056,9 +1056,9 @@ final class Player {
     /// Titre dont les crédits sont affichés (feuille ouverte par-dessus l'app).
     var creditsTrack: Track?
 
-    func credits(_ id: Int64) async -> Credits? {
+    func credits(_ track: Track) async -> Credits? {
         guard let core else { return nil }
-        return try? await core.credits(id: id)
+        return try? await core.credits(id: track.id, albumId: track.albumId)
     }
 
     /// Titres aimés affichés sur l'accueil (sinon ils sont dans la bibliothèque).

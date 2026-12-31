@@ -297,14 +297,14 @@ struct Mp3EditView: View {
     }
 }
 
-/// Image de la page MP3 (Bibliothèque) : une note de musique sur un dégradé.
+/// Image de la page MP3 (Bibliothèque) : une note de musique sur un fond uni et sombre.
 struct Mp3Art: View {
     var side: CGFloat
     var radius: CGFloat
 
     var body: some View {
         RoundedRectangle(cornerRadius: radius, style: .continuous)
-            .fill(LinearGradient(colors: [Color(red: 0.23, green: 0.62, blue: 1), Theme.accent], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .fill(Color(red: 0.15, green: 0.15, blue: 0.18))
             .frame(width: side, height: side)
             .overlay {
                 Image(systemName: "music.note").font(.system(size: side * 0.4, weight: .semibold)).foregroundStyle(.white)
