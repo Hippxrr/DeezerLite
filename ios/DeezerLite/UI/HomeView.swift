@@ -35,7 +35,8 @@ struct HomeView: View {
                         }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                // `minWidth: 0` : une grille mesurée trop large n'élargit pas la page, qui se remesure aussitôt à la bonne taille.
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16)
                 .animation(.snappy(duration: 0.3), value: items.map(\.id))
                 if !player.homeWanted {

@@ -1117,6 +1117,10 @@ struct SkeletonShelf: View {
             }
             .padding(.horizontal, 16)
         }
+        // Coupée au bord de l'écran. Avant, ses trois cases (504 points) élargissaient la page : au lancement, la grille de
+        // l'accueil se mesurait à cette largeur et paraissait zoomée une demi-seconde.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .clipped()
     }
 }
 
