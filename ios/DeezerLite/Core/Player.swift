@@ -3267,7 +3267,11 @@ final class Player {
         needWholeQueue()
         if let last = pendingRestore ?? unsentSession {
             // `shownIndex` : le titre déjà visé par un premier appui, si la reprise est en route.
-            if queue.indices.contains(shownIndex + delta) { restoreLastSession(last, index: shownIndex + delta, position: 0) }
+            if queue.indices.contains(shownIndex + delta) {
+                restoreLastSession(last, index: shownIndex + delta, position: 0)
+            } else if delta > 0, repeatMode == .all {
+                restoreLastSession(last, index: 0, position: 0) // file répétée : retour au premier (avant, rien ne se passait)
+            }
             return
         }
         let target = (skipTarget ?? awaitedIndex ?? queueIndex) + delta
@@ -3341,6 +3345,11 @@ final class Player {
         if pendingRestore != nil {
             pendingRestore?.positionMs = ms
             pendingRestore?.save(wait: false)
+            // Profil changé depuis la dernière écriture : la file entière aussi. Avant, il n'en avait que le morceau de `save`.
+            if !restoreIsPartial, queueProfile != Self.savedProfile {
+                queueProfile = Self.savedProfile
+                LastSession.saveQueue(queue)
+            }
         } else if loading, restoreRequest == playRequests, var last = unsentSession {
             last.index = shownIndex
             last.positionMs = ms

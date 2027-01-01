@@ -127,6 +127,17 @@ struct LastSession: Codable {
 
     private static func queueFile(_ key: String) -> URL { queueFolder.appendingPathComponent(key + ".json") }
 
+    /// Dernière écoute rangée chez un profil (voir `ProfileData.key`) : sa file entière la suit. Avant, elle restait sous l'ancien
+    /// nom, et la reprise s'arrêtait au bout du morceau.
+    static func moveQueue(from old: String, to new: String) {
+        writer.sync {
+            let files = FileManager.default, source = queueFile(old), target = queueFile(new)
+            guard files.fileExists(atPath: source.path) else { return }
+            try? files.removeItem(at: target)
+            try? files.moveItem(at: source, to: target)
+        }
+    }
+
     static func clear() {
         let key = key
         // Après les écritures en attente : une dernière écoute déjà effacée (déconnexion) n'est jamais réécrite.

@@ -13,6 +13,7 @@ enum ProfileData {
         let key = "\(base).\(id)"
         // Données d'avant cette séparation : elles vont au profil ouvert à ce moment-là (celui qui s'en servait).
         if defaults.object(forKey: key) == nil, let old = defaults.object(forKey: base) {
+            if base == "lastSession" { LastSession.moveQueue(from: base, to: key) }
             defaults.set(old, forKey: key)
             defaults.removeObject(forKey: base)
         }
