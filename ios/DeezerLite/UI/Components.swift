@@ -1070,7 +1070,7 @@ struct ShelfRow: View {
             header
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(cards.indices, id: \.self) { i in CardView(card: cards[i], onOpen: onOpen) }
+                    ForEach(ShelfSlot.slots(cards)) { slot in CardView(card: cards[slot.index], onOpen: onOpen) }
                 }
                 .padding(.horizontal, 16)
                 .scrollTargetLayout()

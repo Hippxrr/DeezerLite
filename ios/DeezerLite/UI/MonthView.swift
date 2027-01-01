@@ -22,6 +22,8 @@ struct MonthView: View {
     /// Image du mois prête à partager.
     @State private var shared: SharedImage?
     @State private var preparing = false
+    /// Artistes du mois après le cinquième affichés (« Voir plus »).
+    @State private var moreArtists = false
 
     private struct SharedImage: Identifiable {
         let id = UUID()
@@ -177,18 +179,30 @@ struct MonthView: View {
 
         if !s.topArtists.isEmpty {
             StatSection(tr("Tes artistes du mois")) {
+                VStack(alignment: .leading, spacing: 14) {
+                    artistRow(s.topArtists, from: 0, to: min(5, s.topArtists.count))
+                    if s.topArtists.count > 5 {
+                        // Sur une deuxième rangée : ajoutés au bout de la première, ils arriveraient hors de l'écran.
+                        if moreArtists { artistRow(s.topArtists, from: 5, to: s.topArtists.count) }
+                        Button(moreArtists ? tr("Voir moins") : tr("Voir plus")) {
+                            withAnimation(.snappy(duration: 0.3)) { moreArtists.toggle() }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                    }
+                }
+            }
+        }
+
+        if let fan = s.fan {
+            StatSection(tr("Ton rang de fan")) { fanCard(fan) }
+        }
+
+        if !s.newArtists.isEmpty {
+            StatSection(tr("Tes découvertes du mois")) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 14) {
-                        ForEach(Array(s.topArtists.enumerated()), id: \.element.id) { i, a in
-                            Button { openRoute(.detail(kind: "artist", id: a.id, title: a.name)) } label: {
-                                VStack(spacing: 6) {
-                                    CoverView(url: a.pictureUrl, side: 96, round: true)
-                                    Text("\(i + 1). \(a.name)").font(.subheadline.weight(.semibold)).lineLimit(1)
-                                    Text(Self.duration(a.minutes)).font(.caption).foregroundStyle(.secondary)
-                                }
-                                .frame(width: 104)
-                            }
-                            .buttonStyle(.pressable)
+                        ForEach(s.newArtists, id: \.id) { a in
+                            artist(a.id, a.name, a.pictureUrl, title: a.name, note: "\(Self.day(a.date)) · \(Self.duration(a.minutes))")
                         }
                     }
                 }
@@ -261,6 +275,56 @@ struct MonthView: View {
 
         Text(tr("Statistiques officielles de Deezer (My Deezer Month), mises à jour par Deezer."))
             .font(.caption).foregroundStyle(.tertiary)
+    }
+
+    private func artistRow(_ list: [StatArtist], from: Int, to: Int) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 14) {
+                ForEach(from..<to, id: \.self) { i in
+                    artist(list[i].id, list[i].name, list[i].pictureUrl, title: "\(i + 1). \(list[i].name)", note: Self.duration(list[i].minutes))
+                }
+            }
+        }
+    }
+
+    private func artist(_ id: UInt64, _ name: String, _ picture: String?, title: String, note: String) -> some View {
+        Button { openRoute(.detail(kind: "artist", id: id, title: name)) } label: {
+            VStack(spacing: 6) {
+                CoverView(url: picture, side: 96, round: true)
+                Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .frame(width: 104)
+        }
+        .buttonStyle(.pressable)
+    }
+
+    private func fanCard(_ fan: StatFan) -> some View {
+        Button { openRoute(.detail(kind: "artist", id: fan.id, title: fan.name)) } label: {
+            HStack(spacing: 14) {
+                CoverView(url: fan.pictureUrl, side: 56, round: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(fan.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(tr("N° %@ sur %@ fans", number(fan.rank), number(fan.fans))).font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(14)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.pressable)
+    }
+
+    /// « 2026-10-01 » → « 1 oct. », dans la langue de l'app.
+    private static func day(_ iso: String) -> String {
+        let parts = iso.split(separator: "-").compactMap { Int($0) }
+        let calendar = Calendar(identifier: .gregorian)
+        guard parts.count == 3, let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) else { return iso }
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.locale = LanguageStore.shared.locale
+        formatter.setLocalizedDateFormatFromTemplate("dMMM")
+        return formatter.string(from: date)
     }
 
     private func listenNote(_ s: MonthStats) -> String? {

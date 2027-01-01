@@ -130,6 +130,9 @@ pub struct MonthStats {
     pub top_artists: Vec<StatArtist>,
     pub top_tracks: Vec<StatTrack>,
     pub top_genres: Vec<StatGenre>,
+    /// Artistes écoutés pour la première fois ce mois-là (souvent aucun).
+    pub new_artists: Vec<StatNewArtist>,
+    pub fan: Option<StatFan>,
     /// « morning », « afternoon », « evening » ou « night ».
     pub period: Option<String>,
     /// Mois disponibles, du plus récent au plus ancien.
@@ -222,6 +225,26 @@ pub struct StatTrack {
     pub cover_url: Option<String>,
     pub streams: u32,
     pub minutes: u32,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct StatNewArtist {
+    pub id: u64,
+    pub name: String,
+    pub picture_url: Option<String>,
+    pub minutes: u32,
+    /// Jour de la découverte, « 2026-10-01 ».
+    pub date: String,
+}
+
+/// Place parmi les fans de l'artiste le plus écouté du mois.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct StatFan {
+    pub id: u64,
+    pub name: String,
+    pub picture_url: Option<String>,
+    pub rank: u32,
+    pub fans: u32,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -445,6 +468,12 @@ impl From<dz_api::MonthStats> for MonthStats {
                 .map(|t| StatTrack { id: t.id, title: t.title, artist: t.artist, album_id: t.album_id, cover_url: t.cover_url, streams: t.streams, minutes: t.minutes })
                 .collect(),
             top_genres: s.top_genres.into_iter().map(|g| StatGenre { name: g.name, minutes: g.minutes }).collect(),
+            new_artists: s
+                .new_artists
+                .into_iter()
+                .map(|a| StatNewArtist { id: a.id, name: a.name, picture_url: a.picture_url, minutes: a.minutes, date: a.date })
+                .collect(),
+            fan: s.fan.map(|f| StatFan { id: f.id, name: f.name, picture_url: f.picture_url, rank: f.rank, fans: f.fans }),
             period: s.period,
             months: s.months.into_iter().map(|(year, month)| StatMonth { year, month }).collect(),
         }

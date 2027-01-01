@@ -30,7 +30,7 @@ pub use flow::{FlowStyle, FlowStyles, Refused, RefusedList};
 /// Pour les crates qui lisent ou écrivent du JSON sans en dépendre elles-mêmes.
 pub use serde_json;
 mod stats;
-pub use stats::{MonthStats, RecentListen, StatArtist, StatGenre, StatTrack, YearFigure, YearItem, YearStats, YearTopArtist};
+pub use stats::{MonthStats, RecentListen, StatArtist, StatFan, StatGenre, StatNewArtist, StatTrack, YearFigure, YearItem, YearStats, YearTopArtist};
 pub use genius::LyricsQuery;
 pub use catalog::{drain_notes, Card, Collection, LyricLine, Lyrics, PageView, SearchResults, Section};
 

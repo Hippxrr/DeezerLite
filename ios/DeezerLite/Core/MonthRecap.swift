@@ -15,8 +15,14 @@ final class MonthRecap {
     private(set) var opened = 0
     @ObservationIgnored private var asking = false
 
-    /// Nom du mois, dans la langue de l'app.
-    static func name(_ code: Int) -> String { MonthView.monthName(UInt32(code % 100)) }
+    /// « Ton mois de décembre », dans la langue de l'app.
+    static func title(_ code: Int) -> String {
+        let month = max(1, min(12, code % 100))
+        let formatter = DateFormatter()
+        formatter.locale = LanguageStore.shared.locale
+        let name = formatter.standaloneMonthSymbols[month - 1]
+        return [4, 8, 10].contains(month) ? tr("Ton mois d'%@", name) : tr("Ton mois de %@", name) // avril, août, octobre
+    }
 
     /// App à l'écran, profil chargé : la bulle d'un récap déjà trouvé, sinon la question à Deezer si c'est le moment.
     func refresh(_ player: Player) async {
@@ -54,12 +60,13 @@ final class MonthRecap {
         if let ready, code >= ready { self.ready = nil }
     }
 
-    /// Appui sur la bulle : la page Stats sur ce mois.
+    /// Appui sur la bulle : la page Stats sur ce mois, dans l'onglet affiché. Avant, dans la Bibliothèque : l'onglet et la page
+    /// changeaient au même instant, la page se perdait et on restait sur la Bibliothèque.
     func open(_ player: Player) {
         if let ready { seen(ready) }
         opened += 1
         UserDefaults.standard.set("month", forKey: "statsPeriod")
-        player.openLibrarySection = .stats
+        player.requestedSection = .stats
     }
 }
 
@@ -68,37 +75,26 @@ final class MonthRecap {
 struct RecapBubble: View {
     @Environment(Player.self) private var player
     @AppStorage(MonthRecap.autoKey) private var on = true
-    /// L'icône rebondit à chaque fois que la bulle arrive à l'écran.
-    @State private var hops = 0
 
     var body: some View {
         let month = on ? MonthRecap.shared.ready : nil
         ZStack {
             if let month {
                 Button { MonthRecap.shared.open(player) } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "chart.bar.fill")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(Theme.onAccent)
-                            .symbolEffect(.bounce, value: hops)
-                            .frame(width: 34, height: 34)
-                            .background(Theme.accent, in: Circle())
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(tr("%@, c'est bouclé !", MonthRecap.name(month))).font(.subheadline.weight(.bold))
-                            Text(tr("Viens voir ce que tu as le plus écouté")).font(.caption).foregroundStyle(.secondary)
-                        }
-                        .lineLimit(1)
+                    // Une ligne. Avant, un graphique dans un rond de couleur et deux lignes de texte.
+                    HStack(spacing: 9) {
+                        Image(systemName: "calendar").font(.system(size: 17, weight: .medium)).foregroundStyle(Theme.accent)
+                        Text(MonthRecap.title(month)).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     }
-                    .padding(.leading, 10)
-                    .padding(.trailing, 16)
-                    .padding(.vertical, 9)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 11)
                     .padding(.top, ArrowBubble.arrow)
                     .surface(ArrowBubble(), material: true)
                     .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
                 }
                 .buttonStyle(.pressable)
                 .padding(.top, 1) // la pointe touche presque la photo
-                .onAppear { hops += 1 }
                 .transition(.scale(scale: 0.4, anchor: .topTrailing).combined(with: .opacity))
             }
         }
@@ -119,6 +115,6 @@ private struct ArrowBubble: Shape {
         tip.addQuadCurve(to: CGPoint(x: x + 2, y: rect.minY + 2), control: CGPoint(x: x, y: rect.minY))
         tip.addLine(to: CGPoint(x: x + 11, y: box.minY + 3))
         tip.closeSubpath()
-        return Path(roundedRect: box, cornerRadius: 18, style: .continuous).union(tip)
+        return Path(roundedRect: box, cornerRadius: 14, style: .continuous).union(tip)
     }
 }

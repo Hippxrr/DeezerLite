@@ -4,7 +4,7 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::{DeezerClient, Result};
+use crate::{cover::pipe_data, DeezerClient, Result};
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct StatArtist {
@@ -31,6 +31,27 @@ pub struct StatGenre {
     pub minutes: u32,
 }
 
+/// Artiste écouté pour la première fois ce mois-là.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct StatNewArtist {
+    pub id: u64,
+    pub name: String,
+    pub picture_url: Option<String>,
+    pub minutes: u32,
+    /// Jour de la découverte, « 2026-10-01 ».
+    pub date: String,
+}
+
+/// Place parmi les fans de l'artiste le plus écouté du mois.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct StatFan {
+    pub id: u64,
+    pub name: String,
+    pub picture_url: Option<String>,
+    pub rank: u32,
+    pub fans: u32,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct MonthStats {
     pub year: u32,
@@ -47,6 +68,10 @@ pub struct MonthStats {
     pub top_artists: Vec<StatArtist>,
     pub top_tracks: Vec<StatTrack>,
     pub top_genres: Vec<StatGenre>,
+    /// Souvent vide : Deezer n'en annonce pas tous les mois.
+    pub new_artists: Vec<StatNewArtist>,
+    /// Absent des premiers récaps (avant l'été 2025).
+    pub fan: Option<StatFan>,
     /// Moment où tu écoutes le plus (« morning », « afternoon », « evening », « night »).
     pub period: Option<String>,
     /// Mois disponibles (année, mois), du plus récent au plus ancien : pour passer de l'un à l'autre.
@@ -54,8 +79,10 @@ pub struct MonthStats {
 }
 
 const MONTH_STATS: &str = "fragment S on PrivateUserMonthlyUsageStatistics { year month nbStreams listenedMinutes globalAverageListenedMinutes listenedMinutesPreviousMonth nbStreamedArtists nbStreamedTracks nbDiscoveredTracks \
-mostStreamedArtists(first: 5) { listenedMinutes artist { id name picture { urls(pictureRequest: {width: 264, height: 264}) } } } \
+mostStreamedArtists(first: 10) { listenedMinutes artist { id name picture { urls(pictureRequest: {width: 264, height: 264}) } } } \
 mostStreamedTracks(first: 10) { nbStreams listenedMinutes track { id title album { id cover { urls(pictureRequest: {width: 264, height: 264}) } } contributors(first: 1) { edges { node { ... on Artist { name } } } } } } \
+discoveredArtists(first: 10) { listenedMinutes discoveryDate artist { id name picture { urls(pictureRequest: {width: 264, height: 264}) } } } \
+fandom { rankInFanbase totalFans artist { id name picture { urls(pictureRequest: {width: 264, height: 264}) } } } \
 mostStreamedGenres(first: 3) { genre listenedMinutes } mostStreamedPeriods(first: 1) { period listenedMinutes } } \
 query MonthStats($m: Int!, $y: Int!, $last: Boolean!) { me { usageStats { monthsPreviews(first: 24) { month year isMonthAvailable } \
 lastMonth @include(if: $last) { ...S } month(month: $m, year: $y) @skip(if: $last) { ...S } } } }";
@@ -160,8 +187,12 @@ impl DeezerClient {
     /// moins un quart d'heure d'écoute dans le mois).
     pub async fn month_stats(&self, which: Option<(u32, u32)>) -> Result<Option<MonthStats>> {
         let (y, m) = which.unwrap_or((0, 0));
-        let data = self.pipe("MonthStats", MONTH_STATS, json!({ "m": m, "y": y, "last": which.is_none() })).await?;
-        Ok(parse_month_stats(&data))
+        let r = self.pipe_reply("MonthStats", MONTH_STATS, json!({ "m": m, "y": y, "last": which.is_none() }), None).await?;
+        // Une seule stat refusée par Deezer (découvertes, fans…) : le reste du mois est là, il est affiché.
+        if let Some(s) = r.get("data").and_then(parse_month_stats) {
+            return Ok(Some(s));
+        }
+        Ok(parse_month_stats(&pipe_data(&r)?))
     }
 
     /// Dernier mois dont le récap est prêt (année, mois). `None` : aucun.
@@ -364,6 +395,25 @@ fn parse_month_stats(data: &Value) -> Option<MonthStats> {
             })
         })
         .collect();
+    let new_artists = list("discoveredArtists")
+        .iter()
+        .filter_map(|e| {
+            let a = e.get("artist")?;
+            Some(StatNewArtist {
+                id: id(a)?,
+                name: a.get("name")?.as_str()?.to_owned(),
+                picture_url: url(a.get("picture")),
+                minutes: n(e, "listenedMinutes"),
+                date: e.get("discoveryDate")?.as_str()?.get(..10)?.to_owned(),
+            })
+        })
+        .collect();
+    let fan = list("fandom").iter().find_map(|e| {
+        let a = e.get("artist")?;
+        let (rank, fans) = (n(e, "rankInFanbase"), n(e, "totalFans"));
+        (rank > 0 && fans >= rank).then_some(())?;
+        Some(StatFan { id: id(a)?, name: a.get("name")?.as_str()?.to_owned(), picture_url: url(a.get("picture")), rank, fans })
+    });
     let top_tracks = list("mostStreamedTracks")
         .iter()
         .filter_map(|e| {
@@ -407,6 +457,8 @@ fn parse_month_stats(data: &Value) -> Option<MonthStats> {
         top_artists,
         top_tracks,
         top_genres,
+        new_artists,
+        fan,
         period: s.pointer("/mostStreamedPeriods/0/period").and_then(Value::as_str).map(str::to_owned),
         months,
     })
@@ -453,6 +505,9 @@ mod tests {
                 "mostStreamedTracks": [ { "nbStreams": 10, "listenedMinutes": 40, "track": { "id": "3135556", "title": "Harder",
                     "album": { "id": "77", "cover": { "urls": ["https://c/1.jpg"] } }, "contributors": { "edges": [ { "node": { "name": "Daft Punk" } } ] } } } ],
                 "mostStreamedGenres": [ { "genre": "Electro", "listenedMinutes": 900 } ],
+                "discoveredArtists": [ { "listenedMinutes": 30, "discoveryDate": "2026-10-09T00:00:00.000Z",
+                    "artist": { "id": "28", "name": "Justice", "picture": { "urls": [] } } }, null ],
+                "fandom": [ { "rankInFanbase": 12, "totalFans": 3000, "artist": { "id": "27", "name": "Daft Punk", "picture": null } } ],
                 "mostStreamedPeriods": [ { "period": "afternoon", "listenedMinutes": 300 } ]
             }
         } } });
@@ -462,6 +517,14 @@ mod tests {
         assert_eq!((s.top_tracks[0].id, s.top_tracks[0].artist.as_str(), s.top_tracks[0].album_id), (3135556, "Daft Punk", 77));
         assert_eq!(s.top_genres[0].name, "Electro");
         assert_eq!(s.period.as_deref(), Some("afternoon"));
+        assert_eq!(s.new_artists, vec![StatNewArtist { id: 28, name: "Justice".into(), picture_url: None, minutes: 30, date: "2026-10-09".into() }]);
+        assert_eq!(s.fan, Some(StatFan { id: 27, name: "Daft Punk".into(), picture_url: None, rank: 12, fans: 3000 }));
+        // Vieux mois : Deezer répond `null` pour les deux.
+        let mut old = v.clone();
+        let month = &mut old["me"]["usageStats"]["lastMonth"];
+        (month["discoveredArtists"], month["fandom"]) = (Value::Null, Value::Null);
+        let old = parse_month_stats(&old).unwrap();
+        assert!(old.new_artists.is_empty() && old.fan.is_none() && old.minutes == 1200);
         assert_eq!(s.months, vec![(2026, 10), (2026, 9)]);
         // Historique : titre, artiste, pochette et heure d'écoute.
         let h = json!({ "TAB": { "history": { "data": [

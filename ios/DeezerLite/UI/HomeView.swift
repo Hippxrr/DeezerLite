@@ -222,7 +222,7 @@ private struct TrackMixShelf: View {
                 }
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHGrid(rows: Array(repeating: GridItem(.fixed(64), spacing: 10), count: min(3, cards.count)), spacing: 12) {
-                    ForEach(cards.indices, id: \.self) { i in row(cards[i]) }
+                    ForEach(ShelfSlot.slots(cards)) { slot in row(cards[slot.index]) }
                 }
                 .padding(.horizontal, 16)
                 .scrollTargetLayout()
@@ -261,14 +261,24 @@ private struct TrackMixShelf: View {
 }
 
 /// Rangée de l'accueil : son type et son titre (numérotés s'ils se répètent), et sa place dans la liste.
-private struct ShelfSlot: Identifiable {
+struct ShelfSlot: Identifiable {
     let id: String
     let index: Int
 
     static func slots(_ shelves: [Shelf]) -> [ShelfSlot] {
+        slots(keys: shelves.map { "\($0.kind)|\($0.title)" })
+    }
+
+    /// Cartes d'une rangée. Avant, repérées par leur rang : un titre écouté décalait « Écouté récemment », et chaque case
+    /// rechargeait la pochette de sa voisine.
+    static func slots(_ cards: [Card]) -> [ShelfSlot] {
+        slots(keys: cards.map { "\($0.kind)|\($0.id)|\($0.key)" })
+    }
+
+    private static func slots(keys: [String]) -> [ShelfSlot] {
         var seen: [String: Int] = [:]
-        return shelves.indices.map { i in
-            let key = "\(shelves[i].kind)|\(shelves[i].title)"
+        return keys.indices.map { i in
+            let key = keys[i]
             seen[key, default: 0] += 1
             return ShelfSlot(id: "\(key)|\(seen[key] ?? 0)", index: i)
         }

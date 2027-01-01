@@ -148,7 +148,7 @@ final class Player {
     private(set) var shownIndex = 0
     /// Page demandée hors d'un onglet (depuis le lecteur plein écran) : l'onglet actif l'ouvre.
     var requestedRoute: Route?
-    /// Page de la Bibliothèque demandée hors d'elle (Réglages › Téléchargements, bulle du récap) : ouverte dans la
+    /// Page de la Bibliothèque demandée hors d'elle (Réglages › Téléchargements) : ouverte dans la
     /// Bibliothèque (voir `MainTabs`).
     var openLibrarySection: LibrarySection?
     /// Section de la Bibliothèque à ouvrir dans l'onglet affiché (voir `TabStack`).

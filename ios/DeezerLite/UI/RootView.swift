@@ -388,8 +388,7 @@ struct MainTabs: View {
     }
     #endif
 
-    /// Réglages › Téléchargements ou bulle du récap : la Bibliothèque, puis cette page une fois la feuille des Réglages fermée
-    /// (`settingsOpen`). Avant, toujours 400 ms après : depuis la bulle, la Bibliothèque se montrait pour rien.
+    /// Réglages › Téléchargements : la Bibliothèque, puis cette page une fois la feuille des Réglages fermée (`settingsOpen`).
     private func showLibraryPage() {
         guard let section = player.openLibrarySection else { return }
         tab = 2
