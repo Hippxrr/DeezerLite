@@ -2,7 +2,7 @@
 # l'ordre d'envoi. Le premier est une carte (version, build, durée ; titre cliquable vers le run) :
 # (build d'une release : carte bleue)
 # ok : IPA prête, jointe en bas de la carte ; big : IPA trop lourde pour Discord, lien de téléchargement à la place ;
-# nomac : build jamais démarré, faute de Mac libre chez GitHub ;
+# nomac : build jamais démarré, faute de Mac libre chez GitHub, même relancé (voir relance.yml) ;
 # failed : étape qui a échoué, puis toutes les erreurs en blocs de code, à copier d'un appui long (« Copier le texte » :
 # le texte d'une carte, lui, ne se copie pas).
 # La carte est un seul bloc (composants de Discord, envoyés avec `?with_components=true`) : l'IPA y est en bas, dans le
@@ -105,7 +105,7 @@ elif kind == "big":
     args = (*ready, f"Trop lourde pour Discord ({size}) : [la télécharger sur GitHub]({run}).")
     first = card(*args)
 elif kind == "nomac":
-    args = ("Build non démarré", RED, "GitHub n'avait pas de Mac libre : le code n'est pas en cause.\n"
+    args = ("Build non démarré", RED, f"Aucun Mac libre chez GitHub (essai {env['GITHUB_RUN_ATTEMPT']}) : le code n'est pas en cause.\n"
             f"[Relancer le build]({run}) : **Re-run jobs** › **Re-run failed jobs**.")
     first = card(*args)
 else:

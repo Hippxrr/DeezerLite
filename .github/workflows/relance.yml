@@ -1,0 +1,39 @@
+# Relance un build iPhone jamais démarré, faute de Mac libre chez GitHub. Lancé par le job `pas-de-mac` d'ios.yml : un build ne
+# peut pas se relancer lui-même, il doit d'abord être fini.
+name: Relance du build iPhone
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Numéro du run à relancer
+        required: true
+permissions:
+  actions: write
+jobs:
+  relance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ inputs.run }}
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+    steps:
+      - name: Relance
+        run: |
+          [[ "$RUN" =~ ^[0-9]+$ ]]
+          for _ in {1..30}; do
+            read -r state branch < <(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq '"\(.status) \(.head_branch)"')
+            [ "$state" = completed ] && break
+            sleep 4
+          done
+          # Un push plus récent a son propre build : relancer l'ancien l'arrêterait (voir `concurrency` dans ios.yml).
+          last=$(gh run list --workflow ios.yml --branch "$branch" --limit 1 --json databaseId --jq '.[0].databaseId')
+          if [ "$last" != "$RUN" ]; then echo "Un build plus récent existe ($last)."; exit 0; fi
+          gh run rerun "$RUN"
+
+      - name: Discord (relance impossible)
+        if: failure() && env.DISCORD_WEBHOOK != ''
+        run: |
+          curl -sS -f -o /dev/null "$DISCORD_WEBHOOK" --form-string \
+            "content=Build iPhone non démarré (aucun Mac libre), et la relance automatique a échoué : <https://github.com/$GH_REPO/actions/runs/$RUN>"

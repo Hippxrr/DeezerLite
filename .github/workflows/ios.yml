@@ -176,8 +176,8 @@ jobs:
             sleep 1
           done
 
-  # Build jamais démarré (GitHub n'a pas donné de Mac) : annoncé d'ici, sur une machine Linux. Avant, rien sur Discord :
-  # l'étape « build raté » fait partie du build, qui n'existait pas.
+  # Build jamais démarré (GitHub n'a pas donné de Mac en 15 minutes) : relancé tout seul, 5 fois au plus (voir relance.yml), puis
+  # annoncé sur Discord, d'ici, sur une machine Linux. Avant, il fallait le relancer à la main.
   pas-de-mac:
     needs: ipa
     if: always() && needs.ipa.result != 'success' && needs.ipa.result != 'skipped'
@@ -185,7 +185,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read
+      actions: write # lancer relance.yml
       checks: read
     env:
       DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
@@ -193,8 +193,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Discord (build non démarré)
-        if: env.DISCORD_WEBHOOK != ''
+      - name: Relance
+        id: again
         run: |
           # Aucune étape faite : jamais démarré. Sinon, le build a déjà annoncé lui-même son erreur.
           job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
@@ -204,6 +204,12 @@ jobs:
           why=$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" --jq '.[].message')
           echo "$why"
           if [ -z "$why" ] || grep -qi "cancel" <<< "$why"; then exit 0; fi
+          if [ "$GITHUB_RUN_ATTEMPT" -le 5 ] && gh workflow run relance.yml -f run="$GITHUB_RUN_ID"; then exit 0; fi
+          echo "stop=true" >> "$GITHUB_OUTPUT"
+
+      - name: Discord (build non démarré)
+        if: steps.again.outputs.stop == 'true' && env.DISCORD_WEBHOOK != ''
+        run: |
           python3 scripts/discord.py nomac
           curl -sS -f -o /dev/null -F "payload_json=<build/discord-00.json" "$DISCORD_WEBHOOK?with_components=true" \
             || curl -sS -f -o /dev/null -F "payload_json=<build/secours.json" "$DISCORD_WEBHOOK"
