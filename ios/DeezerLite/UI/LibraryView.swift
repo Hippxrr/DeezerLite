@@ -118,7 +118,7 @@ struct LibraryView: View {
                 RetryNote { await player.loadLibrary(0, force: true) }
             } else {
                 ForEach(0..<6, id: \.self) { _ in
-                    SkeletonRow(side: ItemShape.line.side).padding(.vertical, 5)
+                    SkeletonRow(side: ItemShape.line.side).padding(.vertical, 9)
                 }
             }
         }
@@ -362,7 +362,7 @@ struct LibrarySectionView: View {
                 RetryNote { await player.loadLibrary(list, force: true) }
             } else {
                 ForEach(0..<6, id: \.self) { _ in
-                    SkeletonRow(side: ItemShape.line.side).padding(.vertical, 5)
+                    SkeletonRow(side: ItemShape.line.side).padding(.vertical, 9)
                 }
             }
         }
@@ -1156,15 +1156,15 @@ struct LyricsSourcesView: View {
     }
 }
 
-/// Icône de l'app : violette (par défaut) ou blanche. iOS affiche lui-même une confirmation au changement.
+/// Icône de l'app : violette (par défaut), blanche ou noire. Dessinées par tools/make_icon.py de la version PC (lui donner ce dépôt). iOS affiche lui-même une confirmation au changement.
 private struct AppIconPicker: View {
     @State private var selected = UIApplication.shared.alternateIconName
 
     private let choices: [(name: String?, preview: String, label: String)] = [
         (nil, "IconPreview", tr("Violette")),
         ("AppIcon-White", "IconPreviewWhite", "Blanche"),
-        ("AppIcon-BlackViolet", "IconPreviewBlackViolet", "Noire, cœur violet"),
-        ("AppIcon-BlackWhite", "IconPreviewBlackWhite", "Noire, cœur blanc"),
+        ("AppIcon-BlackViolet", "IconPreviewBlackViolet", "Noire, logo violet"),
+        ("AppIcon-BlackWhite", "IconPreviewBlackWhite", "Noire, logo blanc"),
     ]
 
     var body: some View {

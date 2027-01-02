@@ -379,10 +379,11 @@ struct FallbackArt: View {
 /// `playing` : faux aussi sous le grand lecteur (opaque) : l'animation ne tourne pas pour rien.
 struct PlayingBars: View {
     let playing: Bool
+    var size: CGFloat = 15
 
     var body: some View {
         Image(systemName: "waveform")
-            .font(.system(size: 15, weight: .bold))
+            .font(.system(size: size, weight: .bold))
             .foregroundStyle(Theme.accentText)
             .symbolEffect(.variableColor.iterative, options: .repeating, isActive: playing)
     }
@@ -1189,7 +1190,9 @@ struct ItemRow<Art: View>: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.vertical, 5)
+            .padding(.vertical, 9)
+            // Trait fin sous les textes, comme dans les listes d'iOS. Avant, 10 points entre deux pochettes et rien d'autre : trop collé.
+            .overlay(alignment: .bottom) { Divider().padding(.leading, shape.side + 14) }
             .contentShape(Rectangle())
         case .tile:
             HStack(spacing: 10) {
@@ -1300,8 +1303,11 @@ struct FlowArt: View {
     @Environment(Player.self) private var player
     var side = ItemShape.line.side
     var radius = Theme.cover
-    /// Petite vague quand Flow est en cours (voir `FlowPulse`).
+    /// Vague animée quand Flow est en cours (voir `FlowPulse`).
     var pulse = false
+
+    /// Deux fois celle des listes, à l'arrêt comme en lecture ; moins sur une petite image.
+    private var waveSize: CGFloat { min(30, side * 0.54) }
 
     var body: some View {
         if let url = player.flowCover {
@@ -1310,36 +1316,33 @@ struct FlowArt: View {
                     if pulse, player.isFlow {
                         // Pochette choisie : assombrie, comme celle du titre en cours.
                         RoundedRectangle(cornerRadius: radius, style: .continuous).fill(.black.opacity(0.5))
-                        FlowPulse().environment(\.colorScheme, .dark) // couleur claire du thème, même en mode clair : fond sombre
+                        FlowPulse(size: waveSize).environment(\.colorScheme, .dark) // couleur claire du thème, même en mode clair : fond sombre
                     }
                 }
         } else {
-            Image(systemName: "waveform")
-                .font(.system(size: side * 0.32, weight: .semibold))
-                .foregroundStyle(Theme.accentText)
-                .opacity(pulse && player.isFlow ? 0 : 1) // la petite vague prend sa place
-                .frame(width: side, height: side)
-                .background(Theme.accent.opacity(0.25), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-                .overlay { if pulse { FlowPulse() } }
+            Group {
+                if pulse { FlowPulse(size: waveSize) } else { PlayingBars(playing: false, size: waveSize) }
+            }
+            .frame(width: side, height: side)
+            .background(Theme.accent.opacity(0.25), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
         }
     }
 }
 
-/// Flow en cours : la même petite vague que le titre en cours des listes (voir `PlayingBars`), sur sa pochette de l'accueil. Avant,
-/// sept grosses bulles blanches. Arrêtée hors de l'écran et sous le grand lecteur.
+/// Vague de Flow sur l'accueil : celle du titre en cours des listes (voir `PlayingBars`), animée quand Flow joue. Avant, sept grosses
+/// bulles blanches. Arrêtée hors de l'écran et sous le grand lecteur.
 struct FlowPulse: View {
     @Environment(Player.self) private var player
     @State private var onScreen = false
+    let size: CGFloat
 
     var body: some View {
-        if player.isFlow {
-            PlayingBars(playing: player.isPlaying && onScreen && !player.showFullPlayer)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-                .onAppear { onScreen = true }
-                .onDisappear { onScreen = false }
-                .modifier(ScrollVisibility(visible: $onScreen))
-        }
+        PlayingBars(playing: player.isFlow && player.isPlaying && onScreen && !player.showFullPlayer, size: size)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onAppear { onScreen = true }
+            .onDisappear { onScreen = false }
+            .modifier(ScrollVisibility(visible: $onScreen))
     }
 }
 

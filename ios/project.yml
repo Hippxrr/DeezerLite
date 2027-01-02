@@ -66,7 +66,7 @@ targets:
         DEAD_CODE_STRIPPING: YES
         # Icône : Assets.xcassets/AppIcon (le logo de la version bureau).
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        # Icônes au choix dans les réglages : fond blanc, fond noir (cœur violet ou blanc).
+        # Icônes au choix dans les réglages : fond blanc, fond noir (logo violet ou blanc).
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIcon-White AppIcon-BlackViolet AppIcon-BlackWhite"
         # Droit CarPlay (audio) : accordé par Apple, il doit aussi figurer dans le profil de signature.
         CODE_SIGN_ENTITLEMENTS: DeezerLite/App/DeezerLite.entitlements

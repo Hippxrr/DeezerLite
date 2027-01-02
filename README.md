@@ -1,10 +1,16 @@
-# 🎧 Deezer Lite · iOS
+<div align="center">
+
+<img src="docs/logo.png" width="128" alt="Deezer Lite logo">
+
+# Deezer Lite · iOS
 
 ![Version](https://img.shields.io/badge/version-2.7.1-a238ff)
 ![iOS](https://img.shields.io/badge/iOS-17%2B-black?logo=apple)
 ![Swift](https://img.shields.io/badge/SwiftUI-native-F05138?logo=swift&logoColor=white)
 ![Rust](https://img.shields.io/badge/engine-Rust-B7410E?logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
+
+</div>
 
 A lightweight, native Deezer client for iPhone: a **SwiftUI** interface on top of a **Rust** engine that handles
 networking, the play queue and audio.

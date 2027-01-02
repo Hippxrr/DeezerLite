@@ -15,15 +15,14 @@ private struct WindowStyle: UIViewRepresentable {
 }
 
 /// Au lancement : le logo de l'écran de démarrage d'iOS, repris exactement au même endroit, pendant que les copies du
-/// téléphone sont lues. Puis les barres du cœur se séparent et ondulent comme une onde, se resserrent en une ligne de
-/// points en léger arc et s'effacent, pendant que le fond disparaît sur l'app déjà remplie et immobile. Avant : le cœur se
-/// contractait puis filait vers l'avant en se floutant. Moins d'une seconde, jamais bloqué.
+/// téléphone sont lues. Puis ses lignes s'écartent et filent vers la droite en se raccourcissant, pendant que le
+/// fond disparaît sur l'app déjà remplie et immobile. Moins d'une seconde, jamais bloqué.
 /// « Réduire les animations » : simple fondu.
 private struct LaunchCover: View {
     @Environment(Player.self) private var player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let done: () -> Void
-    /// 0 : le logo tel quel ; 1 : barres séparées qui ondulent ; 2 : ligne de points.
+    /// 0 : le logo tel quel ; 1 : lignes écartées ; 2 : lignes parties vers la droite.
     @State private var phase = 0
     @State private var logoOpacity: Double = 1
     @State private var backgroundOpacity: Double = 1
@@ -33,7 +32,7 @@ private struct LaunchCover: View {
     var body: some View {
         ZStack {
             Color("LaunchBackground").opacity(backgroundOpacity)
-            LaunchBars(phase: phase).opacity(logoOpacity)
+            LaunchLines(phase: phase).opacity(logoOpacity)
         }
         .ignoresSafeArea()
         .opacity(coverOpacity)
@@ -54,9 +53,9 @@ private struct LaunchCover: View {
             }
             // Étapes enchaînées à la vraie fin de chaque animation. Avant, des attentes fixes : l'écran était retiré 80 ms avant
             // la fin du fondu.
-            // 1. Les barres se séparent et ondulent.
+            // 1. Les lignes s'écartent.
             withAnimation(.easeOut(duration: 0.18)) { phase = 1 } completion: {
-                // 2. Elles se resserrent en une ligne de points, qui s'efface ; l'app apparaît derrière.
+                // 2. Elles filent vers la droite ; l'app apparaît derrière.
                 withAnimation(.easeIn(duration: 0.2)) { phase = 2 }
                 withAnimation(.easeOut(duration: 0.15).delay(0.2)) { logoOpacity = 0 }
                 withAnimation(.easeOut(duration: 0.35).delay(0.1)) { backgroundOpacity = 0 } completion: { done() }
@@ -65,41 +64,68 @@ private struct LaunchCover: View {
     }
 }
 
-/// Le logo (120 points, comme l'écran de démarrage d'iOS) redessiné en ses 9 barres ovales (mesurées sur l'image), qui
-/// bougent chacune seule. Au repos, la vraie image est posée par-dessus : le départ est identique au logo d'iOS.
-private struct LaunchBars: View {
+/// Le logo (120 points, comme l'écran de démarrage d'iOS) redessiné en ses trois lignes, qui bougent chacune seule. Au repos, la
+/// vraie image est posée par-dessus : le départ est identique au logo d'iOS. Avant, un cœur fait de neuf barres.
+private struct LaunchLines: View {
     let phase: Int
-
-    /// Centre, largeur et hauteur de chaque barre (points).
-    private static let bars: [(x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat)] = [
-        (3, 35.83, 6.67, 27.67), (14.67, 38.83, 12, 62.33), (26.67, 44.17, 19.67, 88.33), (42.33, 55.5, 18.5, 96.33),
-        (59.33, 71.83, 23, 95.67), (76.33, 55.5, 18.5, 96.33), (91.67, 44.17, 19.67, 88.33), (105, 38.83, 12, 62.33),
-        (116, 35.83, 6.67, 27.67),
-    ]
-    /// Onde : hauteur de chaque barre (part de la sienne) quand elles se séparent.
-    private static let wave: [CGFloat] = [0.85, 0.6, 0.8, 0.5, 0.7, 0.5, 0.8, 0.6, 0.85]
-    /// Ligne de points : hauteur où finit chaque point (le milieu plus bas, en léger arc).
-    private static let dotY: [CGFloat] = [52, 56, 60, 64, 68, 64, 60, 56, 52]
-    /// Dégradé du logo (relevé sur l'image).
-    private static let fill = LinearGradient(colors: [Color(red: 0.72, green: 0.42, blue: 0.98), Color(red: 0.56, green: 0.27, blue: 0.94)],
-                                             startPoint: .topLeading, endPoint: .bottomTrailing)
+    private static let color = Color(red: 148 / 255, green: 74 / 255, blue: 240 / 255)
 
     var body: some View {
         ZStack {
-            ForEach(Self.bars.indices, id: \.self) { i in
-                let b = Self.bars[i]
-                let scaleY = phase == 0 ? 1 : phase == 1 ? Self.wave[i] : 4 / b.h
-                Self.fill
-                    .mask { Ellipse().frame(width: b.w, height: b.h).position(x: b.x, y: b.y) }
-                    .scaleEffect(x: phase == 2 ? 0.4 : 1, y: scaleY, anchor: UnitPoint(x: b.x / 120, y: b.y / 120))
-                    .offset(x: phase == 0 ? 0 : CGFloat(i - 4) * 2.5, y: phase == 2 ? Self.dotY[i] - b.y : 0)
-            }
-            // Image d'iOS au repos, retirée d'un coup au départ (les barres dessous ont la même forme).
+            line(top: 34, bottom: 22, radius: 34, tip: 0.459).offset(x: phase == 0 ? 0 : 5)
+            line(top: 12, bottom: 34, radius: 17, tip: 0.606).offset(x: phase == 0 ? 0 : -5)
+            LaunchBar().fill(Self.color)
+                .scaleEffect(x: phase == 2 ? 0 : 1, anchor: UnitPoint(x: 0.53125, y: 0.5)) // bout droit de la barre
+            // Image d'iOS au repos, retirée d'un coup au départ (les lignes dessous ont la même forme).
             Image("LaunchLogo").resizable()
                 .opacity(phase == 0 ? 1 : 0)
                 .transaction { $0.animation = nil }
         }
         .frame(width: 120, height: 120)
+    }
+
+    /// À la fin, la ligne se raccourcit par ses deux bouts, vers la pointe droite du D. `tip` : où est cette pointe sur la
+    /// ligne (pas au milieu : les deux bouts n'ont pas la même longueur).
+    private func line(top: CGFloat, bottom: CGFloat, radius: CGFloat, tip: CGFloat) -> some View {
+        LaunchArc(top: top, bottom: bottom, radius: radius)
+            .trim(from: phase == 2 ? tip : 0, to: phase == 2 ? tip : 1)
+            .stroke(Self.color, lineWidth: 8.5 * 1.2)
+    }
+}
+
+/// Mesures du logo dans un carré de 100 (voir tools/make_icon.py de la version PC), décalées de 0,875 pour le centrer.
+private func launchPoint(_ x: CGFloat, _ y: CGFloat, in rect: CGRect) -> CGPoint {
+    CGPoint(x: rect.minX + (x + 0.875) * rect.width / 100, y: rect.minY + y * rect.height / 100)
+}
+
+/// Une ligne en D : du bout gauche du haut, autour de la pointe droite, au bout gauche du bas.
+private struct LaunchArc: Shape {
+    let top: CGFloat
+    let bottom: CGFloat
+    let radius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: launchPoint(top, 50 - radius, in: rect))
+        path.addLine(to: launchPoint(48, 50 - radius, in: rect))
+        path.addArc(center: launchPoint(48, 50, in: rect), radius: radius * rect.width / 100,
+                    startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
+        path.addLine(to: launchPoint(bottom, 50 + radius, in: rect))
+        return path
+    }
+}
+
+/// La barre du milieu, arrondie à droite.
+private struct LaunchBar: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: launchPoint(24, 45.75, in: rect))
+        path.addLine(to: launchPoint(48, 45.75, in: rect))
+        path.addArc(center: launchPoint(48, 50, in: rect), radius: 4.25 * rect.width / 100,
+                    startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
+        path.addLine(to: launchPoint(24, 54.25, in: rect))
+        path.closeSubpath()
+        return path
     }
 }
 

@@ -304,7 +304,7 @@ struct PodcastsLibraryView: View {
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity).padding(.top, 40)
                     }
-                    ForEach(podcasts, id: \.id) { CardRow(card: $0) }
+                    VStack(spacing: 0) { ForEach(podcasts, id: \.id) { CardRow(card: $0) } }
                 } else if failed {
                     RetryNote { await load() }.padding(.top, 40)
                 } else {
