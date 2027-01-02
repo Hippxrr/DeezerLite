@@ -1156,14 +1156,15 @@ struct LyricsSourcesView: View {
     }
 }
 
-/// Icône de l'app : violette (par défaut), blanche ou noire. Dessinées par tools/make_icon.py de la version PC (lui donner ce dépôt). iOS affiche lui-même une confirmation au changement.
+/// Icône de l'app : noire à logo violet (par défaut, comme sur PC et Mac ; avant, la violette), violette, blanche ou noire à logo blanc. Dessinées par tools/make_icon.py de la version PC (lui donner ce dépôt). iOS affiche lui-même une confirmation au changement.
 private struct AppIconPicker: View {
-    @State private var selected = UIApplication.shared.alternateIconName
+    /// Noire à logo violet choisie quand elle n'était pas encore celle par défaut : la même image, montrée comme choisie.
+    @State private var selected: String? = UIApplication.shared.alternateIconName.flatMap { $0 == "AppIcon-BlackViolet" ? nil : $0 }
 
     private let choices: [(name: String?, preview: String, label: String)] = [
-        (nil, "IconPreview", tr("Violette")),
+        (nil, "IconPreview", "Noire, logo violet"),
+        ("AppIcon-Violet", "IconPreviewViolet", "Violette"),
         ("AppIcon-White", "IconPreviewWhite", "Blanche"),
-        ("AppIcon-BlackViolet", "IconPreviewBlackViolet", "Noire, logo violet"),
         ("AppIcon-BlackWhite", "IconPreviewBlackWhite", "Noire, logo blanc"),
     ]
 

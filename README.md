@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/logo.png" width="128" alt="Deezer Lite logo">
+<img src="docs/app-icon.png" width="128" alt="Deezer Lite logo">
 
 # Deezer Lite · iOS
 
