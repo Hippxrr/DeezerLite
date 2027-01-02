@@ -23,6 +23,10 @@ final class LanguageStore {
     static let shared = LanguageStore()
 
     private(set) var current: AppLanguage
+    /// Page de connexion affichée (voir `Player.loggedIn`) : ses textes et ses messages sont toujours en anglais.
+    var loginOpen = false
+    /// Langue des textes affichés.
+    var shown: AppLanguage { loginOpen ? .en : current }
 
     /// Dates et mois dans la langue choisie.
     var locale: Locale { Locale(identifier: current.rawValue) }
@@ -42,7 +46,7 @@ final class LanguageStore {
 
 /// Texte dans la langue choisie ; `french` en est la clé (voir `Translations`).
 func tr(_ french: String) -> String {
-    let language = LanguageStore.shared.current
+    let language = LanguageStore.shared.shown
     guard language != .fr, let text = Translations.table[french] else { return french }
     return language == .en ? text.en : text.es
 }
@@ -50,7 +54,7 @@ func tr(_ french: String) -> String {
 /// Message du cœur, en français : traduit s'il est connu, sinon morceau par morceau autour de « : » (« Deezer a refusé ce
 /// titre : … » garde la réponse de Deezer telle quelle).
 func trCore(_ message: String) -> String {
-    guard LanguageStore.shared.current != .fr, Translations.table[message] == nil,
+    guard LanguageStore.shared.shown != .fr, Translations.table[message] == nil,
           let sep = message.range(of: " : ") ?? message.range(of: ": ") else { return tr(message) }
     return tr(String(message[..<sep.lowerBound])) + ": " + trCore(String(message[sep.upperBound...]))
 }

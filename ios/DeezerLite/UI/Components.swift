@@ -71,7 +71,7 @@ struct FavoriteButton: View {
         } label: {
             Image(systemName: on ? "heart.fill" : "heart")
                 .font(.system(size: 24))
-                .foregroundStyle(on ? Theme.accent : Color.primary)
+                .foregroundStyle(on ? Theme.accentText : Color.primary)
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: 40, height: 40)
                 .contentShape(Rectangle())
@@ -144,7 +144,7 @@ struct DiscographyView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(spacing: 10) {
+            LazyVStack(spacing: 0) {
                 if let albums {
                     ForEach(albums.indices, id: \.self) { i in CardRow(card: albums[i]) }
                 } else if failed {
@@ -153,7 +153,6 @@ struct DiscographyView: View {
                     ProgressView().padding(.top, 40)
                 }
             }
-            .glassGroup()
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
         }
@@ -384,7 +383,7 @@ struct PlayingBars: View {
     var body: some View {
         Image(systemName: "waveform")
             .font(.system(size: 15, weight: .bold))
-            .foregroundStyle(Theme.accent)
+            .foregroundStyle(Theme.accentText)
             .symbolEffect(.variableColor.iterative, options: .repeating, isActive: playing)
     }
 }
@@ -577,10 +576,10 @@ struct TrackRow: View {
         } label: {
             HStack(spacing: 12) {
                 if let selection { SelectionMark(selection: selection, id: track.id) }
-                CoverView(url: rowCover(isCurrent: isCurrent), side: 48, radius: 5)
+                CoverView(url: rowCover(isCurrent: isCurrent), side: 48, radius: Theme.cover)
                     .overlay {
                         if isCurrent {
-                            RoundedRectangle(cornerRadius: 5, style: .continuous).fill(.black.opacity(0.5))
+                            RoundedRectangle(cornerRadius: Theme.cover, style: .continuous).fill(.black.opacity(0.5))
                             PlayingBars(playing: player.isPlaying && !player.showFullPlayer)
                         }
                     }
@@ -595,7 +594,7 @@ struct TrackRow: View {
                                 .accessibilityLabel(tr("Téléchargé"))
                         }
                         Text(number.map { "\($0). \(track.title)" } ?? track.title)
-                            .font(.body.weight(.medium)).lineLimit(1).foregroundStyle(isCurrent ? Theme.accent : .primary)
+                            .font(.body.weight(.medium)).lineLimit(1).foregroundStyle(isCurrent ? Theme.accentText : .primary)
                         ExplicitBadge(track.explicit).font(.footnote)
                     }
                     Text(blocked ? unavailableLabel : track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
@@ -603,7 +602,7 @@ struct TrackRow: View {
                 Spacer(minLength: 8)
                 if let update = downloadUpdate {
                     if update.state == .downloading || update.state == .queued {
-                        ProgressView(value: update.progress).controlSize(.small)
+                        ProgressView(value: update.progress).controlSize(.small).tint(Theme.accent)
                             .accessibilityLabel(tr("Téléchargement en cours"))
                     } else if update.state == .failed {
                         // États lus par VoiceOver avec la ligne : avant, ces icônes n'avaient pas de nom.
@@ -616,7 +615,7 @@ struct TrackRow: View {
                     // retirer des titres aimés se confirme.
                     LikeButton(track: track, size: 19).frame(width: 34, height: 34).allowsHitTesting(!picking)
                 } else if !hideLiked, isLiked {
-                    Image(systemName: "heart.fill").font(.caption).foregroundStyle(Theme.accent).transition(.scale.combined(with: .opacity))
+                    Image(systemName: "heart.fill").font(.caption).foregroundStyle(Theme.accentText).transition(.scale.combined(with: .opacity))
                         .accessibilityLabel(tr("Aimé"))
                 }
                 Text(formatTime(Double(track.durationS))).font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
@@ -629,7 +628,7 @@ struct TrackRow: View {
         .buttonStyle(.pressable)
         .disabled(blocked)
         // Aperçu de l'appui long aux coins arrondis, comme dans les apps d'Apple (au lieu d'un rectangle découpé net).
-        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
         .modifier(SwipeReveal(state: swipe, threshold: Self.swipeThreshold))
         // Glissement de l'app (seuil court), aussi sur iOS 27 : celui d'iOS demandait de glisser presque jusqu'au bout, et il
         // fallait plusieurs essais. Un glissement annulé ne lance pas le titre (voir `swiped`).
@@ -903,9 +902,9 @@ private struct MenuPreviewCover: View {
         if let url, let image = CoverLoader.shared.anyCached(url: url) {
             Image(uiImage: image).resizable().scaledToFill()
                 .frame(width: 80, height: 80)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cover, style: .continuous))
         } else {
-            CoverView(url: url, side: 80, radius: 6)
+            CoverView(url: url, side: 80, radius: Theme.cover)
         }
     }
 }
@@ -930,18 +929,17 @@ struct CardView: View {
             VStack(alignment: card.kind == "artist" ? .center : .leading, spacing: 8) {
                 // Pas d'ombre : dans une rangée qui défile, chaque ombre coûte un rendu à part.
                 if card.kind == "flow" {
-                    FlowArt(side: side, radius: Theme.radius)
-                        .overlay(alignment: .top) { FlowPulse(side: side).frame(width: side, height: side) }
+                    FlowArt(side: side, pulse: true)
                 } else if let url = player.coverURL(card) {
-                    CoverView(url: url, side: side, radius: Theme.radius, round: card.kind == "artist")
+                    CoverView(url: url, side: side, radius: Theme.cover, round: card.kind == "artist")
                         .overlay(alignment: .topLeading) { if MixTitle.wanted(card, url) { MixTitle(title: card.title, side: side) } }
                 } else if card.kind == "loved" {
                     LovedArt(side: side)
                 } else {
-                    CoverView(url: nil, side: side, radius: Theme.radius, round: card.kind == "artist")
+                    CoverView(url: nil, side: side, radius: Theme.cover, round: card.kind == "artist")
                 }
                 VStack(alignment: card.kind == "artist" ? .center : .leading, spacing: 2) {
-                    Text(card.kind == "loved" ? player.lovedTitle : card.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(card.kind == "loved" ? player.lovedTitle : card.title).font(.subheadline.weight(.medium)).lineLimit(1)
                     if !card.subtitle.isEmpty {
                         Text(trCard(card.subtitle)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
@@ -954,7 +952,7 @@ struct CardView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.pressable)
-        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Theme.cover, style: .continuous))
         .contextMenu {
             DownloadCollectionMenu(card: card)
             PinMenu(card: card)
@@ -1040,7 +1038,7 @@ struct RenameLovedMenu: View {
 /// Image des titres aimés : cœur sur dégradé violet.
 struct LovedArt: View {
     let side: CGFloat
-    var radius: CGFloat = Theme.radius
+    var radius: CGFloat = Theme.cover
     /// Même carré pour la ligne Podcasts de la Bibliothèque (« mic.fill »).
     var icon = "heart.fill"
 
@@ -1083,8 +1081,8 @@ struct ShelfRow: View {
         if let all {
             NavigationLink(value: all) {
                 HStack(spacing: 6) {
-                    Text(title).font(.title3.bold())
-                    Image(systemName: "chevron.right").font(.subheadline.weight(.bold)).foregroundStyle(.secondary)
+                    Text(title).font(.title3.weight(.semibold))
+                    Image(systemName: "chevron.right").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                     Spacer()
                 }
                 .contentShape(Rectangle())
@@ -1092,7 +1090,7 @@ struct ShelfRow: View {
             .buttonStyle(.plain)
             .padding(.horizontal, 16)
         } else {
-            Text(title).font(.title3.bold()).padding(.horizontal, 16)
+            Text(title).font(.title3.weight(.semibold)).padding(.horizontal, 16)
                 .contextMenu {
                     if let onHide, let hideLabel {
                         Button(role: .destructive, action: onHide) { Label(tr("Masquer « %@ » de l'accueil", hideLabel), systemImage: "eye.slash") }
@@ -1130,63 +1128,88 @@ struct SkeletonRows: View {
     var body: some View {
         VStack(spacing: 14) {
             ForEach(0..<count, id: \.self) { _ in
-                HStack(spacing: 12) {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Theme.card).frame(width: 48, height: 48)
-                    VStack(alignment: .leading, spacing: 6) {
-                        RoundedRectangle(cornerRadius: 4).fill(Theme.card).frame(width: 180, height: 12)
-                        RoundedRectangle(cornerRadius: 4).fill(Theme.card).frame(width: 110, height: 10)
-                    }
-                    Spacer()
-                }
+                SkeletonRow(side: 48)
             }
         }
         .padding(.horizontal, 16)
     }
 }
 
-/// Ligne en carte, au format de « Titres aimés » sur l'accueil : image, titre, détail, icône à droite.
-struct ItemRow<Art: View>: View {
-    let title: String
-    let subtitle: String
-    /// Icône à droite ; `nil` : aucune.
-    var trailing: String? = "chevron.right"
-    /// Grille de l'accueil : côté du carré ; la pochette (à cette taille) et le nom seulement, comme les playlists
-    /// téléchargées. `nil` : en ligne.
-    var tile: CGFloat? = nil
-    @ViewBuilder let art: () -> Art
+/// Une ligne grise, à la place de celle qui arrive.
+struct SkeletonRow: View {
+    let side: CGFloat
 
     var body: some View {
-        if let tile {
+        HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: Theme.cover, style: .continuous).fill(Theme.card).frame(width: side, height: side)
             VStack(alignment: .leading, spacing: 6) {
-                art()
-                Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                RoundedRectangle(cornerRadius: 4).fill(Theme.card).frame(width: 180, height: 12)
+                RoundedRectangle(cornerRadius: 4).fill(Theme.card).frame(width: 110, height: 10)
             }
-            .frame(width: tile, alignment: .leading)
-            .contentShape(Rectangle())
-        } else {
-            row
+            Spacer()
+        }
+    }
+}
+
+/// Forme d'un élément (voir `ItemRow`) : ligne d'une liste, tuile de l'accueil, ou carré de sa grille (à cette taille).
+enum ItemShape: Equatable {
+    case line, tile, square(CGFloat)
+
+    /// Côté de la pochette.
+    var side: CGFloat {
+        switch self {
+        case .line: 52
+        case .tile: 56
+        case .square(let side): side
         }
     }
 
-    private var row: some View {
-        HStack(spacing: 14) {
-            art()
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.headline).lineLimit(1)
-                if !subtitle.isEmpty {
-                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+    /// Tuile : la pochette va jusqu'au bord, c'est la tuile qui est arrondie.
+    var radius: CGFloat { self == .tile ? 0 : Theme.cover }
+}
+
+/// Playlist, album, artiste… : pochette, nom et détail. Avant, chaque ligne était une carte en verre de 84 points avec sa flèche :
+/// cinq playlists remplissaient l'écran.
+struct ItemRow<Art: View>: View {
+    let title: String
+    let subtitle: String
+    var shape = ItemShape.line
+    @ViewBuilder let art: () -> Art
+
+    var body: some View {
+        switch shape {
+        case .line:
+            HStack(spacing: 14) {
+                art()
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).fontWeight(.medium).lineLimit(1)
+                    if !subtitle.isEmpty {
+                        Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 8)
-            if let trailing {
-                Image(systemName: trailing)
-                    .font(trailing == "chevron.right" ? .caption.weight(.semibold) : .subheadline)
-                    .foregroundStyle(trailing == "chevron.right" ? AnyShapeStyle(HierarchicalShapeStyle.tertiary) : AnyShapeStyle(Theme.accent))
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+        case .tile:
+            HStack(spacing: 10) {
+                art()
+                Text(title).font(.subheadline.weight(.medium)).lineLimit(2).minimumScaleFactor(0.85).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
             }
+            .padding(.trailing, 8)
+            .frame(height: shape.side)
+            .background(Theme.card)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cover, style: .continuous))
+            .contentShape(Rectangle())
+        case .square(let side):
+            VStack(alignment: .leading, spacing: 6) {
+                art()
+                Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
+            }
+            .frame(width: side, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .padding(10)
-        .surface(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .contentShape(Rectangle())
     }
 }
 
@@ -1220,22 +1243,24 @@ struct MixTitle: View {
 struct CardArt: View {
     @Environment(Player.self) private var player
     let card: Card
-    var side: CGFloat = 64
+    var side = ItemShape.line.side
+    /// 0 : image jusqu'au bord de sa tuile (carrée même pour un artiste).
+    var radius = Theme.cover
 
     var body: some View {
         if let url = player.coverURL(card) {
-            CoverView(url: url, side: side, radius: 6, round: card.kind == "artist")
+            CoverView(url: url, side: side, radius: radius, round: card.kind == "artist" && radius > 0)
         } else if card.kind == "loved" {
-            LovedArt(side: side, radius: 6)
+            LovedArt(side: side, radius: radius)
         } else if card.kind == "mp3" {
-            Mp3Art(side: side, radius: 6)
+            Mp3Art(side: side, radius: radius)
         } else {
-            CoverView(url: nil, side: side, radius: 6, round: card.kind == "artist")
+            CoverView(url: nil, side: side, radius: radius, round: card.kind == "artist" && radius > 0)
         }
     }
 }
 
-/// Playlist, album, artiste en carte : appui = ouvrir ; appui long = télécharger, épingler, changer la pochette.
+/// Playlist, album, artiste : appui = ouvrir ; appui long = télécharger, épingler, changer la pochette.
 struct CardRow: View {
     @Environment(Player.self) private var player
     @Environment(\.openRoute) private var openRoute
@@ -1244,16 +1269,15 @@ struct CardRow: View {
     /// « Réorganiser l'accueil » (ou `reorderLabel`) dans le menu.
     var onReorder: (() -> Void)?
     var reorderLabel: String?
-    /// Côté du carré dans la grille de l'accueil ; `nil` : en ligne.
-    var tile: CGFloat?
+    var shape = ItemShape.line
 
     var body: some View {
         Button {
             openCard(card, route: openRoute, genre: openGenre)
         } label: {
             ItemRow(title: card.kind == "loved" ? player.lovedTitle : card.kind == "mp3" ? player.mp3Title : card.title,
-                    subtitle: trCard(card.subtitle), tile: tile) {
-                CardArt(card: card, side: tile ?? 64)
+                    subtitle: trCard(card.subtitle), shape: shape) {
+                CardArt(card: card, side: shape.side, radius: shape.radius)
             }
         }
         .buttonStyle(.pressable)
@@ -1270,72 +1294,51 @@ struct CardRow: View {
     }
 }
 
-/// Image de Flow : la pochette choisie sur le téléphone, sinon une vague sur la couleur du thème.
+/// Image de Flow : la pochette choisie sur le téléphone, sinon une vague à la couleur du thème sur un fond plus sombre, comme sur
+/// PC. Avant, le même carré plein que les titres aimés, juste à côté.
 struct FlowArt: View {
     @Environment(Player.self) private var player
-    var side: CGFloat = 64
-    var radius: CGFloat = 6
+    var side = ItemShape.line.side
+    var radius = Theme.cover
+    /// Petite vague quand Flow est en cours (voir `FlowPulse`).
+    var pulse = false
 
     var body: some View {
         if let url = player.flowCover {
             CoverView(url: url, side: side, radius: radius)
+                .overlay {
+                    if pulse, player.isFlow {
+                        // Pochette choisie : assombrie, comme celle du titre en cours.
+                        RoundedRectangle(cornerRadius: radius, style: .continuous).fill(.black.opacity(0.5))
+                        FlowPulse().environment(\.colorScheme, .dark) // couleur claire du thème, même en mode clair : fond sombre
+                    }
+                }
         } else {
-            wave
+            Image(systemName: "waveform")
+                .font(.system(size: side * 0.32, weight: .semibold))
+                .foregroundStyle(Theme.accentText)
+                .opacity(pulse && player.isFlow ? 0 : 1) // la petite vague prend sa place
+                .frame(width: side, height: side)
+                .background(Theme.accent.opacity(0.25), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .overlay { if pulse { FlowPulse() } }
         }
-    }
-
-    private var wave: some View {
-        Image(systemName: "waveform")
-            .font(.system(size: side * 0.38, weight: .semibold))
-            .foregroundStyle(Theme.onAccent)
-            .frame(width: side, height: side)
-            .background(Theme.accent, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 }
 
-/// Flow en cours : petit nuage blanc posé sur sa pochette (accueil). Animé pendant la lecture, en points en pause. Il ne bouge
-/// que si l'accueil est vraiment à l'écran : page du dessus, grand lecteur fermé, app au premier plan. Sinon l'animation
-/// est retirée (rien ne tourne).
+/// Flow en cours : la même petite vague que le titre en cours des listes (voir `PlayingBars`), sur sa pochette de l'accueil. Avant,
+/// sept grosses bulles blanches. Arrêtée hors de l'écran et sous le grand lecteur.
 struct FlowPulse: View {
     @Environment(Player.self) private var player
-    @Environment(\.scenePhase) private var phase
     @State private var onScreen = false
-    var side: CGFloat = 64
-
-    /// Largeur et hauteur (part du côté de la pochette), demi-période du mouvement (s), forme en pause (part de la hauteur :
-    /// des points, celle du milieu en ovale).
-    private static let bubbles: [(w: CGFloat, h: CGFloat, d: Double, rest: CGFloat)] = [
-        (0.045, 0.13, 0.46, 0.346), (0.065, 0.21, 0.52, 0.310), (0.085, 0.29, 0.44, 0.293),
-        (0.13, 0.38, 0.50, 0.205), (0.085, 0.29, 0.48, 0.293), (0.065, 0.21, 0.42, 0.310),
-        (0.045, 0.13, 0.50, 0.346),
-    ]
 
     var body: some View {
         if player.isFlow {
-            let moving = player.isPlaying && onScreen && phase == .active && !player.showFullPlayer
-            HStack(spacing: side * 0.008) {
-                ForEach(Self.bubbles.indices, id: \.self) { i in
-                    let b = Self.bubbles[i]
-                    let bubble = Ellipse().fill(.white).frame(width: side * b.w, height: side * b.h)
-                    // De 30 % à 100 % de sa hauteur, chacune à son rythme, en boucle (effet intégré de SwiftUI : calculé
-                    // hors du fil principal, à la cadence de l'écran). Une sur deux part d'en haut : décalées dès le départ.
-                    // Avant, toutes refaites à chaque image sur le fil principal (horloge de l'écran). Retirée en pause ou
-                    // hors de l'écran : plus rien ne tourne.
-                    if moving {
-                        bubble.phaseAnimator(i % 2 == 0 ? [0.3, 1] as [CGFloat] : [1, 0.3]) { content, height in
-                            content.scaleEffect(y: height)
-                        } animation: { _ in .easeInOut(duration: b.d) }
-                    } else {
-                        bubble.scaleEffect(y: b.rest)
-                    }
-                }
-            }
-            .animation(.easeOut(duration: 0.25), value: moving)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .onAppear { onScreen = true }
-            .onDisappear { onScreen = false }
-            .modifier(ScrollVisibility(visible: $onScreen))
+            PlayingBars(playing: player.isPlaying && onScreen && !player.showFullPlayer)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .onAppear { onScreen = true }
+                .onDisappear { onScreen = false }
+                .modifier(ScrollVisibility(visible: $onScreen))
         }
     }
 }
@@ -1377,7 +1380,7 @@ private struct SwipeReveal: ViewModifier {
                         .scaleEffect(ready ? 1.1 : 0.9)
                         .frame(width: max(swipe - 8, 0), alignment: .center)
                         .frame(maxHeight: .infinity)
-                        .background(ready ? Theme.accent : Color.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background(ready ? Theme.accent : Color.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
                         .animation(.easeOut(duration: 0.15), value: ready)
                 }
             }

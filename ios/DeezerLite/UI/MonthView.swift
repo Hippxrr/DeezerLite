@@ -132,7 +132,7 @@ struct MonthView: View {
                 .accessibilityLabel(tr("Mois précédent"))
             Spacer()
             Text("\(Self.monthName(s.month)) \(String(s.year))")
-                .font(.title2.weight(.bold))
+                .font(.title3.weight(.semibold))
                 .contentTransition(.opacity)
                 .animation(.easeOut(duration: 0.2), value: s.month) // sans elle, le fondu ne se faisait pas
             Spacer()
@@ -145,11 +145,11 @@ struct MonthView: View {
         .foregroundStyle(.primary)
         .sensoryFeedback(.selection, trigger: s.month)
 
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-            StatTile(Self.duration(s.minutes), tr("d'écoute"), note: listenNote(s))
-            StatTile(number(s.streams), tr("écoutes"))
-            StatTile(number(s.tracks), tr("titres différents"), note: s.discovered > 0 ? tr("dont %@ découverts", "\(s.discovered)") : nil)
-            StatTile(number(s.artists), tr("artistes"))
+        VStack(spacing: 0) {
+            StatHero(Self.duration(s.minutes), tr("d'écoute"), note: listenNote(s))
+            StatLine(tr("écoutes"), number(s.streams))
+            StatLine(tr("titres différents"), number(s.tracks), note: s.discovered > 0 ? tr("dont %@ découverts", "\(s.discovered)") : nil)
+            StatLine(tr("artistes"), number(s.artists))
         }
 
         if let p = s.period {
@@ -196,10 +196,10 @@ struct MonthView: View {
                             if t.albumId != 0 { openRoute(.detail(kind: "album", id: t.albumId, title: t.title)) }
                         } label: {
                             HStack(spacing: 12) {
-                                Text("\(i + 1)").font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
-                                CoverView(url: t.coverUrl, side: 48, radius: 5)
+                                Text("\(i + 1)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
+                                CoverView(url: t.coverUrl, side: 48, radius: Theme.cover)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(t.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                    Text(t.title).font(.subheadline.weight(.medium)).lineLimit(1)
                                     Text(t.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 }
                                 Spacer(minLength: 8)
@@ -222,7 +222,7 @@ struct MonthView: View {
                     ForEach(s.topGenres, id: \.name) { g in
                         VStack(spacing: 6) {
                             HStack {
-                                Text(g.name).font(.subheadline.weight(.semibold))
+                                Text(g.name).font(.subheadline.weight(.medium))
                                 Spacer()
                                 Text(Self.duration(g.minutes)).font(.caption).foregroundStyle(.secondary)
                             }
@@ -232,15 +232,12 @@ struct MonthView: View {
                                     Capsule().fill(Theme.accent).frame(width: geo.size.width * Double(g.minutes) / top)
                                 }
                             }
-                            .frame(height: 8)
+                            .frame(height: 4)
                         }
                     }
                 }
             }
         }
-
-        Text(tr("Statistiques officielles de Deezer (My Deezer Month), mises à jour par Deezer."))
-            .font(.caption).foregroundStyle(.tertiary)
     }
 
     private func artistRow(_ list: [StatArtist], from: Int, to: Int) -> some View {
@@ -257,7 +254,7 @@ struct MonthView: View {
         Button { openRoute(.detail(kind: "artist", id: id, title: name)) } label: {
             VStack(spacing: 6) {
                 CoverView(url: picture, side: 96, round: true)
-                Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
                 Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             .frame(width: 104)
@@ -270,13 +267,12 @@ struct MonthView: View {
             HStack(spacing: 14) {
                 CoverView(url: fan.pictureUrl, side: 56, round: true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(fan.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(fan.name).fontWeight(.medium).lineLimit(1)
                     Text(tr("N° %@ sur %@ fans", number(fan.rank), number(fan.fans))).font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(14)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.pressable)
     }
@@ -309,8 +305,9 @@ struct MonthView: View {
     }
 }
 
-/// Chiffre des stats : la valeur en grand, son intitulé, une précision.
-struct StatTile: View {
+/// Temps d'écoute, seul grand chiffre des stats ; les autres suivent en lignes (voir `StatLine`). Avant, tous en gras à la couleur
+/// du thème, chacun dans sa carte : aucun ne ressortait.
+struct StatHero: View {
     let value: String
     let label: String
     let note: String?
@@ -322,14 +319,45 @@ struct StatTile: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(value).font(.title.weight(.heavy)).foregroundStyle(Theme.accent).lineLimit(1).minimumScaleFactor(0.6)
-            Text(label).font(.subheadline.weight(.semibold))
-            if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+        HStack(spacing: 14) {
+            Text(value).font(.system(size: 46, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.6).layoutPriority(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label).font(.subheadline)
+                if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+            }
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)
-        .padding(14)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.bottom, 14)
+    }
+}
+
+/// Chiffre des stats : son intitulé (et une précision dessous), la valeur à droite. Sans valeur : l'intitulé seul.
+struct StatLine: View {
+    let label: String
+    let value: String
+    let note: String?
+
+    init(_ label: String, _ value: String, note: String? = nil) {
+        self.label = label
+        self.value = value
+        self.note = note
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    // Majuscule au début seulement (« L'après-midi », pas « L'Après-Midi »).
+                    Text(label.prefix(1).uppercased() + label.dropFirst())
+                    if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+                }
+                Spacer(minLength: 0)
+                Text(value.prefix(1).uppercased() + value.dropFirst()).fontWeight(.semibold).multilineTextAlignment(.trailing)
+            }
+            .font(.subheadline)
+            .padding(.vertical, 11)
+        }
     }
 }
 
@@ -345,7 +373,7 @@ struct StatSection<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.title3.weight(.bold))
+            Text(title).font(.title3.weight(.semibold))
             content
         }
     }

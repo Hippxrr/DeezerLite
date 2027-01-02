@@ -752,7 +752,7 @@ struct LikeButton: View {
         } label: {
             Image(systemName: liked ? "heart.fill" : "heart")
                 .font(.system(size: size))
-                .foregroundStyle(liked ? Theme.accent : Color.primary)
+                .foregroundStyle(liked ? Theme.accentText : Color.primary)
                 .contentTransition(.symbolEffect(.replace))
                 .symbolEffect(.bounce, value: likes)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1525,7 +1525,7 @@ struct NowPlayingView: View {
             } else {
                 Button { player.cycleRepeat() } label: {
                     Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat").font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(player.repeatMode == .off ? Color.white.opacity(0.5) : Theme.accent)
+                        .foregroundStyle(player.repeatMode == .off ? Color.white.opacity(0.5) : Theme.accentText)
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: 44, height: 44)
                 }
@@ -1552,7 +1552,7 @@ struct NowPlayingView: View {
                 Button { player.toggleShuffle() } label: {
                     ShuffleIcon(on: player.shuffle)
                         .accessibilityLabel(player.shuffle ? tr("Aléatoire : activé") : tr("Aléatoire : désactivé"))
-                        .foregroundStyle(player.shuffle ? Theme.accent : Color.white)
+                        .foregroundStyle(player.shuffle ? Theme.accentText : Color.white)
                         .opacity(player.shuffle ? 1 : 0.5)
                         .animation(.easeOut(duration: 0.2), value: player.shuffle)
                         .frame(width: 44, height: 44)
@@ -1712,7 +1712,7 @@ private struct PanelIcon: View {
     var body: some View {
         Image(systemName: icon)
             .font(.system(size: 18, weight: .semibold))
-            .foregroundStyle(on ? Theme.accent : Color.white.opacity(0.75))
+            .foregroundStyle(on ? Theme.accentText : Color.white.opacity(0.75))
             .frame(width: 44, height: 44)
             // Tout le carré réagit. Avant, seulement le dessin (environ 22 × 15 pt) : un appui à côté ne faisait rien.
             .contentShape(Rectangle())
@@ -1770,7 +1770,7 @@ private struct LyricsButton: View {
                     HStack {
                         Text(source.name).foregroundStyle(Color.primary)
                         Spacer()
-                        if source == shown { Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Theme.accent) }
+                        if source == shown { Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Theme.accentText) }
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
@@ -2552,14 +2552,14 @@ private struct SoundMenuButton: View {
         Button { open = true } label: {
             Image(systemName: "slider.horizontal.3")
                 .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(player.eqPreset == .off ? Color.white.opacity(0.75) : Theme.accent)
+                .foregroundStyle(player.eqPreset == .off ? Color.white.opacity(0.75) : Theme.accentText)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle()) // tout le carré réagit (voir `PanelIcon`)
                 .overlay(alignment: .topTrailing) {
                     if player.sleepTimer != nil {
                         Image(systemName: "moon.fill")
                             .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(Theme.accent)
+                            .foregroundStyle(Theme.accentText)
                             .offset(x: -5, y: 7)
                             .transition(.scale.combined(with: .opacity))
                     }
@@ -2594,7 +2594,7 @@ private struct SpeedButton: View {
         } label: {
             Text(label(player.episodeSpeed))
                 .font(.system(size: 16, weight: .bold))
-                .foregroundStyle(player.episodeSpeed == 1 ? Color.white.opacity(0.75) : Theme.accent)
+                .foregroundStyle(player.episodeSpeed == 1 ? Color.white.opacity(0.75) : Theme.accentText)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -2609,7 +2609,7 @@ private struct SoundMenu: View {
         VStack(alignment: .leading, spacing: 0) {
             // Sortie audio : toute la ligne ouvre le choix d'iOS (le bouton système, invisible, la recouvre).
             HStack(spacing: 12) {
-                Image(systemName: "airplayaudio").foregroundStyle(Theme.accent).frame(width: 24)
+                Image(systemName: "airplayaudio").foregroundStyle(Theme.accentText).frame(width: 24)
                 Text(tr("Sortie audio"))
                 Spacer()
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
@@ -2622,7 +2622,7 @@ private struct SoundMenu: View {
             // au lieu de la liste des 15 préréglages. Les curseurs sont dans Réglages > Son.
             Toggle(isOn: Binding(get: { player.eqPreset != .off }, set: { on in withAnimation(.easeOut(duration: 0.15)) { player.setEqOn(on) } })) {
                 HStack(spacing: 12) {
-                    Image(systemName: "slider.vertical.3").foregroundStyle(Theme.accent).frame(width: 24)
+                    Image(systemName: "slider.vertical.3").foregroundStyle(Theme.accentText).frame(width: 24)
                     Text(tr("Égaliseur"))
                 }
             }
@@ -2635,7 +2635,7 @@ private struct SoundMenu: View {
                         .accessibilityLabel(tr("Préréglage précédent"))
                     Spacer(minLength: 4)
                     HStack(spacing: 8) {
-                        Image(systemName: player.eqPreset.icon).foregroundStyle(Theme.accent)
+                        Image(systemName: player.eqPreset.icon).foregroundStyle(Theme.accentText)
                         Text(player.eqPreset.name).lineLimit(1).minimumScaleFactor(0.75)
                     }
                     .font(.subheadline.weight(.semibold))
@@ -2662,7 +2662,7 @@ private struct SoundMenu: View {
                 }
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "moon.zzz").foregroundStyle(Theme.accent).frame(width: 24)
+                    Image(systemName: "moon.zzz").foregroundStyle(Theme.accentText).frame(width: 24)
                     Text(tr("Minuterie")).foregroundStyle(Color.primary)
                     Spacer()
                     sleepValue.font(.subheadline).foregroundStyle(.secondary)
@@ -3635,7 +3635,7 @@ private struct CreditCard<Content: View>: View {
             Text(title.uppercased())
                 .font(.caption.weight(.bold))
                 .tracking(0.8)
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(Theme.accentText)
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)

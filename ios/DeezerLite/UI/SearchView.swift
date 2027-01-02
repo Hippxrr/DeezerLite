@@ -125,7 +125,7 @@ struct SearchView: View {
                         typing = false
                         player.recognizing = true
                     } label: {
-                        Image(systemName: "waveform.badge.magnifyingglass").foregroundStyle(Theme.accent).frame(width: 40, height: 44)
+                        Image(systemName: "waveform.badge.magnifyingglass").foregroundStyle(Theme.accentText).frame(width: 40, height: 44)
                     }
                     .accessibilityLabel(tr("Reconnaître une musique"))
                 }
@@ -433,7 +433,7 @@ private struct LibraryResults: View {
         if !cards.isEmpty { ShelfRow(title: tr("Artistes, albums et playlists"), cards: cards, onOpen: onOpen).id(found.query) }
         if !tracks.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                Text(tr("Titres")).font(.title3.bold())
+                Text(tr("Titres")).font(.title3.weight(.semibold))
                 LazyVStack(spacing: 14) {
                     // Les résultats jouent à la suite (pas de mix comme pour Deezer : il faut du réseau).
                     ForEach(Array(tracks.enumerated()), id: \.element.id) { i, track in
@@ -554,33 +554,28 @@ private struct TopArtist: View {
                 HStack(spacing: 16) {
                     CoverView(url: card.coverUrl, side: 76, round: true)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(card.title).font(.title3.bold()).lineLimit(1)
+                        Text(card.title).font(.title3.weight(.semibold)).lineLimit(1)
                         Text(card.subtitle.isEmpty ? tr("Artiste") : trCard(card.subtitle)).font(.subheadline).foregroundStyle(.secondary)
                     }
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                    Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.pressable)
             if let latest = found ?? (latestOf == card.id ? latest : nil) {
-                Divider()
                 Button {
                     // Dans les récents, l'artiste (« Album · Jul »), comme les albums de la recherche. Avant, « Album · Album · 2026 ».
                     var album = latest
                     album.subtitle = card.title
                     open(album)
                 } label: {
-                    HStack(spacing: 14) {
-                        CoverView(url: latest.coverUrl, side: 84, radius: 6)
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(tr("Dernière sortie"))
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(Color(uiColor: .systemBackground))
-                                .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(.primary, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    HStack(spacing: 16) {
+                        CoverView(url: latest.coverUrl, side: 76, radius: Theme.cover)
+                        VStack(alignment: .leading, spacing: 3) {
+                            // Avant, une étiquette blanche dans une carte en verre.
+                            Text(tr("Dernière sortie")).font(.caption).foregroundStyle(.secondary)
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text(latest.title).font(.headline).lineLimit(2)
+                                Text(latest.title).fontWeight(.medium).lineLimit(2)
                                 ExplicitBadge(latest.explicit, .filled).font(.subheadline).foregroundStyle(.secondary)
                             }
                             if !latest.subtitle.isEmpty {
@@ -595,8 +590,6 @@ private struct TopArtist: View {
                 .transition(.opacity)
             }
         }
-        .padding(14)
-        .surface(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .padding(.horizontal, 16)
         // Dernière sortie : demandée par le cœur pendant la recherche, dès que l'artiste est connu ; pas encore arrivée avec les
         // résultats, la même demande est attendue ici. Avant, demandée une fois les résultats affichés. La page de l'artiste est
@@ -648,8 +641,8 @@ private struct TrackPages: View {
             // de s'ouvrir par-dessus, et un nouvel appui sur l'onglet Recherche ne la refermait pas.
             NavigationLink(value: SearchTracksPage()) {
                 HStack(spacing: 6) {
-                    Text(tr("Titres")).font(.title3.bold())
-                    Image(systemName: "chevron.right").font(.subheadline.weight(.bold)).foregroundStyle(.secondary)
+                    Text(tr("Titres")).font(.title3.weight(.semibold))
+                    Image(systemName: "chevron.right").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                     Spacer()
                 }
                 .contentShape(Rectangle())
@@ -719,7 +712,7 @@ private struct HistoryTrackMenu: ViewModifier {
         let update = followed ? status.update : player.downloadStates[track.id]
         let liked = followed ? status.liked : player.lovedIds.contains(track.id)
         content
-            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
             .contextMenu {
                 TrackMenu(track: track,
                           downloaded: downloaded,
@@ -749,11 +742,11 @@ private struct HistoryList: View {
         if !shown.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text(tr("Récents")).font(.title3.bold())
+                    Text(tr("Récents")).font(.title3.weight(.semibold))
                     Spacer()
                     Button(tr("Tout effacer")) { clearAll() }
                         .font(.subheadline)
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(Theme.accentText)
                 }
                 .padding(.bottom, 6)
                 ForEach(shown, id: \.key) { entry in
@@ -829,16 +822,16 @@ private struct HistoryList: View {
         // Pochettes choisies sur ce téléphone (MP3, playlists, Titres aimés), comme partout ailleurs. Titre en cours : marqué
         // sur sa pochette, comme dans les listes.
         case .track:
-            CoverView(url: trackCover(entry), side: 44, radius: 4)
+            CoverView(url: trackCover(entry), side: 44, radius: Theme.cover)
                 .overlay {
                     if let id = entry.trackId, player.currentId == id {
-                        RoundedRectangle(cornerRadius: 4, style: .continuous).fill(.black.opacity(0.5))
+                        RoundedRectangle(cornerRadius: Theme.cover, style: .continuous).fill(.black.opacity(0.5))
                         PlayingBars(playing: player.isPlaying && !player.showFullPlayer)
                     }
                 }
         case .card:
             CoverView(url: entry.card.flatMap { player.coverURL(kind: $0.kind, id: $0.id, fallback: $0.coverUrl) },
-                      side: 44, radius: 4, round: entry.card?.kind == "artist")
+                      side: 44, radius: Theme.cover, round: entry.card?.kind == "artist")
         }
     }
 

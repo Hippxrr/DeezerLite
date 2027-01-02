@@ -91,7 +91,8 @@ struct PodcastView: View {
                     .padding(.horizontal, 18)
                     .padding(.vertical, 9)
                     .foregroundStyle(following ? Color.primary : Theme.onAccent) // avant, blanc, même sur un accent très clair
-                    .background(following ? AnyShapeStyle(Theme.card) : AnyShapeStyle(Theme.accent), in: Capsule())
+                    .background(following ? AnyShapeStyle(Theme.card) : AnyShapeStyle(Theme.accent),
+                                in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
             }
             .buttonStyle(.pressable)
             .sensoryFeedback(.success, trigger: following) { _, on in on }
@@ -187,16 +188,16 @@ struct EpisodeRow: View {
         let progress = player.episodeProgress[episode.id]
         Button(action: onPlay) {
             HStack(spacing: 12) {
-                CoverView(url: episode.coverUrl, side: 56, radius: 5)
+                CoverView(url: episode.coverUrl, side: 56, radius: Theme.cover)
                     .overlay {
                         if isCurrent {
-                            RoundedRectangle(cornerRadius: 5, style: .continuous).fill(.black.opacity(0.5))
+                            RoundedRectangle(cornerRadius: Theme.cover, style: .continuous).fill(.black.opacity(0.5))
                             PlayingBars(playing: player.isPlaying && !player.showFullPlayer)
                         }
                     }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(episode.title).font(.subheadline.weight(.semibold)).lineLimit(2)
-                        .foregroundStyle(isCurrent ? Theme.accent : Color.primary)
+                        .foregroundStyle(isCurrent ? Theme.accentText : Color.primary)
                     detail(progress).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -209,7 +210,7 @@ struct EpisodeRow: View {
         .disabled(blocked)
         .opacity(blocked ? 0.45 : 1)
         .task(id: episode.id) { player.observeDownloads(status, for: episode.id) }
-        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
         .contextMenu {
             TrackMenu(track: episode, downloaded: downloaded, downloadState: update?.state, liked: false, canRemove: false,
                       onRemove: {}, onOpenAlbum: { openRoute(episode.albumRoute) }, onOpenArtist: { _ in })
@@ -232,7 +233,7 @@ struct EpisodeRow: View {
         let failed = update?.state == .failed
         let look: (icon: String, label: String, color: Color)
         if busy {
-            look = ("stop.circle", tr("Annuler le téléchargement"), Theme.accent)
+            look = ("stop.circle", tr("Annuler le téléchargement"), Theme.accentText)
         } else if failed {
             look = ("exclamationmark.circle", tr("Réessayer"), .red)
         } else if downloaded {
@@ -296,7 +297,7 @@ struct PodcastsLibraryView: View {
                 episodes(tr("Derniers épisodes"), latest)
                 if let podcasts {
                     if !ongoing.isEmpty || !latest.isEmpty, !podcasts.isEmpty {
-                        Text(tr("Podcasts suivis")).font(.title3.bold()).padding(.top, 6)
+                        Text(tr("Podcasts suivis")).font(.title3.weight(.semibold)).padding(.top, 6)
                     }
                     if podcasts.isEmpty {
                         Text(tr("Aucun podcast suivi. Ouvre un podcast et appuie sur « Suivre »."))
@@ -330,7 +331,7 @@ struct PodcastsLibraryView: View {
     @ViewBuilder
     private func episodes(_ title: String, _ list: [Track]) -> some View {
         if !list.isEmpty {
-            Text(title).font(.title3.bold()).padding(.top, 6)
+            Text(title).font(.title3.weight(.semibold)).padding(.top, 6)
             ForEach(list.indices, id: \.self) { i in
                 EpisodeRow(episode: list[i], showPodcast: true) { player.play(list, at: i) }
             }

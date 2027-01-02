@@ -87,8 +87,8 @@ struct HistoryView: View {
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        Text(shown.year == 0 ? tr("Depuis le début") : String(shown.year)).font(.title2.weight(.bold)).lineLimit(1).minimumScaleFactor(0.7)
-                        Image(systemName: "chevron.down").font(.subheadline.weight(.bold)).foregroundStyle(Theme.accent)
+                        Text(shown.year == 0 ? tr("Depuis le début") : String(shown.year)).font(.title3.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                        Image(systemName: "chevron.down").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                     }
                     .foregroundStyle(Color.primary)
                     .contentShape(Rectangle())
@@ -165,7 +165,7 @@ struct HistoryView: View {
             }
             .font(.subheadline.weight(.semibold))
             .buttonStyle(.plain)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
             if updating { HistoryExport(first: false, refresh: refresh) }
         }
         // Alerte au milieu de l'écran : le fichier met des jours à revenir de chez Deezer.
@@ -183,16 +183,14 @@ struct HistoryView: View {
     }
 
     private func numbers(_ s: HistoryStats) -> some View {
-        VStack(spacing: 12) {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                StatTile(MonthView.duration(s.minutes), tr("d'écoute"))
-                StatTile(Self.precise(s.minutesPerDay), tr("par jour en moyenne"), note: tr("%@ les jours d'écoute", Self.precise(s.minutes / max(1, s.listenedDays))))
-                StatTile(number(s.plays), tr("écoutes"), note: tr("%@ par jour d'écoute", number(s.plays / max(1, s.listenedDays))))
-                StatTile(number(s.artists), tr("artistes"), note: shown.year == 0 ? nil : tr("dont %@ découverts", number(s.discovered)))
-                StatTile(number(s.tracks), tr("titres différents"), note: tr("%@ albums", number(s.albums)))
-                StatTile(number(s.listenedDays), tr("jours d'écoute"), note: tr("%@ d'affilée au plus", number(s.streak)))
-            }
-            StatTile(value(s.bestDayValue), tr("Jour record"), note: Self.day(s.bestDay)) // seule sur sa ligne : toute la largeur
+        VStack(spacing: 0) {
+            StatHero(MonthView.duration(s.minutes), tr("d'écoute"))
+            StatLine(tr("par jour en moyenne"), Self.precise(s.minutesPerDay), note: tr("%@ les jours d'écoute", Self.precise(s.minutes / max(1, s.listenedDays))))
+            StatLine(tr("écoutes"), number(s.plays), note: tr("%@ par jour d'écoute", number(s.plays / max(1, s.listenedDays))))
+            StatLine(tr("artistes"), number(s.artists), note: shown.year == 0 ? nil : tr("dont %@ découverts", number(s.discovered)))
+            StatLine(tr("titres différents"), number(s.tracks), note: tr("%@ albums", number(s.albums)))
+            StatLine(tr("jours d'écoute"), number(s.listenedDays), note: tr("%@ d'affilée au plus", number(s.streak)))
+            StatLine(tr("Jour record"), value(s.bestDayValue), note: Self.day(s.bestDay))
         }
     }
 
@@ -259,8 +257,6 @@ struct HistoryView: View {
             .font(.caption2).foregroundStyle(.secondary).padding(.top, 8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func rankings(_ s: HistoryStats) -> some View {
@@ -348,8 +344,6 @@ private struct StatBars: View {
             }
             .frame(height: 150)
         }
-        .padding(14)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     /// « 2024 · 792 h », ou « 2024 · 17 351 écoutes ».
@@ -391,10 +385,10 @@ private struct HistoryRow: View {
             openRoute(.detail(kind: kind == "artist" ? "artist" : "album", id: link.id, title: item.title))
         } label: {
             HStack(spacing: 12) {
-                Text("\(rank)").font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
-                CoverView(url: link?.pictureUrl, side: 48, radius: 5, round: kind == "artist")
+                Text("\(rank)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
+                CoverView(url: link?.pictureUrl, side: 48, radius: Theme.cover, round: kind == "artist")
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(item.title).font(.subheadline.weight(.medium)).lineLimit(1)
                     Text(kind == "artist" ? tr("Depuis %@", HistoryView.day(item.since, withDay: false)) : item.artist)
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -453,7 +447,7 @@ private struct HistoryExport: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if first {
-                Text(tr("Tes stats depuis le début")).font(.title3.weight(.bold))
+                Text(tr("Tes stats depuis le début")).font(.title3.weight(.semibold))
                 Text(tr("Deezer garde tout ton historique, mais ne le donne que dans un fichier de tes données. Demande-le ici : l'app le récupère quand il est prêt et calcule tes stats sur l'iPhone."))
                     .font(.subheadline).foregroundStyle(.secondary)
             }
@@ -480,7 +474,7 @@ private struct HistoryExport: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
         .overlay { if busy { ProgressView() } }
         // iOS relance la tâche à chaque retour sur l'onglet : redemandé après 5 min seulement (le fichier prend des jours).
         .task(id: "\(player.profileEpoch)-\(refresh)") {
@@ -511,7 +505,7 @@ private struct HistoryExport: View {
         Button(action: act) {
             Text(title).font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 12)
                 .foregroundStyle(Theme.onAccent)
-                .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(Theme.accent, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
         }
         .buttonStyle(.pressable)
         .disabled(busy)

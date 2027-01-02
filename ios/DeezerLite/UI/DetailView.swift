@@ -588,7 +588,7 @@ struct DetailView: View {
                 // l'artiste, ou propose le choix s'ils sont plusieurs (album en commun).
                 if d.kind == "album", !d.artists.isEmpty {
                     let names = Text(d.artists.map(\.title).joined(separator: ", "))
-                        .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent).multilineTextAlignment(.center)
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accentText).multilineTextAlignment(.center)
                     if d.artists.count == 1 {
                         Button { openArtist(d.artists[0]) } label: { names }
                             .buttonStyle(.pressable)
@@ -725,7 +725,7 @@ struct DetailView: View {
                 CoverView(url: coverURL(d), side: side, radius: 0)
                 LinearGradient(colors: [.clear, Theme.background.opacity(0.85)], startPoint: .center, endPoint: .bottom)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(d.title).font(.system(size: 40, weight: .heavy)).lineLimit(2).minimumScaleFactor(0.6)
+                    Text(d.title).font(.system(size: 40, weight: .bold)).lineLimit(2).minimumScaleFactor(0.6)
                     let fans = trCard(d.subtitle.replacingOccurrences(of: "Artiste · ", with: ""))
                     if !fans.isEmpty { Text(fans).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary) }
                 }
@@ -820,7 +820,7 @@ struct DetailView: View {
     private func artistBody(_ d: Detail) -> some View {
         if !d.tracks.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                Text(tr("Populaires")).font(.title3.bold()).padding(.horizontal, 16)
+                Text(tr("Populaires")).font(.title3.weight(.semibold)).padding(.horizontal, 16)
                 topTracks(Array(d.tracks.prefix(10)))
             }
         }

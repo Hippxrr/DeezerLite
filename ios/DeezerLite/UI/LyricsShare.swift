@@ -43,7 +43,7 @@ struct LyricsShareSheet: View {
         NavigationStack {
             VStack(spacing: 14) {
                 LyricsCard(track: request.track, lines: chosen, cover: cover, backdrop: backdrop)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.window, style: .continuous))
                     .scaleEffect(Self.previewScale)
                     .frame(width: LyricsCard.size.width * Self.previewScale, height: LyricsCard.size.height * Self.previewScale)
                     .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
@@ -57,7 +57,7 @@ struct LyricsShareSheet: View {
                                 Button { toggle(i) } label: {
                                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                                         Image(systemName: on ? "checkmark.circle.fill" : "circle")
-                                            .foregroundStyle(on ? Theme.accent : Color.secondary)
+                                            .foregroundStyle(on ? Theme.accentText : Color.secondary)
                                         Text(request.lines[i].text)
                                             .font(.body.weight(on ? .semibold : .regular))
                                             .multilineTextAlignment(.leading)
@@ -88,6 +88,7 @@ struct LyricsShareSheet: View {
                         // Aucune ligne cochée : bouton grisé (avant, un chargement sans fin à la place).
                         Button { if let image = render() { share(image) } } label: { Text(tr("Partager")).bold() }
                             .disabled(picked.isEmpty)
+                            .tint(Theme.accent) // bouton rempli sur iOS 26 : la couleur pleine, pas celle des textes
                     } else {
                         ProgressView()
                     }
@@ -169,7 +170,7 @@ struct LyricsCard: View {
                         }
                     }
                     .frame(width: 58, height: 58)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cover, style: .continuous))
                     .shadow(color: .black.opacity(0.4), radius: 8, y: 4)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(track.title).font(.system(size: 17, weight: .bold)).lineLimit(1)

@@ -83,7 +83,7 @@ struct RecapBubble: View {
                 Button { MonthRecap.shared.open(player) } label: {
                     // Une ligne. Avant, un graphique dans un rond de couleur et deux lignes de texte.
                     HStack(spacing: 9) {
-                        Image(systemName: "calendar").font(.system(size: 17, weight: .medium)).foregroundStyle(Theme.accent)
+                        Image(systemName: "calendar").font(.system(size: 17, weight: .medium)).foregroundStyle(Theme.accentText)
                         Text(MonthRecap.title(month)).font(.subheadline.weight(.semibold)).lineLimit(1)
                         Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     }
@@ -115,6 +115,6 @@ private struct ArrowBubble: Shape {
         tip.addQuadCurve(to: CGPoint(x: x + 2, y: rect.minY + 2), control: CGPoint(x: x, y: rect.minY))
         tip.addLine(to: CGPoint(x: x + 11, y: box.minY + 3))
         tip.closeSubpath()
-        return Path(roundedRect: box, cornerRadius: 14, style: .continuous).union(tip)
+        return Path(roundedRect: box, cornerRadius: Theme.radius, style: .continuous).union(tip)
     }
 }

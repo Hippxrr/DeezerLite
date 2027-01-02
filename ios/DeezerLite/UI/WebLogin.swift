@@ -49,6 +49,11 @@ private struct WebLoginView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent() // tout en mémoire, effacé avec la page
+        // Toujours en anglais, comme la page de connexion de l'app : Deezer choisit la langue selon le pays (« /fr/login/ »).
+        config.userContentController.addUserScript(WKUserScript(source: """
+            if (location.host === "account.deezer.com" && /^\\/(?!en\\/)[a-z-]{2,5}\\/login/.test(location.pathname))
+              location.replace(location.pathname.replace(/^\\/[a-z-]+/, "/en") + location.search + location.hash);
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let web = WKWebView(frame: .zero, configuration: config)
         // Site « ordinateur » : la version mobile pousse vers l'app Deezer au lieu d'afficher la connexion.
         web.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"

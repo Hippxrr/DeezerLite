@@ -33,7 +33,7 @@ struct PlaylistChooser: View {
                             dismiss()
                         } label: {
                             HStack(spacing: 12) {
-                                CoverView(url: player.coverURL(card), side: 44, radius: 4)
+                                CoverView(url: player.coverURL(card), side: 44, radius: Theme.cover)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(card.title).lineLimit(1)
                                     if !card.subtitle.isEmpty {
@@ -120,9 +120,9 @@ private struct NewPlaylistSheet: View {
                             }
                         }
                         .frame(width: 56, height: 56)
-                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.cover, style: .continuous))
                         PhotosPicker(selection: $photo, matching: .images) {
-                            Text(tr("Choisir la pochette…"))
+                            Text(tr("Choisir la pochette…")).foregroundStyle(Theme.accentText)
                         }
                     }
                     if preview != nil {

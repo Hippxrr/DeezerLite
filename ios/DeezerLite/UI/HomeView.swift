@@ -4,7 +4,7 @@ struct HomeView: View {
     @Environment(Player.self) private var player
     @Environment(\.openRoute) private var openRoute
     @State private var reordering = false
-    /// Réglages › Accueil : Flow, titres aimés et épinglés en grille (pochette et nom), au lieu de lignes ; 2, 3 ou 4 par ligne.
+    /// Réglages › Accueil : Flow, titres aimés et épinglés en grandes pochettes, au lieu des tuiles ; 2, 3 ou 4 par ligne.
     @AppStorage("homeGrid") private var homeGrid = false
     @AppStorage("homeGridColumns") private var columns = 3
     /// Largeur de la page, marges ôtées : taille des carrés de la grille.
@@ -20,18 +20,19 @@ struct HomeView: View {
                     .padding(.horizontal, 16)
                     .padding(.bottom, -24) // 16 sous le titre de la page
                 // Flow, titres aimés, épinglés : appui long puis « Réorganiser l'accueil » pour changer l'ordre. En grille : 2, 3 ou
-                // 4 carrés par ligne à la largeur de l'écran (rien avant sa mesure : pas de lignes affichées un instant). Une pile et non un
+                // 4 carrés par ligne à la largeur de l'écran (rien avant sa mesure : pas de tuiles affichées un instant). Une pile et non un
                 // `Group` : les modificateurs d'un `Group` vont à chacun de ses enfants, et sans enfant (grille avant la mesure) la
                 // largeur n'était jamais mesurée, la grille ne s'affichait pas au lancement.
                 VStack(alignment: .leading, spacing: 0) {
                     if !homeGrid {
-                        VStack(spacing: 12) {
-                            ForEach(items, id: \.id) { item in row(item, count: items.count) }
+                        // Avant, une grosse carte par ligne : cinq éléments remplissaient presque l'écran.
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible())], spacing: 8) {
+                            ForEach(items, id: \.id) { item in row(item, count: items.count, shape: .tile) }
                         }
                     } else if width > 0 {
                         let tile = ((width - 12 * CGFloat(columns - 1)) / CGFloat(columns)).rounded(.down)
                         LazyVGrid(columns: Array(repeating: GridItem(.fixed(tile), spacing: 12), count: columns), alignment: .leading, spacing: 20) {
-                            ForEach(items, id: \.id) { item in row(item, count: items.count, tile: tile) }
+                            ForEach(items, id: \.id) { item in row(item, count: items.count, shape: .square(tile)) }
                         }
                     }
                 }
@@ -83,18 +84,12 @@ struct HomeView: View {
         .task { await player.loadHome(force: false, quiet: player.home != nil) }
     }
 
-    /// `tile` : côté du carré en grille ; `nil` : en ligne.
     @ViewBuilder
-    private func row(_ item: HomeItem, count: Int, tile: CGFloat? = nil) -> some View {
+    private func row(_ item: HomeItem, count: Int, shape: ItemShape) -> some View {
         switch item {
         case .flow:
             Button { player.tapFlow() } label: {
-                // Nuage posé par-dessus la carte, hors de son verre : dedans, le verre était recalculé à chaque image de
-                // l'animation (iOS 26). Même place qu'avant : la pochette de 64 points, à 10 points du bord (en grille, le carré).
-                ItemRow(title: "Flow", subtitle: "", trailing: nil, tile: tile) { FlowArt(side: tile ?? 64) }
-                    .overlay(alignment: tile == nil ? .leading : .top) {
-                        FlowPulse(side: tile ?? 64).frame(width: tile ?? 64, height: tile ?? 64).padding(.leading, tile == nil ? 10 : 0)
-                    }
+                ItemRow(title: "Flow", subtitle: "", shape: shape) { FlowArt(side: shape.side, radius: shape.radius, pulse: true) }
             }
             .buttonStyle(.pressable)
             .contextMenu {
@@ -105,7 +100,7 @@ struct HomeView: View {
                 reorderButton(count)
             }
         case .loved:
-            LovedRow(tile: tile) { openRoute(.loved) }
+            LovedRow(shape: shape) { openRoute(.loved) }
                 .contextMenu {
                     DownloadCollectionMenu(card: player.lovedMenuCard)
                     Button { withAnimation { player.setLovedOnHome(false) } } label: {
@@ -116,7 +111,7 @@ struct HomeView: View {
                     reorderButton(count)
                 }
         case .pin(let pin):
-            CardRow(card: pin.card, onReorder: count > 1 ? { reordering = true } : nil, tile: tile)
+            CardRow(card: pin.card, onReorder: count > 1 ? { reordering = true } : nil, shape: shape)
         }
     }
 
@@ -148,8 +143,6 @@ private struct HomeOrderView: View {
                         ids.move(fromOffsets: from, toOffset: to)
                         player.setHomeOrder(ids)
                     }
-                } footer: {
-                    Text(tr("Fais glisser avec les poignées à droite."))
                 }
             }
             .environment(\.editMode, .constant(.active))
@@ -162,7 +155,7 @@ private struct HomeOrderView: View {
             }
             .sensoryFeedback(.selection, trigger: player.homeItems.map(\.id))
         }
-        .tint(Theme.accent)
+        .tint(Theme.accentText)
     }
 
     @ViewBuilder
@@ -170,7 +163,7 @@ private struct HomeOrderView: View {
         switch item {
         case .flow: FlowArt(side: 40)
         case .loved:
-            if let url = player.lovedCover { CoverView(url: url, side: 40, radius: 5) } else { LovedArt(side: 40, radius: 5) }
+            if let url = player.lovedCover { CoverView(url: url, side: 40, radius: Theme.cover) } else { LovedArt(side: 40) }
         case .pin(let pin): CardArt(card: pin.card, side: 40)
         }
     }
@@ -187,18 +180,17 @@ private struct HomeOrderView: View {
 /// Titres aimés : la pochette choisie sur Deezer (ou le cœur), comme une playlist.
 private struct LovedRow: View {
     @Environment(Player.self) private var player
-    /// Côté du carré en grille (voir `HomeView`) ; `nil` : en ligne.
-    var tile: CGFloat?
+    let shape: ItemShape
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             ItemRow(title: player.lovedTitle, subtitle: player.lovedIds.count == 1 ? tr("1 titre") : tr("%@ titres", number(player.lovedIds.count)),
-                    tile: tile) {
+                    shape: shape) {
                 if let url = player.lovedCover {
-                    CoverView(url: url, side: tile ?? 64, radius: 6)
+                    CoverView(url: url, side: shape.side, radius: shape.radius)
                 } else {
-                    LovedArt(side: tile ?? 64, radius: 6)
+                    LovedArt(side: shape.side, radius: shape.radius)
                 }
             }
         }
@@ -216,7 +208,7 @@ private struct TrackMixShelf: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.title3.bold()).padding(.horizontal, 16)
+            Text(title).font(.title3.weight(.semibold)).padding(.horizontal, 16)
                 .contextMenu {
                     Button(role: .destructive, action: onHide) { Label(tr("Masquer « %@ » de l'accueil", hideLabel), systemImage: "eye.slash") }
                 }
@@ -237,20 +229,20 @@ private struct TrackMixShelf: View {
         let isCurrent = player.currentId == Int64(bitPattern: card.id)
         return Button { player.playTrackMix(card.id, title: card.title) } label: {
             HStack(spacing: 12) {
-                CoverView(url: card.coverUrl, side: 64, radius: 6)
+                CoverView(url: card.coverUrl, side: 64, radius: Theme.cover)
                     .overlay {
                         if isCurrent {
-                            RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.black.opacity(0.5))
+                            RoundedRectangle(cornerRadius: Theme.cover, style: .continuous).fill(.black.opacity(0.5))
                             PlayingBars(playing: player.isPlaying && !player.showFullPlayer)
                         }
                     }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(card.title).font(.subheadline.weight(.semibold)).lineLimit(1).foregroundStyle(isCurrent ? Theme.accent : .primary)
+                    Text(card.title).font(.subheadline.weight(.medium)).lineLimit(1).foregroundStyle(isCurrent ? Theme.accentText : .primary)
                     Text(card.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
             }
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.cover, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.pressable)

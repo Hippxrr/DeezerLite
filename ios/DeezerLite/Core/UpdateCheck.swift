@@ -119,19 +119,16 @@ final class UpdateCheck {
     struct NoteLine {
         var text: String
         var bullet = false
-        var title = false
     }
 
     /// Le texte de la release, ligne par ligne : « - » devient une puce, sa suite en retrait la rejoint (coupée à la largeur
-    /// d'un ordinateur), et une ligne soulignée de tirets est un titre.
+    /// d'un ordinateur) ; les lignes de tirets sous les titres sont retirées.
     nonisolated static func lines(_ notes: String) -> [NoteLine] {
         var out: [NoteLine] = []
         for raw in notes.components(separatedBy: .newlines) {
             let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty { continue }
-            if line.allSatisfy({ $0 == "-" }) {
-                if !out.isEmpty { out[out.count - 1].title = true }
-            } else if line.hasPrefix("- ") {
+            if line.allSatisfy({ $0 == "-" }) { continue } // vide, ou souligné d'un titre
+            if line.hasPrefix("- ") {
                 out.append(NoteLine(text: String(line.dropFirst(2)), bullet: true))
             } else if raw.hasPrefix(" "), out.last?.bullet == true {
                 out[out.count - 1].text += " " + line
@@ -167,109 +164,85 @@ struct UpdateNotice: ViewModifier {
     }
 
     private func card(_ version: String, notes: String) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
-        let box = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        return VStack(spacing: 16) {
-            Image(systemName: "arrow.down.circle.fill")
-                .font(.system(size: 30))
-                .foregroundStyle(Theme.onAccent)
-                .frame(width: 60, height: 60)
-                .background(Theme.accent, in: Circle())
-            Text(tr("Mise à jour disponible")).font(.title3.bold())
-            HStack(spacing: 8) {
-                Text(UpdateCheck.current)
-                Image(systemName: "arrow.right")
-                Text(version)
+        // Avant : rond et bordure à la couleur du thème, versions en pastille, bloc bleu Discord. Même fenêtre sur PC et Mac.
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(tr("Mise à jour %@", version)).font(.title3.weight(.semibold))
+                Text(tr("Tu as la version %@", UpdateCheck.current)).font(.subheadline).foregroundStyle(.secondary)
             }
-            .font(.footnote.weight(.bold).monospacedDigit())
-            .foregroundStyle(Theme.accent)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Theme.accent.opacity(0.18), in: Capsule())
             if !notes.isEmpty {
-                Text(tr("Voici ce qui a changé :")).font(.subheadline).foregroundStyle(.secondary)
                 // Court : à sa taille ; long : il défile dans la place qui reste. Hauteur bornée sur la fenêtre, pas ici : une
                 // hauteur maximale étirerait le cadre, avec du vide autour d'un texte court.
-                let text = notesText(version, notes)
+                let text = notesText(notes)
                 ViewThatFits(in: .vertical) {
                     text
                     ScrollView { text }
                 }
-                .background(Theme.card, in: box)
-                .clipShape(box)
             }
             discordButton
-            Button {
-                UpdateCheck.shared.announced = nil
-                openURL(UpdateCheck.shared.download)
-            } label: {
-                Text(tr("Mettre à jour"))
-                    .font(.headline)
-                    .foregroundStyle(Theme.onAccent)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 15)
-                    .background(Theme.accent, in: box)
+            HStack(spacing: 8) {
+                button(tr("Plus tard"), Color.primary, Color.primary.opacity(0.1)) { UpdateCheck.shared.announced = nil }
+                button(tr("Mettre à jour"), Theme.onAccent, Theme.accent) {
+                    UpdateCheck.shared.announced = nil
+                    openURL(UpdateCheck.shared.download)
+                }
             }
-            .buttonStyle(.pressable)
-            Button { UpdateCheck.shared.announced = nil } label: {
-                Text(tr("Plus tard"))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
         }
-        .padding(22)
-        .background(Color(uiColor: .secondarySystemBackground), in: shape) // plein : lisible par-dessus n'importe quelle page
-        .overlay(shape.strokeBorder(Theme.accent.opacity(0.3)))
+        .padding(20)
+        // Plein : lisible par-dessus n'importe quelle page.
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: Theme.window, style: .continuous))
         .frame(maxWidth: 350, maxHeight: 620)
         .padding(24)
+    }
+
+    private func button(_ title: String, _ color: Color, _ back: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).fontWeight(.semibold).lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(color)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .background(back, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
+        }
+        .buttonStyle(.pressable)
     }
 
     /// Invitation au serveur Discord. En anglais pour tous, comme les nouveautés. La fenêtre reste ouverte : la mise à jour est
     /// encore là au retour.
     private var discordButton: some View {
         Button { openURL(UpdateCheck.discord) } label: {
-            HStack(spacing: 12) {
-                Image("Discord").resizable().scaledToFit().frame(width: 28, height: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: "Join our Discord").font(.subheadline.bold())
-                    Text(verbatim: "Feel free to drop by!").font(.caption)
+            VStack(spacing: 0) {
+                Divider()
+                HStack(spacing: 12) {
+                    Image("Discord").renderingMode(.template).resizable().scaledToFit().frame(width: 22, height: 22).foregroundStyle(.secondary)
+                    Text(verbatim: "Join our Discord").font(.subheadline)
+                    Spacer(minLength: 0)
+                    Image(systemName: "arrow.up.right").font(.footnote).foregroundStyle(.tertiary)
                 }
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                Image(systemName: "arrow.up.right").font(.footnote.bold())
+                .foregroundStyle(Color.primary)
+                .padding(.top, 14)
+                .padding(.bottom, 4)
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            // Le violet-bleu de Discord.
-            .background(Color(red: 0.345, green: 0.396, blue: 0.949), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.pressable)
     }
 
-    private func notesText(_ version: String, _ notes: String) -> some View {
+    private func notesText(_ notes: String) -> some View {
         let lines = UpdateCheck.lines(notes)
         return VStack(alignment: .leading, spacing: 8) {
-            Text(version).fontWeight(.bold).foregroundStyle(Theme.accent)
             ForEach(lines.indices, id: \.self) { i in
                 let line = lines[i]
                 if line.bullet {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(verbatim: "•").foregroundStyle(Theme.accent)
+                        Text(verbatim: "•").foregroundStyle(.secondary)
                         Text(verbatim: line.text)
                     }
                 } else {
-                    Text(verbatim: line.text).fontWeight(.bold).foregroundStyle(line.title ? Theme.accent : Color.primary)
+                    Text(verbatim: line.text).fontWeight(.semibold)
                 }
             }
         }
-        .font(.footnote)
+        .font(.subheadline)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
     }
 }

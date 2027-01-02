@@ -155,7 +155,7 @@ struct RootView: View {
             if now == .active { ThemeStore.applyStyle(ThemeStore.shared.appearance.style) } else { QuickAction.publish(player) }
         }
         .modifier(UpdateNotice()) // nouvelle version sur GitHub, sous l'animation de lancement
-        .tint(Theme.accent)
+        .tint(Theme.accentText)
         .toastOverlay()
         .overlay {
             if launchCover {
@@ -171,6 +171,8 @@ struct RootView: View {
     }
 }
 
+/// Connexion, toujours en anglais (voir `LanguageStore.loginOpen`). Alignée à gauche, comme les pages de l'app. Avant : le logo, le
+/// nom de l'app en gros, et tout au centre.
 struct LoginView: View {
     @Environment(Player.self) private var player
     @State private var arl = ""
@@ -179,75 +181,67 @@ struct LoginView: View {
     @State private var showArl = false
 
     var body: some View {
-        ZStack {
-            // Fond uni (avant : un dégradé de la couleur de l'app).
-            Theme.background.ignoresSafeArea()
-            // Défilable : sur un petit iPhone (SE), le champ arl passait sous le clavier. Toute la hauteur quand il y a la
-            // place (même mise en page qu'avant).
-            GeometryReader { geo in
-                ScrollView {
-                    VStack(spacing: 22) {
-                        Spacer()
-                        // Logo de l'app, le même que sur l'écran de lancement (avant : une icône « vague » du système).
-                        Image("LaunchLogo")
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 110, height: 110)
-                            .accessibilityHidden(true)
-                        VStack(spacing: 6) {
-                            Text("Deezer Lite").font(.largeTitle.bold())
-                            Text(tr("Ta musique Deezer, légère et rapide.")).font(.subheadline).foregroundStyle(.secondary)
+        // Défilable : sur un petit iPhone (SE), le champ arl passait sous le clavier. Toute la hauteur quand il y a la place.
+        GeometryReader { geo in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(tr("Se connecter")).font(.largeTitle.bold())
+                    Text(tr("Deezer s'ouvre dans sa propre page. L'app ne voit jamais ton mot de passe."))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .padding(.top, 8)
+                    Button { web = true } label: {
+                        HStack {
+                            if busy { ProgressView().tint(Theme.onAccent) }
+                            Text(busy ? tr("Connexion…") : tr("Continuer avec Deezer")).font(.headline)
                         }
-                        Spacer()
-                        Button { web = true } label: {
-                            HStack {
-                                if busy { ProgressView().tint(Theme.onAccent) }
-                                Text(busy ? tr("Connexion…") : tr("Se connecter avec Deezer")).font(.headline)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 16)
-                            .foregroundStyle(Theme.onAccent)
-                            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        }
-                        .buttonStyle(.pressable)
-                        .disabled(busy)
-
-                        // Autre moyen : coller le cookie « arl » (comme sur la version bureau).
-                        VStack(spacing: 12) {
-                            Button { withAnimation(.snappy) { showArl.toggle() } } label: {
-                                HStack(spacing: 6) {
-                                    Text(tr("Utiliser un cookie arl"))
-                                    Image(systemName: "chevron.down").rotationEffect(.degrees(showArl ? 180 : 0))
-                                }
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.secondary)
-                            }
-                            if showArl {
-                                HStack(spacing: 10) {
-                                    SecureField("arl", text: $arl)
-                                        .textContentType(.password)
-                                        .textInputAutocapitalization(.never)
-                                        .autocorrectionDisabled()
-                                        .submitLabel(.go)
-                                        .onSubmit(loginWithArl)
-                                    Button(action: loginWithArl) { Image(systemName: "arrow.right.circle.fill").font(.title2) }
-                                        .disabled(arl.trimmingCharacters(in: .whitespaces).isEmpty || busy)
-                                        .accessibilityLabel(tr("Se connecter"))
-                                }
-                                .padding(14)
-                                .surface(RoundedRectangle(cornerRadius: 14, style: .continuous), interactive: false)
-                                .transition(.opacity.combined(with: .move(edge: .top)))
-                            }
-                        }
-                        .padding(.bottom, 12)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 15)
+                        .foregroundStyle(Theme.onAccent)
+                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
                     }
-                    .padding(24)
-                    .frame(minHeight: geo.size.height)
+                    .buttonStyle(.pressable)
+                    .disabled(busy)
+                    .padding(.top, 28)
+
+                    // Autre moyen : coller le cookie « arl » (comme sur la version bureau).
+                    Divider().padding(.top, 28)
+                    Button { withAnimation(.snappy) { showArl.toggle() } } label: {
+                        HStack {
+                            Text(tr("Utiliser un cookie arl"))
+                            Spacer()
+                            Image(systemName: "chevron.down").font(.caption.weight(.semibold)).rotationEffect(.degrees(showArl ? 180 : 0))
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if showArl {
+                        HStack(spacing: 10) {
+                            SecureField("arl", text: $arl)
+                                .textContentType(.password)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .submitLabel(.go)
+                                .onSubmit(loginWithArl)
+                            Button(action: loginWithArl) { Image(systemName: "arrow.right.circle.fill").font(.title2) }
+                                .disabled(arl.trimmingCharacters(in: .whitespaces).isEmpty || busy)
+                                .accessibilityLabel(tr("Se connecter"))
+                        }
+                        .padding(14)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
+                        .transition(.opacity)
+                    }
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .scrollDismissesKeyboard(.interactively)
+                .frame(maxWidth: 420) // iPad et iPhone couché : pas étiré sur toute la largeur
+                .padding(24)
+                .frame(maxWidth: .infinity, minHeight: geo.size.height)
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
         }
+        .background(Theme.background.ignoresSafeArea())
         .sheet(isPresented: $web) {
             WebLoginSheet { cookie in login(cookie) }
         }

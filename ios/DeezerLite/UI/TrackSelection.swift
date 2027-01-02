@@ -35,7 +35,7 @@ struct SelectionMark: View {
             let picked = selection.ids.contains(id)
             Image(systemName: picked ? "checkmark.circle.fill" : "circle")
                 .font(.title3)
-                .foregroundStyle(picked ? Theme.accent : Color.secondary)
+                .foregroundStyle(picked ? Theme.accentText : Color.secondary)
                 .transition(.move(edge: .leading).combined(with: .opacity))
                 .accessibilityAddTraits(picked ? .isSelected : [])
         }
@@ -167,7 +167,7 @@ struct SelectionBar: ViewModifier {
     private func item(_ title: String, _ icon: String, tint: Color? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 20, weight: .medium)).foregroundStyle(tint ?? Theme.accent).frame(height: 24)
+                Image(systemName: icon).font(.system(size: 20, weight: .medium)).foregroundStyle(tint ?? Theme.accentText).frame(height: 24)
                 if !labelsHidden {
                     Text(title).font(.caption2.weight(.medium)).foregroundStyle(tint ?? Color.primary).lineLimit(1).minimumScaleFactor(0.7)
                 }

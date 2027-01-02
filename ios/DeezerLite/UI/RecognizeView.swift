@@ -74,11 +74,11 @@ private struct RecognizeView: View {
             VStack(spacing: 24) {
                 Image(systemName: "waveform")
                     .font(.system(size: 64, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(Theme.accentText)
                     .symbolEffect(.variableColor.iterative, options: .repeating)
                     .frame(width: 150, height: 150)
                     .surface(Circle(), interactive: false)
-                Text(tr("J'écoute…")).font(.title3.bold())
+                Text(tr("J'écoute…")).font(.title3.weight(.semibold))
                 Text(tr("Approche l'iPhone de la musique. Fredonner ne marche pas."))
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
@@ -100,7 +100,7 @@ private struct RecognizeView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(saved)
-                Button(tr("Écouter encore")) { round += 1 }.font(.subheadline)
+                Button(tr("Écouter encore")) { round += 1 }.font(.subheadline).tint(Theme.accentText)
             }
         case .nothing:
             message("questionmark", tr("Musique non reconnue"), tr("Rapproche l'iPhone du son, ou essaie à un autre moment du morceau."))
@@ -112,7 +112,7 @@ private struct RecognizeView: View {
                 Button(tr("Ouvrir les réglages")) {
                     if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.bordered).tint(Theme.accentText)
             }
         }
     }
@@ -120,7 +120,7 @@ private struct RecognizeView: View {
     private func label(_ icon: String, _ title: String, _ text: String) -> some View {
         VStack(spacing: 12) {
             Image(systemName: icon).font(.system(size: 44)).foregroundStyle(.secondary)
-            Text(title).font(.title3.bold()).multilineTextAlignment(.center)
+            Text(title).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
             Text(text).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
     }
@@ -128,7 +128,7 @@ private struct RecognizeView: View {
     private func message(_ icon: String, _ title: String, _ text: String) -> some View {
         VStack(spacing: 20) {
             label(icon, title, text)
-            Button(tr("Réessayer")) { round += 1 }.buttonStyle(.bordered)
+            Button(tr("Réessayer")) { round += 1 }.buttonStyle(.bordered).tint(Theme.accentText)
         }
     }
 
@@ -210,7 +210,7 @@ private struct UnknownSongCard: View {
         VStack(alignment: .leading, spacing: 8) {
             Image(systemName: "music.note").font(.system(size: 44, weight: .semibold)).foregroundStyle(accent)
             Spacer(minLength: 12)
-            Text(title).font(.system(size: 34, weight: .heavy)).lineLimit(4).minimumScaleFactor(0.5)
+            Text(title).font(.system(size: 34, weight: .bold)).lineLimit(4).minimumScaleFactor(0.5)
             Text(artist).font(.system(size: 21, weight: .semibold)).opacity(0.8).lineLimit(2).minimumScaleFactor(0.6)
             Spacer(minLength: 12)
             Text(tr("Reconnue le %@", Date().formatted(.dateTime.day().month(.wide).year().locale(LanguageStore.shared.locale))))
@@ -236,9 +236,9 @@ private struct RecognizedTrack: View {
 
     var body: some View {
         VStack(spacing: 20) {
-            CoverView(url: track.coverUrl, side: 190, radius: 10)
+            CoverView(url: track.coverUrl, side: 190, radius: Theme.radius)
             VStack(spacing: 4) {
-                Text(track.title).font(.title3.bold()).lineLimit(2).multilineTextAlignment(.center)
+                Text(track.title).font(.title3.weight(.semibold)).lineLimit(2).multilineTextAlignment(.center)
                 Text(track.artist).foregroundStyle(.secondary).lineLimit(1)
             }
             Button(action: onPlay) {
@@ -247,7 +247,7 @@ private struct RecognizedTrack: View {
                     .foregroundStyle(Theme.onAccent)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
-                    .background(Theme.accent, in: Capsule())
+                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
             }
             .buttonStyle(.pressable)
             .disabled(player.blocked(track))

@@ -15,7 +15,7 @@ struct ProfilePicker: View {
                     ToolbarItem(placement: .topBarTrailing) { Button("OK") { dismiss() }.fontWeight(.semibold) }
                 }
         }
-        .tint(Theme.accent)
+        .tint(Theme.accentText)
     }
 }
 
@@ -59,7 +59,7 @@ struct ProfileBadge: View {
             Text(profile.name).font(.subheadline.weight(.semibold)).lineLimit(1)
             Text(profile.current ? tr("Profil ouvert") : profile.kid ? tr("Enfant") : profile.main ? tr("Titulaire") : " ")
                 .font(.caption)
-                .foregroundStyle(profile.current ? Theme.accent : .secondary)
+                .foregroundStyle(profile.current ? Theme.accentText : .secondary)
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())

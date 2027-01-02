@@ -9,7 +9,7 @@ struct EqualizerPanel: View {
         VStack(spacing: 0) {
             Toggle(isOn: Binding(get: { player.eqPreset != .off }, set: { on in withAnimation(.easeOut(duration: 0.2)) { player.setEqOn(on) } })) {
                 HStack(spacing: 12) {
-                    Image(systemName: "slider.vertical.3").foregroundStyle(Theme.accent).frame(width: 26)
+                    Image(systemName: "slider.vertical.3").foregroundStyle(Theme.accentText).frame(width: 26)
                     Text(tr("Égaliseur"))
                 }
             }
@@ -90,7 +90,7 @@ struct EqBandSlider: View {
                 Capsule().fill(Color.primary.opacity(0.12)).frame(width: 6).frame(maxHeight: .infinity)
                 // Trait du 0 dB.
                 Rectangle().fill(Color.primary.opacity(0.25)).frame(width: 18, height: 1).offset(y: travel / 2 + knob.height / 2)
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
                     .fill(value == 0 ? Color.white : Theme.accent)
                     .overlay { Capsule().fill(value == 0 ? Color.black.opacity(0.6) : Theme.onAccent).frame(width: 14, height: 2) }
                     .frame(width: knob.width, height: knob.height)

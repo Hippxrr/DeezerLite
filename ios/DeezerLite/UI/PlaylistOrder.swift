@@ -49,14 +49,14 @@ struct PlaylistOrderView: View {
                 }
             }
         }
-        .tint(Theme.accent)
+        .tint(Theme.accentText)
         // Titres déjà déplacés : un glissement vers le bas ne ferme pas la fenêtre en perdant le nouvel ordre.
         .interactiveDismissDisabled(moved)
     }
 
     private func row(_ track: Track) -> some View {
         HStack(spacing: 12) {
-            CoverView(url: track.coverUrl, side: 40, radius: 4)
+            CoverView(url: track.coverUrl, side: 40, radius: Theme.cover)
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.title).lineLimit(1)
                 Text(track.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)

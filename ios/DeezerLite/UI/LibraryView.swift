@@ -16,16 +16,16 @@ enum LibrarySection: Hashable, CaseIterable {
 
     var icon: String {
         switch self {
-        case .albums: "square.stack.fill"
+        case .albums: "square.stack"
         case .artists: "music.mic"
-        case .downloads: "arrow.down.circle.fill"
-        case .stats: "chart.bar.fill"
-        case .podcasts: "mic.fill"
+        case .downloads: "arrow.down.circle"
+        case .stats: "chart.bar"
+        case .podcasts: "mic"
         }
     }
 }
 
-/// Bibliothèque : quatre rubriques en tuiles, puis les playlists, directement visibles.
+/// Bibliothèque : quatre rubriques en liste, puis les playlists, directement visibles.
 struct LibraryView: View {
     /// Page des MP3 importés (même route à l'ouverture et pour leur nombre gardé en mémoire).
     static let mp3Route = Route.detail(kind: "mp3", id: 0, title: "MP3")
@@ -52,20 +52,19 @@ struct LibraryView: View {
                 header
                 sections
                 HStack {
-                    Text(tr("Playlists")).font(.title3.bold())
+                    Text(tr("Playlists")).font(.title3.weight(.semibold))
                     Spacer()
                     Button { newName = ""; creating = true } label: {
                         Image(systemName: "plus")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.title3)
                             .foregroundStyle(.primary)
-                            .frame(width: 36, height: 36)
-                            .surface(Circle())
-                            .frame(width: 44, height: 44) // zone d'appui de 44 pt, cercle inchangé
+                            .frame(width: 44, height: 44, alignment: .trailing) // zone d'appui de 44 pt, dessin au bord
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.pressable)
                     .accessibilityLabel(tr("Nouvelle playlist"))
                 }
+                .padding(.bottom, -14) // les lignes juste dessous
                 playlistRows
             }
             .padding(.horizontal, 16)
@@ -85,31 +84,30 @@ struct LibraryView: View {
     }
 
     private var sections: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+        // Avant, quatre cartes en verre aux icônes colorées.
+        VStack(spacing: 0) {
             // Podcasts : une ligne parmi les playlists (voir `libraryRows`), pas une rubrique.
             ForEach(LibrarySection.allCases.filter { $0 != .podcasts }, id: \.self) { section in
                 NavigationLink(value: section) {
-                    HStack(spacing: 10) {
-                        Image(systemName: section.icon)
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(Theme.accent)
-                            .frame(width: 26)
-                        Text(section.title).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                    HStack(spacing: 14) {
+                        Image(systemName: section.icon).font(.system(size: 19)).foregroundStyle(.secondary).frame(width: 26)
+                        Text(section.title).lineLimit(1)
                         Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
                     }
                     .foregroundStyle(.primary)
-                    .padding(.horizontal, 14)
-                    .frame(height: 58)
-                    .surface(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .frame(minHeight: 48)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.pressable)
+                Divider()
             }
         }
     }
 
     private var playlistRows: some View {
         let rows = libraryRows(player)
-        return LazyVStack(spacing: 10) {
+        return LazyVStack(spacing: 0) {
             // Appui long puis « Réorganiser les playlists » pour changer l'ordre (comme sur l'accueil).
             ForEach(rows) { row in self.row(row, canReorder: rows.count > 1) }
             if let playlists {
@@ -120,11 +118,10 @@ struct LibraryView: View {
                 RetryNote { await player.loadLibrary(0, force: true) }
             } else {
                 ForEach(0..<6, id: \.self) { _ in
-                    RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.card).frame(height: 84)
+                    SkeletonRow(side: ItemShape.line.side).padding(.vertical, 5)
                 }
             }
         }
-        .glassGroup()
         .animation(.snappy(duration: 0.3), value: rows.map(\.id))
         .sheet(isPresented: $reordering) {
             LibraryOrderView().modifier(ClosesForShortcut()).environment(player).presentationDetents([.medium, .large])
@@ -144,7 +141,7 @@ struct LibraryView: View {
         case .flow:
             // Flow et Titres aimés retirés de l'accueil : ils sont ici, parmi les playlists.
             Button { player.tapFlow() } label: {
-                ItemRow(title: "Flow", subtitle: "", trailing: "play.fill") { FlowArt() }
+                ItemRow(title: "Flow", subtitle: "") { FlowArt() }
             }
             .buttonStyle(.pressable)
             .contextMenu {
@@ -156,9 +153,9 @@ struct LibraryView: View {
             Button { openRoute(.loved) } label: {
                 ItemRow(title: player.lovedTitle, subtitle: player.lovedIds.count == 1 ? tr("1 titre") : tr("%@ titres", number(player.lovedIds.count))) {
                     if let url = player.lovedCover {
-                        CoverView(url: url, side: 64, radius: 6)
+                        CoverView(url: url, side: ItemShape.line.side, radius: Theme.cover)
                     } else {
-                        LovedArt(side: 64, radius: 6)
+                        LovedArt(side: ItemShape.line.side)
                     }
                 }
             }
@@ -204,7 +201,7 @@ struct LibraryView: View {
         case .podcasts:
             // Podcasts (option) : comme une playlist ; la page montre les épisodes en cours, les derniers et les podcasts suivis.
             NavigationLink(value: LibrarySection.podcasts) {
-                ItemRow(title: tr("Podcasts"), subtitle: "") { LovedArt(side: 64, radius: 6, icon: "mic.fill") }
+                ItemRow(title: tr("Podcasts"), subtitle: "") { LovedArt(side: ItemShape.line.side, icon: "mic.fill") }
             }
             .buttonStyle(.pressable)
             .contextMenu { reorderButton(canReorder) }
@@ -267,8 +264,6 @@ private struct LibraryOrderView: View {
                         ids.move(fromOffsets: from, toOffset: to)
                         player.setLibraryOrder(ids)
                     }
-                } footer: {
-                    Text(tr("Fais glisser avec les poignées à droite."))
                 }
             }
             .environment(\.editMode, .constant(.active))
@@ -281,7 +276,7 @@ private struct LibraryOrderView: View {
             }
             .sensoryFeedback(.selection, trigger: rows.map(\.id))
         }
-        .tint(Theme.accent)
+        .tint(Theme.accentText)
     }
 
     @ViewBuilder
@@ -289,9 +284,9 @@ private struct LibraryOrderView: View {
         switch row {
         case .flow: FlowArt(side: 40)
         case .loved:
-            if let url = player.lovedCover { CoverView(url: url, side: 40, radius: 5) } else { LovedArt(side: 40, radius: 5) }
+            if let url = player.lovedCover { CoverView(url: url, side: 40, radius: Theme.cover) } else { LovedArt(side: 40) }
         case .mp3: CardArt(card: player.mp3MenuCard, side: 40)
-        case .podcasts: LovedArt(side: 40, radius: 5, icon: "mic.fill")
+        case .podcasts: LovedArt(side: 40, icon: "mic.fill")
         case .playlist(let card): CardArt(card: card, side: 40)
         }
     }
@@ -354,7 +349,7 @@ struct LibrarySectionView: View {
 
     @ViewBuilder
     private var rows: some View {
-        LazyVStack(spacing: 10) {
+        LazyVStack(spacing: 0) {
             // Tous, même épinglés (ils sont aussi en haut de la Bibliothèque). Avant, les épinglés en étaient retirés, comme les
             // playlists : un album ou un artiste aimé puis épinglé semblait absent.
             if let list, let cards = player.library[list] {
@@ -367,11 +362,10 @@ struct LibrarySectionView: View {
                 RetryNote { await player.loadLibrary(list, force: true) }
             } else {
                 ForEach(0..<6, id: \.self) { _ in
-                    RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.card).frame(height: 84)
+                    SkeletonRow(side: ItemShape.line.side).padding(.vertical, 5)
                 }
             }
         }
-        .glassGroup()
     }
 }
 
@@ -478,7 +472,7 @@ struct SettingsView: View {
             .navigationTitle(tr("Réglages"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("OK") { dismiss() }.fontWeight(.semibold) }
+                ToolbarItem(placement: .topBarTrailing) { Button("OK") { dismiss() }.fontWeight(.semibold).tint(Theme.accentText) }
             }
             .alert(tr("Se déconnecter de Deezer ?"), isPresented: $confirmLogout) {
                 Button(tr("Se déconnecter"), role: .destructive) {
@@ -513,7 +507,7 @@ struct SettingsView: View {
             }
             .buttonStyle(.plain)
             divider
-            toggle("square.grid.3x3", tr("Affichage en grille"), $homeGrid)
+            toggle("square.grid.3x3", tr("Grandes pochettes"), $homeGrid)
             if homeGrid {
                 divider
                 row("rectangle.split.3x1", tr("Par ligne")) {
@@ -525,27 +519,31 @@ struct SettingsView: View {
                 }
             }
         }
-        lecture
-        flowGroup
-        group(tr("Podcasts")) {
-            toggle("mic", tr("Podcasts"), Binding(get: { player.podcastsOn }, set: { player.podcastsOn = $0 }))
-        }
-        group(tr("Contenu explicite")) {
-            toggle("e.square", tr("Signaler les titres explicites"), $explicitBadges)
-        }
-        group(tr("Musique faite par IA")) { aiRow }
-        account
-        updates
-    }
-
-    private var flowGroup: some View {
-        group("Flow") {
+        // Regroupés. Avant, six blocs d'une seule ligne à la suite.
+        group(tr("Écoute")) {
+            toggle("clock.arrow.circlepath", tr("Reprendre la dernière écoute"),
+                   Binding(get: { player.resumeOnLaunch }, set: { player.setResumeOnLaunch($0) }))
+            divider
             Button { flowOpen = true } label: {
                 row("wand.and.stars", tr("Personnaliser Flow")) { chevron }
             }
             .buttonStyle(.plain)
             .modifier(FlowSettings(open: $flowOpen))
+            divider
+            NavigationLink { LyricsSourcesView() } label: {
+                row("quote.bubble", tr("Sources des paroles")) { chevron }
+            }
+            .buttonStyle(.plain)
         }
+        group(tr("Contenu")) {
+            toggle("mic", tr("Podcasts"), Binding(get: { player.podcastsOn }, set: { player.podcastsOn = $0 }))
+            divider
+            toggle("e.square", tr("Signaler les titres explicites"), $explicitBadges)
+            divider
+            aiRow
+        }
+        account
+        updates
     }
 
     private var aiRow: some View {
@@ -607,7 +605,7 @@ struct SettingsView: View {
 
     /// Langue de l'app : changée tout de suite, sans relancer.
     private var languageGroup: some View {
-        group(tr("Langue")) {
+        group(nil) {
             Picker(tr("Langue"), selection: Binding(get: { LanguageStore.shared.current }, set: { player.setLanguage($0) })) {
                 ForEach(AppLanguage.allCases) { Text($0.title).tag($0) }
             }
@@ -616,72 +614,25 @@ struct SettingsView: View {
         }
     }
 
-    /// Couleur du fond de l'app, en mode sombre.
-    @ViewBuilder
-    private var backgroundGroup: some View {
-        group(tr("Fond")) {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 12) {
-                ForEach(AppBackground.allCases) { b in backgroundChoice(b) }
-            }
-            .padding(14)
-        }
-    }
-
-    private func backgroundChoice(_ b: AppBackground) -> some View {
-        let selected = ThemeStore.shared.background == b
-        return Button {
-            withAnimation(.easeInOut(duration: 0.25)) { ThemeStore.shared.setBackground(b) }
-        } label: {
-            VStack(spacing: 6) {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(b.color)
-                    .frame(height: 44)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(selected ? Theme.accent : Color.primary.opacity(0.18), lineWidth: selected ? 2 : 1)
-                    }
-                Text(tr(b.name)).font(.caption).lineLimit(1).minimumScaleFactor(0.7)
-            }
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    /// Mode et fond, thème et icône, puis les réglages rangés par endroit de l'app (barre d'onglets, grand lecteur,
-    /// mini-lecteur, téléchargements). Avant, tous les interrupteurs à la suite dans un seul bloc, chacun avec une phrase.
+    /// Mode, thème et icône, puis les menus et le lecteur. Avant, sept blocs, dont quatre d'une seule ligne.
     @ViewBuilder
     private var look: some View {
-        group(tr("Mode")) {
-            Picker(tr("Mode"), selection: Binding(get: { ThemeStore.shared.appearance }, set: { ThemeStore.shared.setAppearance($0) })) {
-                ForEach(Appearance.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .padding(14)
-        }
-        backgroundGroup
-        group(tr("Thème et icône")) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Image(systemName: "paintpalette").foregroundStyle(Theme.accent).frame(width: 26)
-                    Text(tr("Thème"))
-                    Spacer()
-                    Text(tr(ThemeStore.shared.palette.name)).foregroundStyle(.secondary)
+        group(nil) {
+            VStack(spacing: 14) {
+                Picker(tr("Mode"), selection: Binding(get: { ThemeStore.shared.appearance }, set: { ThemeStore.shared.setAppearance($0) })) {
+                    ForEach(Appearance.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                ThemeDots()
+                .pickerStyle(.segmented)
+                ThemeGrid()
             }
             .padding(14)
             divider
-            HStack(spacing: 12) {
-                Image(systemName: "app").foregroundStyle(Theme.accent).frame(width: 26)
-                Text(tr("Icône"))
-                Spacer()
-                AppIconPicker()
-            }
-            .padding(14)
+            row("app", tr("Icône")) { AppIconPicker() }
+            divider
+            toggle("checkmark.circle.fill", tr("Téléchargés : coche verte"), $downloadCheckGreen,
+                   iconColor: downloadCheckGreen ? Theme.downloadGreen : Theme.accent)
         }
-        group(tr("Barre d'onglets")) {
+        group(tr("Navigation")) {
             row("house", tr("Onglet au lancement")) {
                 Picker(tr("Onglet au lancement"), selection: $startTab) {
                     Text(tr("Accueil")).tag("home")
@@ -700,22 +651,20 @@ struct SettingsView: View {
                 divider
                 toggle("magnifyingglass.circle", tr("Recherche à part"), $tabBarSearchApart)
             }
-        }
-        // Appui long sur un titre : boutons du haut, ordre, traits, actions masquées.
-        group(tr("Menu des titres")) {
+            divider
+            // Appui long sur un titre : boutons du haut, ordre, traits, actions masquées.
             NavigationLink { TrackMenuSettingsView() } label: {
-                row("contextualmenu.and.cursorarrow", tr("Personnaliser le menu")) { chevron }
+                row("contextualmenu.and.cursorarrow", tr("Menu des titres")) { chevron }
             }
             .buttonStyle(.plain)
-        }
-        // Raccourcis montrés en maintenant l'icône de l'app.
-        group(tr("Icône de l'app")) {
+            divider
+            // Raccourcis montrés en maintenant l'icône de l'app.
             NavigationLink { QuickActionSettingsView() } label: {
                 row("hand.tap", tr("Raccourcis de l'icône")) { chevron }
             }
             .buttonStyle(.plain)
         }
-        group(tr("Grand lecteur")) {
+        group(tr("Lecteur")) {
             toggle("photo", tr("Pochette pleine largeur"), $fullBleedCover)
             // Hauteur de la pochette pleine largeur : entière (carrée, prolongée par son reflet) ou haute jusqu'au titre. Avant,
             // un interrupteur « Pochette haute ».
@@ -723,7 +672,7 @@ struct SettingsView: View {
                 divider
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 12) {
-                        Image(systemName: "rectangle.portrait").foregroundStyle(Theme.accent).frame(width: 26)
+                        Image(systemName: "rectangle.portrait").foregroundStyle(.secondary).frame(width: 26)
                         Text(tr("Hauteur de la pochette"))
                     }
                     Picker(tr("Hauteur de la pochette"), selection: $bleedShape) {
@@ -752,37 +701,18 @@ struct SettingsView: View {
             toggle("square.and.arrow.down", tr("Appui long : enregistrer la pochette"), $saveCoverOnLongPress)
             divider
             toggle("clock.arrow.circlepath", tr("Historique dans la file"), $queueHistory)
-        }
-        group(tr("Mini-lecteur")) {
-            toggle("minus", tr("Barre de progression"), $miniProgress)
-        }
-        group(tr("Téléchargements")) {
-            toggle("checkmark.circle.fill", tr("Coche verte"), $downloadCheckGreen,
-                   iconColor: downloadCheckGreen ? Theme.downloadGreen : Theme.accent)
-        }
-    }
-
-    @ViewBuilder
-    private var lecture: some View {
-        group(tr("Lecture")) {
-            toggle("clock.arrow.circlepath", tr("Reprendre la dernière écoute"),
-                   Binding(get: { player.resumeOnLaunch }, set: { player.setResumeOnLaunch($0) }))
-        }
-        group(tr("Paroles")) {
-            NavigationLink { LyricsSourcesView() } label: {
-                row("quote.bubble", tr("Sources des paroles")) { chevron }
-            }
-            .buttonStyle(.plain)
+            divider
+            toggle("minus", tr("Barre du mini-lecteur"), $miniProgress)
         }
     }
 
     /// Fondu enchaîné, égaliseur.
     @ViewBuilder
     private var sound: some View {
-        group(tr("Enchaînement")) {
+        group(nil) {
             Stepper(value: Binding(get: { player.crossfade }, set: { player.setCrossfade($0) }), in: 0...10) {
                 HStack(spacing: 12) {
-                    Image(systemName: "arrow.triangle.merge").foregroundStyle(Theme.accent).frame(width: 26)
+                    Image(systemName: "arrow.triangle.merge").foregroundStyle(.secondary).frame(width: 26)
                     Text(tr("Fondu enchaîné"))
                     Spacer()
                     Text(player.crossfade == 0 ? tr("Désactivé") : "\(player.crossfade) s").foregroundStyle(.secondary)
@@ -798,16 +728,17 @@ struct SettingsView: View {
     private var quality: some View {
         group(tr("Qualité en Wi-Fi")) { qualityRows(player.quality) { player.setQuality($0) } }
         group(tr("Qualité en données mobiles")) { qualityRows(player.cellularQuality) { player.setCellularQuality($0) } }
-        group(tr("Qualité des téléchargements")) { qualityRows(player.downloadQuality) { player.setDownloadQuality($0) } }
+        group(tr("Qualité des téléchargements")) {
+            qualityRows(player.downloadQuality) { player.setDownloadQuality($0) }
+            divider
+            toggle("wifi", tr("Télécharger en Wi-Fi seulement"), $downloadsWifiOnly)
+                .onChange(of: downloadsWifiOnly) { BackgroundDownloadManager.shared.wifiOnlyChanged() }
+        }
             // Recalculé à chaque changement de qualité, hors du fil principal.
             .task(id: player.downloadQuality) { qualityChanges = await player.downloadsInOtherQuality() }
         if !qualityChanges.isEmpty { qualityUpdateRow }
         if let playing = player.current?.quality {
             Text(tr("Titre en cours : %@", tr(playing))).font(.caption).foregroundStyle(.secondary).padding(.top, -14).padding(.leading, 4)
-        }
-        group(tr("Téléchargements")) {
-            toggle("wifi", tr("Télécharger en Wi-Fi seulement"), $downloadsWifiOnly)
-                .onChange(of: downloadsWifiOnly) { BackgroundDownloadManager.shared.wifiOnlyChanged() }
         }
     }
 
@@ -815,7 +746,7 @@ struct SettingsView: View {
     private var qualityUpdateRow: some View {
         Button { confirmQualityUpdate = true } label: {
             HStack(spacing: 12) {
-                Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(Theme.accent).frame(width: 26)
+                Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(.secondary).frame(width: 26)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(tr("Mettre à jour les titres téléchargés"))
                     Text(qualityChanges.count == 1 ? tr("1 titre dans une autre qualité") : tr("%@ titres dans une autre qualité", number(qualityChanges.count))).font(.caption).foregroundStyle(.secondary)
@@ -827,7 +758,7 @@ struct SettingsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .surface(RoundedRectangle(cornerRadius: 14, style: .continuous), interactive: false)
+        .surface(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous), interactive: false)
         .confirmationDialog(tr("Mettre à jour la qualité ?"), isPresented: $confirmQualityUpdate, titleVisibility: .visible) {
             Button(tr("Mettre à jour")) {
                 player.updateDownloadQuality(qualityChanges)
@@ -947,7 +878,7 @@ struct SettingsView: View {
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.leading, 4)
             }
             VStack(spacing: 0) { content() }
-                .surface(RoundedRectangle(cornerRadius: 14, style: .continuous), interactive: false)
+                .surface(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous), interactive: false)
         }
     }
 
@@ -968,7 +899,7 @@ struct SettingsView: View {
     private func toggle(_ icon: String, _ title: String, _ isOn: Binding<Bool>, iconColor: Color? = nil) -> some View {
         Toggle(isOn: isOn) {
             HStack(spacing: 12) {
-                Image(systemName: icon).foregroundStyle(iconColor ?? Theme.accent).frame(width: 26)
+                Image(systemName: icon).foregroundStyle(iconColor ?? .secondary).frame(width: 26)
                 Text(title)
             }
         }
@@ -978,7 +909,7 @@ struct SettingsView: View {
 
     private func row<Trailing: View>(_ icon: String, _ title: String, @ViewBuilder trailing: () -> Trailing) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: icon).foregroundStyle(Theme.accent).frame(width: 26)
+            Image(systemName: icon).foregroundStyle(.secondary).frame(width: 26)
             Text(title)
             Spacer()
             trailing()
@@ -1016,13 +947,13 @@ struct SettingsView: View {
             if i > 0 { divider }
             Button { choose(q) } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: q.icon).foregroundStyle(Theme.accent).frame(width: 26)
+                    Image(systemName: q.icon).foregroundStyle(.secondary).frame(width: 26)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(q.title)
                         Text(q.rate).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if q == selected { Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Theme.accent) }
+                    if q == selected { Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Theme.accentText) }
                 }
                 .padding(14)
                 .contentShape(Rectangle())
@@ -1033,34 +964,35 @@ struct SettingsView: View {
     }
 }
 
-/// Pastilles de couleur ; la choisie est entourée.
-private struct ThemeDots: View {
+/// Les thèmes en vignettes, cinq par ligne comme sur la version bureau : leur fond, et leur couleur. Le choisi est entouré.
+private struct ThemeGrid: View {
     var body: some View {
         let current = ThemeStore.shared.palette.id
-        // Six par ligne : tous les thèmes restent visibles sans défiler.
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 6), spacing: 6) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 12) {
             ForEach(Theme.palettes) { p in
+                let selected = p.id == current
+                let shape = RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
                 Button {
                     withAnimation(.easeInOut(duration: 0.3)) { ThemeStore.shared.select(p.id) }
                 } label: {
-                    Circle()
-                        .fill(p.accent)
-                        .frame(width: 28, height: 28)
-                        .padding(4)
-                        .overlay { Circle().strokeBorder(p.id == current ? p.accent : .clear, lineWidth: 2) }
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
+                    VStack(spacing: 6) {
+                        shape.fill(p.background)
+                            .frame(height: 48)
+                            .overlay(alignment: .bottomTrailing) { Circle().fill(p.accent).frame(width: 16, height: 16).padding(7) }
+                            .overlay { shape.strokeBorder(Color.primary.opacity(selected ? 0.85 : 0.15), lineWidth: selected ? 2 : 1) }
+                        Text(tr(p.name)).font(.caption).lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(tr(p.name))
-                .accessibilityAddTraits(p.id == current ? .isSelected : [])
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
         .sensoryFeedback(.selection, trigger: current)
     }
 }
 
-/// Ligne de réglage : icône de la couleur de l'app, et titre.
+/// Ligne de réglage : icône grise, et titre. Avant, toutes les icônes à la couleur du thème : rien ne ressortait.
 struct SettingLabel: View {
     let title: String
     let icon: String
@@ -1073,7 +1005,7 @@ struct SettingLabel: View {
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(.secondary)
                 .frame(width: 26)
             Text(title)
         }
@@ -1152,8 +1084,6 @@ struct RecoSettingsView: View {
                     }
                 } header: {
                     Text(tr("Catégories"))
-                } footer: {
-                    Text(tr("Fais glisser pour changer l'ordre."))
                 }
                 Section {
                     Stepper(value: Binding(
@@ -1255,9 +1185,9 @@ private struct AppIconPicker: View {
                     Image(choice.preview)
                         .resizable()
                         .frame(width: 38, height: 38)
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
                         .overlay {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
                                 .strokeBorder(on ? Theme.accent : Color.primary.opacity(0.12), lineWidth: on ? 2 : 1)
                         }
                 }

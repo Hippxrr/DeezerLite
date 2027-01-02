@@ -128,8 +128,6 @@ struct TrackMenuSettingsView: View {
                 }
             } header: {
                 Text(tr("Boutons du haut"))
-            } footer: {
-                Text(tr("Côte à côte en haut du menu, %@ au plus.", "\(TrackMenuLayout.maxTop)"))
             }
             Section {
                 ForEach(layout.list.indices, id: \.self) { i in
@@ -158,8 +156,6 @@ struct TrackMenuSettingsView: View {
                 }
             } header: {
                 Text(tr("Menu"))
-            } footer: {
-                Text(tr("Fais glisser pour changer l'ordre. Les traits séparent les groupes d'actions."))
             }
             if !layout.hidden.isEmpty {
                 Section(tr("Masqués")) {
@@ -177,6 +173,7 @@ struct TrackMenuSettingsView: View {
             }
             Section {
                 Button(tr("Rétablir le menu d'origine")) { raw = TrackMenuLayout.standard.raw }
+                    .tint(Theme.accentText)
                     .disabled(layout == .standard)
             }
         }
@@ -192,6 +189,7 @@ struct TrackMenuSettingsView: View {
     private func rowButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: icon).font(.body.weight(.semibold)).frame(width: 36, height: 30) }
             .buttonStyle(.borderless)
+            .tint(Theme.accentText)
             .accessibilityLabel(label)
     }
 }

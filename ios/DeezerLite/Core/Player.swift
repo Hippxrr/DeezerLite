@@ -52,7 +52,13 @@ final class Player {
     private let events = CoreEvents()
 
     /// `nil` tant que la session n'a pas été vérifiée au lancement.
-    private(set) var loggedIn: Bool?
+    private(set) var loggedIn: Bool? {
+        didSet {
+            // Écrit seulement s'il change : tous les textes de l'app en dépendent.
+            let open = loggedIn == false
+            if LanguageStore.shared.loginOpen != open { LanguageStore.shared.loginOpen = open }
+        }
+    }
     private(set) var current: Track? {
         didSet {
             if (current != nil) != hasTrack { hasTrack = current != nil }
@@ -2347,7 +2353,9 @@ final class Player {
         await downloadEdits?.value
         // Téléchargements ajoutés à la file par ces modifications (avant : écrits dans la file et repris au compte suivant).
         BackgroundDownloadManager.shared.stopAll()
-        do { try await core.logout() } catch { message = describe(error) }
+        // Affiché une fois la page de connexion ouverte : son message est en anglais, comme elle.
+        var failure: Error?
+        do { try await core.logout() } catch { failure = error }
         UserDefaults.standard.set(false, forKey: Self.sessionSavedKey) // déconnexion voulue : rien à expliquer au lancement
         // Ouverture de session lancée pendant la déconnexion (réseau revenu, nouvel essai) : elle ne rouvre pas le compte.
         accountGeneration += 1
@@ -2415,6 +2423,7 @@ final class Player {
         AudioSession.configure()
         sessionReady = false
         loggedIn = false
+        if let failure { message = describe(failure) }
     }
 
     /// Dès la connexion, en parallèle : accueil, bibliothèque et nouveaux titres des collections hors ligne.

@@ -1,7 +1,8 @@
 import Observation
 import SwiftUI
 
-/// Couleurs de l'app. Douze thèmes en couleurs unies (pas de dégradé) ; le premier est celui de la version bureau.
+/// Couleurs de l'app. Les dix thèmes de la version bureau, en couleurs unies : une couleur et le fond qui va avec. Avant, le fond
+/// et la couleur se choisissaient à part, et peu de mélanges allaient bien ensemble.
 /// Les vues lisent `Theme.accent` / `Theme.background` : la lecture passe par `ThemeStore`, observé par SwiftUI,
 /// donc changer de thème recolore aussitôt tout ce qui est affiché, sans rien reconstruire.
 /// Chaque couleur a sa version sombre et sa version claire : iOS prend la bonne selon le mode affiché
@@ -10,55 +11,57 @@ enum Theme {
     struct Palette: Identifiable, Equatable {
         let id: String
         let name: String
-        /// Accent en mode sombre (celui de la version bureau).
-        let darkAccent: UInt32
-        /// Accent en mode clair : les accents très clairs sont foncés pour rester lisibles sur fond blanc.
-        let lightAccent: UInt32
-        let darkBackground: UInt32
         /// Couleurs construites une seule fois (une couleur refaite à chaque lecture n'est jamais égale à la
         /// précédente : redessins en trop, animations qui repartent).
         let accent: Color
+        /// L'accent en texte ou en icône : éclairci en mode sombre, comme sur la version bureau (l'indigo sur son fond gris ne se
+        /// lisait presque pas).
+        let accentText: Color
         /// Fond clair : blanc à peine teinté par l'accent.
         let background: Color
         /// Texte posé sur l'accent : noir sur les accents très clairs du mode sombre, blanc sinon.
         let onAccent: Color
 
+        /// `light` : accent en mode clair, foncé pour rester lisible sur fond blanc.
         init(id: String, name: String, accent: UInt32, background: UInt32, light: UInt32? = nil, darkText: Bool = false) {
             self.id = id
             self.name = name
-            darkAccent = accent
-            lightAccent = light ?? accent
-            darkBackground = background
-            self.accent = Theme.dynamic(dark: darkAccent, light: lightAccent)
-            self.background = Theme.dynamic(dark: darkBackground, light: Theme.blend(0xF7F7FA, lightAccent, 0.05))
+            let light = light ?? accent
+            self.accent = Theme.dynamic(dark: accent, light: light)
+            accentText = Theme.dynamic(dark: Theme.blend(accent, 0xFFFFFF, 0.38), light: light)
+            self.background = Theme.dynamic(dark: background, light: Theme.blend(0xF7F7FA, light, 0.05))
             onAccent = Color(UIColor { $0.userInterfaceStyle == .dark && darkText ? .black : .white })
         }
     }
 
     static let palettes: [Palette] = [
-        Palette(id: "violet", name: "Violet", accent: 0xA238FF, background: 0x0B0A10),
-        Palette(id: "ocean", name: "Océan", accent: 0x3B9DFF, background: 0x060D16, light: 0x1F7FE0),
-        Palette(id: "rose", name: "Rose", accent: 0xFF4F9A, background: 0x14070E, light: 0xE6337F),
-        Palette(id: "emerald", name: "Émeraude", accent: 0x2ECC8F, background: 0x07120E, light: 0x14996A),
-        Palette(id: "amber", name: "Ambre", accent: 0xFFB020, background: 0x120E06, light: 0xA35F00, darkText: true),
-        Palette(id: "graphite", name: "Graphite", accent: 0xE6E6EB, background: 0x000000, light: 0x1C1C1E, darkText: true),
-        Palette(id: "red", name: "Rouge", accent: 0xFF4545, background: 0x140707, light: 0xE02B2B),
-        Palette(id: "orange", name: "Orange", accent: 0xFF7A1A, background: 0x140A04, light: 0xE5630A),
-        Palette(id: "lime", name: "Citron vert", accent: 0xA3E635, background: 0x0B1206, light: 0x3F7310, darkText: true),
-        Palette(id: "cyan", name: "Cyan", accent: 0x22D3EE, background: 0x051216, light: 0x0891B2, darkText: true),
-        Palette(id: "indigo", name: "Indigo", accent: 0x6E72FF, background: 0x08081A),
+        Palette(id: "violet", name: "Violet", accent: 0xA238FF, background: 0x111013),
+        Palette(id: "vert", name: "Vert", accent: 0x1ED760, background: 0x121212, light: 0x137A3A, darkText: true),
+        Palette(id: "rouge", name: "Rouge", accent: 0xFA2D48, background: 0x1E1E20, light: 0xD81E38),
+        Palette(id: "rubis", name: "Rubis", accent: 0xFF0033, background: 0x030303, light: 0xD0002A),
+        Palette(id: "cyan", name: "Cyan", accent: 0x28E0E6, background: 0x000000, light: 0x0A7A86, darkText: true),
+        Palette(id: "orange", name: "Orange", accent: 0xFF5500, background: 0x121212, light: 0xC94400),
+        Palette(id: "indigo", name: "Indigo", accent: 0x5865F2, background: 0x313338),
+        Palette(id: "graphite", name: "Graphite", accent: 0xE9E9E7, background: 0x191919, light: 0x1C1C1E, darkText: true),
         Palette(id: "glacier", name: "Glacier", accent: 0x88C0D0, background: 0x2E3440, light: 0x3B7A8C, darkText: true),
+        Palette(id: "ocean", name: "Océan", accent: 0x1D9BF0, background: 0x15202B, light: 0x0F74BD),
     ]
+    /// Thème d'avant : le plus proche parmi les nouveaux, comme sur la version bureau. Sinon l'app repassait en violet.
+    fileprivate static let old = ["rose": "rouge", "red": "rouge", "emerald": "vert", "lime": "vert", "amber": "orange"]
 
     static var accent: Color { ThemeStore.shared.palette.accent }
-    static var background: Color { ThemeStore.shared.backgroundColor }
-    /// Texte posé sur la couleur d'accent (noir sur les accents très clairs du mode sombre, comme Graphite ou Ambre).
+    static var accentText: Color { ThemeStore.shared.palette.accentText }
+    static var background: Color { ThemeStore.shared.palette.background }
+    /// Texte posé sur la couleur d'accent (noir sur les accents très clairs du mode sombre, comme Graphite ou Cyan).
     static var onAccent: Color { ThemeStore.shared.palette.onAccent }
     /// Vert de la coche des titres téléchargés (réglage « Coche verte »), celui de l'app Deezer : coche noire dessus.
     static let downloadGreen = Color(red: 78 / 255, green: 175 / 255, blue: 77 / 255)
     /// Cartes et emplacements vides : un voile blanc sur fond sombre, un voile gris sur fond clair.
     static let card = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.06) : UIColor(white: 0, alpha: 0.05) })
+    /// Trois arrondis dans toute l'app : pochettes, cartes et boutons, fenêtres. Avant, plus de quinze valeurs, de 4 à 28.
+    static let cover: CGFloat = 6
     static let radius: CGFloat = 8
+    static let window: CGFloat = 16
 
     static func dynamic(dark: UInt32, light: UInt32) -> Color {
         let (d, l) = (uiColor(dark), uiColor(light))
@@ -77,38 +80,6 @@ enum Theme {
         }
         return mix(16) | mix(8) | mix(0)
     }
-}
-
-/// Fond de l'app en mode sombre, choisi dans Réglages > Apparence.
-enum AppBackground: String, CaseIterable, Identifiable {
-    case black, oled, gray, slate, glacier, plum
-
-    var id: String { rawValue }
-
-    /// Nom (français : clé de `tr`).
-    var name: String {
-        switch self {
-        case .black: "Noir"
-        case .oled: "Noir OLED"
-        case .gray: "Gris"
-        case .slate: "Bleu ardoise"
-        case .glacier: "Glacier"
-        case .plum: "Prune"
-        }
-    }
-
-    var hex: UInt32 {
-        switch self {
-        case .black: 0x121216
-        case .oled: 0x000000
-        case .gray: 0x313338
-        case .slate: 0x1B2531
-        case .glacier: 0x2E3440
-        case .plum: 0x201826
-        }
-    }
-
-    var color: Color { Theme.dynamic(dark: hex, light: hex) }
 }
 
 /// Mode d'affichage choisi dans Réglages > Apparence.
@@ -140,29 +111,12 @@ final class ThemeStore {
     private(set) var palette: Theme.Palette
     /// Sombre (celui d'origine), clair, ou celui de l'iPhone.
     private(set) var appearance: Appearance
-    /// Fond de l'app en mode sombre.
-    private(set) var background: AppBackground
-    /// Couleur du fond (sombre : celle choisie ; clair : blanc teinté par l'accent), construite une seule fois.
-    private(set) var backgroundColor: Color
-
-    private static func color(_ background: AppBackground, _ palette: Theme.Palette) -> Color {
-        Theme.dynamic(dark: background.hex, light: Theme.blend(0xF7F7FA, palette.lightAccent, 0.05))
-    }
 
     private init() {
-        let saved = UserDefaults.standard.string(forKey: "theme")
-        let first = Theme.palettes.first { $0.id == saved } ?? Theme.palettes[0]
-        palette = first
+        let saved = UserDefaults.standard.string(forKey: "theme") ?? ""
+        let id = Theme.old[saved] ?? saved
+        palette = Theme.palettes.first { $0.id == id } ?? Theme.palettes[0]
         appearance = Appearance(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "") ?? .dark
-        let chosen = AppBackground(rawValue: UserDefaults.standard.string(forKey: "background") ?? "") ?? .black
-        background = chosen
-        backgroundColor = Self.color(chosen, first)
-    }
-
-    func setBackground(_ b: AppBackground) {
-        background = b
-        backgroundColor = Self.color(b, palette)
-        UserDefaults.standard.set(b.rawValue, forKey: "background")
     }
 
     func setAppearance(_ a: Appearance) {
@@ -193,7 +147,6 @@ final class ThemeStore {
     func select(_ id: String) {
         guard let p = Theme.palettes.first(where: { $0.id == id }) else { return }
         palette = p
-        backgroundColor = Self.color(background, p)
         UserDefaults.standard.set(id, forKey: "theme")
     }
 }
@@ -223,7 +176,7 @@ func formatDay(_ iso: String) -> String {
     return date.formatted(.dateTime.day().month(.wide).year().locale(LanguageStore.shared.locale))
 }
 
-/// Fond choisi dans les réglages, sous le contenu d'une page. Posé sur chaque page : la pile de navigation a son propre
+/// Fond du thème, sous le contenu d'une page. Posé sur chaque page : la pile de navigation a son propre
 /// fond, qui cachait celui posé derrière la barre d'onglets. À part pour suivre le réglage dès qu'il change.
 private struct PageBackground: ViewModifier {
     func body(content: Content) -> some View {
@@ -281,26 +234,6 @@ extension View {
         self.pageBackground()
         #endif
     }
-}
-
-/// Verre d'une longue liste regroupé dans un seul conteneur (iOS 26 ; rien avant) : recommandé par Apple, le GPU le
-/// rend ensemble au lieu de carte par carte, ce qui allège le défilement. Espacement nul : les cartes ne se fondent pas.
-struct GlassGroup: ViewModifier {
-    func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 0) { content }
-        } else {
-            content
-        }
-        #else
-        content
-        #endif
-    }
-}
-
-extension View {
-    func glassGroup() -> some View { modifier(GlassGroup()) }
 }
 
 extension EnvironmentValues {

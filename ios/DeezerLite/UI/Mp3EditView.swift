@@ -70,7 +70,7 @@ private struct Mp3UploadCard: ViewModifier {
                 Text(done.formatted(.percent.precision(.fractionLength(0)).locale(LanguageStore.shared.locale)))
                     .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
             }
-            ProgressView(value: done)
+            ProgressView(value: done).tint(Theme.accent)
             HStack {
                 if upload.total > 0 {
                     Text(tr("%@ sur %@", fileSize(upload.sent), fileSize(upload.total)))
@@ -81,7 +81,7 @@ private struct Mp3UploadCard: ViewModifier {
             }
         }
         .padding(16)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.window, style: .continuous))
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
     }
@@ -169,11 +169,11 @@ struct Mp3EditView: View {
                             if let preview {
                                 Image(uiImage: preview).resizable().scaledToFill()
                             } else {
-                                CoverView(url: resetCover ? edit.track?.coverUrl : edit.track.flatMap { player.cover($0) }, side: 64, radius: 6)
+                                CoverView(url: resetCover ? edit.track?.coverUrl : edit.track.flatMap { player.cover($0) }, side: 64, radius: Theme.cover)
                             }
                         }
                         .frame(width: 64, height: 64)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.cover, style: .continuous))
                         PhotosPicker(selection: $photo, matching: .images) {
                             Text(edit.track == nil ? tr("Choisir la pochette…") : tr("Pochette sur ce téléphone…"))
                         }
@@ -230,8 +230,6 @@ struct Mp3EditView: View {
                         }
                     } header: {
                         Text(tr("Couper"))
-                    } footer: {
-                        Text(tr("Glisse lentement pour être précis, ou touche un temps pour l'écrire. Lâche une poignée pour écouter à cet endroit. Touche la piste ou glisse dessus pour placer le trait de lecture."))
                     }
                     // Au moins 1 s gardée.
                     .onChange(of: from) { _, v in if v > to - 1 { from = max(0, to - 1) } }
@@ -268,6 +266,7 @@ struct Mp3EditView: View {
                         }
                     }
                     .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sending || loadingPhoto != nil)
+                    .tint(Theme.accent) // voir « Partager les paroles »
                 }
             }
         }
@@ -464,7 +463,7 @@ private struct CutTimeRow: View {
                 .focused($focused)
                 .padding(.vertical, 6)
                 .frame(width: 92)
-                .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
             Stepper(label, value: $value, in: range, step: 0.1).labelsHidden()
         }
         // Pris à chaque touche : « Importer » appuyé clavier encore ouvert envoie bien ce qui est écrit. Pas quand le texte vient
@@ -659,7 +658,7 @@ struct TrimBar: View {
 
     private func handle(start: Bool, h: CGFloat) -> some View {
         // Couleur du thème avec un chevron, comme les poignées de Photos ; grossie tant qu'elle est tenue.
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
+        RoundedRectangle(cornerRadius: Theme.cover, style: .continuous)
             .fill(Theme.accent)
             .frame(width: 18, height: h + 12)
             .overlay {

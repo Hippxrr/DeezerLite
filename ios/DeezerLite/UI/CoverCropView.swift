@@ -26,9 +26,9 @@ struct CoverCropView: View {
                     Spacer(minLength: 0)
                     CropScroll(image: image, side: side, base: base, cropper: cropper)
                         .frame(width: side, height: side)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
                         .overlay {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.35), lineWidth: 1)
+                            RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).strokeBorder(.white.opacity(0.35), lineWidth: 1)
                                 .allowsHitTesting(false)
                         }
                     Text(tr("Pince pour zoomer, glisse pour cadrer."))
@@ -53,7 +53,7 @@ struct CoverCropView: View {
             .navigationBarTitleDisplayMode(.inline)
         }
         .preferredColorScheme(.dark)
-        .tint(Theme.accent)
+        .tint(Theme.accentText)
     }
 
     /// Taille de l'image qui remplit tout juste le carré (zoom 1).

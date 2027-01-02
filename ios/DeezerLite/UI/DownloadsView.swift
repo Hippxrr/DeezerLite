@@ -78,7 +78,7 @@ struct DownloadsView: View {
     /// boutons étaient à côté du total de la page (playlists et albums compris), qu'ils ne jouaient pas.
     private var tracksHeader: some View {
         HStack(spacing: 18) {
-            Text(tr("Titres")).font(.title3.bold())
+            Text(tr("Titres")).font(.title3.weight(.semibold))
             Spacer(minLength: 0)
             Button {
                 shuffleTaps.toggle()
@@ -89,9 +89,8 @@ struct DownloadsView: View {
             }
             .accessibilityLabel(tr("Aléatoire"))
             Button { player.play(player.downloads, at: 0, from: source) } label: {
-                Image(systemName: "play.fill").font(.system(size: 18, weight: .bold)).foregroundStyle(Theme.onAccent)
-                    .frame(width: 46, height: 46)
-                    .background(Theme.accent, in: Circle())
+                // Blanc et sans rond, comme l'aléatoire à côté et les icônes des playlists.
+                Image(systemName: "play.fill").font(.system(size: 22)).foregroundStyle(Color.primary).frame(width: 40, height: 40).contentShape(Rectangle())
             }
             .accessibilityLabel(tr("Lecture"))
         }
@@ -101,7 +100,7 @@ struct DownloadsView: View {
     /// Playlists et albums téléchargés : une rangée de pochettes, avec le nombre de titres disponibles.
     private var collections: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(tr("Playlists et albums")).font(.title3.bold())
+            Text(tr("Playlists et albums")).font(.title3.weight(.semibold))
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(player.downloadCollections, id: \.key) { collection in
@@ -203,7 +202,7 @@ private struct DownloadActivity: View {
         if busy {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(player.downloadPause == nil ? tr("Téléchargements en cours") : tr("Téléchargements en pause")).font(.title3.bold())
+                    Text(player.downloadPause == nil ? tr("Téléchargements en cours") : tr("Téléchargements en pause")).font(.title3.weight(.semibold))
                     if queued > 0 {
                         Text(tr("%@ en attente", "\(queued)")).font(.subheadline).foregroundStyle(.secondary)
                     }
@@ -219,7 +218,7 @@ private struct DownloadActivity: View {
                 .buttonStyle(.bordered)
             }
         } else if failures > 0 {
-            Text(tr("Téléchargements en échec")).font(.title3.bold())
+            Text(tr("Téléchargements en échec")).font(.title3.weight(.semibold))
         }
 
         if !rows.isEmpty {
@@ -302,7 +301,7 @@ private struct DownloadActivity: View {
             }
         }
         .padding(12)
-        .surface(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: false)
+        .surface(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous), interactive: false)
     }
 
     private func label(_ update: DownloadUpdate) -> String {
@@ -327,7 +326,7 @@ private struct DownloadsEmptyNote: View {
         VStack(spacing: 12) {
             Image(systemName: "arrow.down.circle")
                 .font(.system(size: 38))
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(Theme.accentText)
             Text(hasActivity ? tr("Les titres terminés apparaîtront ici") : tr("Aucun téléchargement"))
                 .font(.headline)
             Text(tr("Télécharge un titre, un album ou une playlist pour les écouter sans connexion, en Wi-Fi comme en 4G/5G."))

@@ -124,6 +124,7 @@ struct QuickActionSettingsView: View {
                             Image(systemName: "eye.slash").font(.body.weight(.semibold)).frame(width: 36, height: 30)
                         }
                         .buttonStyle(.borderless)
+                        .tint(Theme.accentText)
                         .accessibilityLabel(tr("Masquer"))
                     }
                 }
@@ -133,8 +134,6 @@ struct QuickActionSettingsView: View {
                     save(next)
                 }
                 if shown.isEmpty { Text(tr("Aucun")).foregroundStyle(.secondary) }
-            } footer: {
-                Text(tr("Maintiens l'icône de l'app sur l'écran d'accueil de l'iPhone pour les voir. %@ au plus.", "\(QuickAction.max)"))
             }
             if !hidden.isEmpty {
                 Section(tr("Masqués")) {

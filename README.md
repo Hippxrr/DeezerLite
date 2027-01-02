@@ -160,7 +160,7 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
 - **Home**: Flow, liked tracks, pinned playlists, albums and artists, then Deezer's recommendations grouped by
   category (recently played, new releases, mixes, "Mixes inspired by"…), each one can be toggled and reordered; what is
   hidden is not requested. Flow appears in "Recently played" at the same place as on Deezer's website. Genre cards open
-  their own page. The top of Home can be a list or a grid of 2, 3 or 4 squares per row.
+  their own page. The top of Home can be small tiles or large covers, 2, 3 or 4 per row.
 - **Search**: results as you type, a featured artist with their latest release, tracks, albums, playlists and
   artists; search history. Tolerant matching: accents, punctuation and small typos are ignored, and the most followed
   artist wins among close names ("booskap" finds Booska-P). A track played from the results is followed by its mix
@@ -215,12 +215,12 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
 
 - **Language**: French, English, Spanish, switched without restarting the app. Home rows, subtitles, credits and errors
   follow the language too.
-- **Appearance**: dark, light or system mode; color themes; black, OLED black, gray, slate blue, glacier or plum background;
+- **Appearance**: dark, light or system mode; ten themes, each with its own background, the same as on Windows and Mac;
   four app icons.
 - **Tab bar** (iOS 26.1 and later): the iOS bar, with the mini player inside it; it shrinks while scrolling when
   something is playing. Tab names can be hidden. On iOS 27, search sits with Home and Library like Apple Music, or
   apart on the right ("Search apart" setting).
-- **Settings** grouped by where they act: theme and icon, tab bar, full player, mini player, downloads.
+- **Settings** grouped by where they act: theme and icon, navigation, player.
 - **App icon shortcuts** (touch and hold the icon): Flow, liked tracks, the last playlist played, search, downloads,
   identify a song. Up to 4, in the order you choose (Settings → Appearance).
 - **Custom playlist covers**, cropped inside the app; on your own playlists they are sent to Deezer too (and can be

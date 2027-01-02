@@ -14,7 +14,7 @@ struct DislikeButton: View {
         // Doigt levé après l'appui long : la bulle est ouverte, le titre n'est pas refusé en plus.
         Button { if let track, !open { player.toggleDislike(track) } } label: {
             Image(systemName: on ? "hand.thumbsdown.fill" : "hand.thumbsdown").font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(on ? Theme.accent : Color.white.opacity(0.5))
+                .foregroundStyle(on ? Theme.accentText : Color.white.opacity(0.5))
                 .frame(width: 44, height: 44)
         }
         .disabled((track?.id ?? 0) <= 0) // Flow en chargement, MP3 importé
@@ -111,7 +111,7 @@ private struct FlowStylesSheet: View {
                 } else if let failure {
                     VStack(spacing: 12) {
                         Text(failure).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        Button(tr("Réessayer")) { Task { await load() } }.fontWeight(.semibold)
+                        Button(tr("Réessayer")) { Task { await load() } }.fontWeight(.semibold).tint(Theme.accentText)
                     }
                     .padding(40)
                 } else {
@@ -174,13 +174,13 @@ private struct FlowStylesSheet: View {
     private var refusedLink: some View {
         NavigationLink { RefusedView() } label: {
             HStack(spacing: 12) {
-                Image(systemName: "hand.thumbsdown").foregroundStyle(Theme.accent).frame(width: 26)
+                Image(systemName: "hand.thumbsdown").foregroundStyle(Theme.accentText).frame(width: 26)
                 Text(tr("Titres et artistes refusés"))
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
             }
             .padding(14)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.pressable)
@@ -188,7 +188,7 @@ private struct FlowStylesSheet: View {
 
     private func header(_ title: String, button: String?, action: @escaping () -> Void) -> some View {
         HStack {
-            Text(title).font(.title3.weight(.bold))
+            Text(title).font(.title3.weight(.semibold))
             Spacer()
             if let button { Button(button, action: action).font(.subheadline.weight(.semibold)).buttonStyle(.pressable) }
         }
@@ -200,17 +200,17 @@ private struct FlowStylesSheet: View {
             HStack(spacing: -14) { photos(s, side: 46) }
             // Style du titre en cours : son nom en couleur, avec une onde.
             HStack(spacing: 5) {
-                if playing { Image(systemName: "waveform").font(.caption.weight(.bold)) }
-                Text(s.title).font(.subheadline.weight(.bold)).lineLimit(1)
+                if playing { Image(systemName: "waveform").font(.caption.weight(.semibold)) }
+                Text(s.title).font(.subheadline.weight(.semibold)).lineLimit(1)
             }
-            .foregroundStyle(playing ? Theme.accent : Color.primary)
+            .foregroundStyle(playing ? Theme.accentText : Color.primary)
             Text(s.artists.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center).lineLimit(2, reservesSpace: true)
             Toggle(s.title, isOn: style.enabled).labelsHidden()
         }
         .frame(maxWidth: .infinity)
         .padding(12)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
     }
 
     private func row(_ s: FlowStyle) -> some View {
@@ -218,11 +218,11 @@ private struct FlowStylesSheet: View {
             HStack(spacing: 12) {
                 HStack(spacing: -16) { photos(s, side: 36) }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(s.title).font(.body.weight(.semibold)).lineLimit(1)
+                    Text(s.title).fontWeight(.medium).lineLimit(1)
                     Text(s.artists.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                Image(systemName: "plus.circle").font(.title2).foregroundStyle(Theme.accent)
+                Image(systemName: "plus.circle").font(.title2).foregroundStyle(Theme.accentText)
             }
             .contentShape(Rectangle())
         }
@@ -315,7 +315,7 @@ private struct RefusedView: View {
                     section(tr("Artistes"), list.artists, artist: true)
                     section(tr("Titres"), list.tracks, artist: false)
                 } else if failure != nil {
-                    Button(tr("Réessayer")) { Task { await load() } }.fontWeight(.semibold)
+                    Button(tr("Réessayer")) { Task { await load() } }.fontWeight(.semibold).tint(Theme.accentText)
                 } else {
                     ProgressView().padding(.top, 60).frame(maxWidth: .infinity)
                 }
@@ -331,7 +331,7 @@ private struct RefusedView: View {
     @ViewBuilder
     private func section(_ title: String, _ items: [Refused], artist: Bool) -> some View {
         if !items.isEmpty {
-            Text(title).font(.title3.weight(.bold)).padding(.top, 8)
+            Text(title).font(.title3.weight(.semibold)).padding(.top, 8)
             ForEach(items, id: \.id) { row($0, artist: artist) }
         }
     }
