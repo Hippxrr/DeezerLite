@@ -34,7 +34,8 @@ targets:
         # Écran de démarrage d'iOS : le logo centré sur le fond de l'app ; l'app reprend ensuite exactement cette image
         # pour une courte animation (voir `LaunchCover` dans RootView.swift).
         UILaunchScreen:
-          UIImageName: LaunchLogo
+          # Dessin changé : changer aussi ce nom. iOS garde l'image d'avant et la montrait encore après la mise à jour.
+          UIImageName: LaunchMark
           UIColorName: LaunchBackground
         # Le son continue écran verrouillé.
         UIBackgroundModes: [audio]

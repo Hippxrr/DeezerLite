@@ -77,7 +77,7 @@ private struct LaunchLines: View {
             LaunchBar().fill(Self.color)
                 .scaleEffect(x: phase == 2 ? 0 : 1, anchor: UnitPoint(x: 0.53125, y: 0.5)) // bout droit de la barre
             // Image d'iOS au repos, retirée d'un coup au départ (les lignes dessous ont la même forme).
-            Image("LaunchLogo").resizable()
+            Image("LaunchMark").resizable()
                 .opacity(phase == 0 ? 1 : 0)
                 .transaction { $0.animation = nil }
         }

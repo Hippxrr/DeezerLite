@@ -45,6 +45,22 @@ struct DeezerLiteApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var player = Player.shared
 
+    init() { Self.forgetOldLaunchImages() }
+
+    /// iOS garde des copies de l'écran de démarrage dans les données de l'app et les remontre même après une mise à jour : l'ancien logo
+    /// s'affichait juste avant le nouveau. Effacées une fois par version installée (dossier d'iOS non documenté : s'il
+    /// change de place, rien ne se passe). Sans effet sur le lancement en
+    /// cours, déjà affiché.
+    private static func forgetOldLaunchImages() {
+        let key = "launch_images_build"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        guard UserDefaults.standard.string(forKey: key) != build else { return }
+        Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(at: URL.libraryDirectory.appending(path: "SplashBoard"))
+            UserDefaults.standard.set(build, forKey: key)
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView().environment(player)
