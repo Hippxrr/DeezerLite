@@ -313,10 +313,15 @@ struct PodcastsLibraryView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
         }
-        .refreshable { await load() }
+        .refreshable {
+            await player.syncEpisodes()
+            await load()
+        }
+        // La page s'affiche sans attendre les positions des autres appareils ; elle se recharge si l'une d'elles arrive.
+        .onAppear { player.syncEpisodesSoon(ifOlderThan: 5) }
         // Au retour sur la page : relu si un podcast a été suivi ou retiré, si les épisodes en cours ont changé, ou après 5 min.
         // Avant, 3 requêtes à chaque retour, même sans rien de nouveau.
-        .task(id: player.profileEpoch) {
+        .task(id: "\(player.profileEpoch)|\(player.episodesMoved)") {
             if let loaded, loaded.key == contentKey, Date().timeIntervalSince(loaded.at) < 300 { return }
             await load()
         }

@@ -688,6 +688,15 @@ pub struct EpisodePosition {
     pub ms: u64,
 }
 
+/// Où en est un épisode, avec sa date et son envoi à Deezer (voir `dz_api::EpisodeMark`).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct EpisodeMark {
+    pub id: i64,
+    pub ms: i64,
+    pub at: u64,
+    pub sent: bool,
+}
+
 /// Une ligne de paroles ; `ms` = instant d'affichage (0 si les paroles ne sont pas synchronisées).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct LyricLine {
@@ -1590,6 +1599,14 @@ impl Core {
         Ok(self.run(async move { api.set_podcast_favorite(id, on).await }).await??)
     }
 
+    /// Positions des épisodes partagées par le compte Deezer (voir `DeezerClient::sync_episodes`).
+    pub async fn sync_episodes(&self, user: u64, marks: Vec<EpisodeMark>) -> Result<Vec<EpisodeMark>, CoreError> {
+        let api = self.api.clone();
+        let marks: Vec<_> = marks.into_iter().map(|m| dz_api::EpisodeMark { id: m.id, ms: m.ms, at: m.at, sent: m.sent }).collect();
+        let list = self.run(async move { api.sync_episodes(user, &marks).await }).await??;
+        Ok(list.into_iter().map(|m| EpisodeMark { id: m.id, ms: m.ms, at: m.at, sent: m.sent }).collect())
+    }
+
     /// Épisodes à reprendre là où ils en étaient, à leur départ (voir `PlayerCmd::ResumeAt`).
     pub fn resume_at(&self, positions: Vec<EpisodePosition>) -> Result<(), CoreError> {
         self.send(PlayerCmd::ResumeAt { positions: positions.into_iter().map(|p| (p.id, p.ms)).collect() })
@@ -1995,7 +2012,8 @@ impl Core {
     }
 
     pub fn offline_detail(&self, kind: String, id: u64) -> Option<Detail> {
-        let (collection, list) = self.offline.collection(&kind, self.stored_id(&kind, id))?;
+        // Avant, chaque pochette était cherchée sur le disque et chaque fiche copiée deux fois, à l'ouverture de la page.
+        let (collection, list) = self.offline.saved_collection(&kind, self.stored_id(&kind, id))?;
         let out = Detail {
             id: if collection.kind == "loved" { 0 } else { collection.id },
             kind: collection.kind,
@@ -2013,7 +2031,7 @@ impl Core {
             release_date: None,
             artists: Vec::new(),
         };
-        remember(&self.known, list.iter().filter_map(|t| self.offline.saved_info(t.id)).collect()); // voir `saved`
+        remember(&self.known, list); // voir `saved`
         Some(out)
     }
 

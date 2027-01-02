@@ -718,6 +718,15 @@ impl OfflineStore {
         Some((self.display_collection(&collection), tracks))
     }
 
+    /// Pareil, avec l'adresse Deezer des pochettes : l'app a déjà la liste de celles du téléphone (`saved_covers`) et la regarde en
+    /// premier. Aucun accès disque par titre.
+    pub fn saved_collection(&self, kind: &str, id: u64) -> Option<(OfflineCollection, Vec<TrackInfo>)> {
+        let collection = self.collections.read().ok()?.get(&collection_key(kind, id))?.clone();
+        let entries = self.entries.read().ok()?;
+        let tracks = collection.track_ids.iter().filter_map(|id| entries.get(id)).map(|entry| entry.info.clone()).collect();
+        Some((self.display_collection(&collection), tracks))
+    }
+
     /// Fiche affichée d'un titre téléchargé : avec sa pochette enregistrée sur le téléphone si elle y est. `covers` garde
     /// la réponse par image (les titres d'un même album la partagent : un seul accès disque pour eux tous).
     fn local_info<'a>(&self, entry: &'a OfflineTrack, covers: &mut std::collections::HashMap<&'a str, Option<String>>) -> TrackInfo {
@@ -2644,6 +2653,9 @@ mod tests {
         }
 
         assert_eq!(store.collection("playlist", 10).unwrap().1.iter().map(|track| track.id).collect::<Vec<_>>(), vec![3, 1, 2]);
+        // Même liste, même ordre, sans regarder les pochettes du téléphone (ouverture d'une page téléchargée).
+        let saved = store.saved_collection("playlist", 10).unwrap();
+        assert_eq!((saved.0.track_ids.clone(), saved.1.iter().map(|track| track.id).collect::<Vec<_>>()), (vec![3, 1, 2], vec![3, 1, 2]));
         assert_eq!(store.standalone_infos().iter().map(|track| track.id).collect::<Vec<_>>(), vec![4]);
         assert_eq!(store.collections()[0].1, 3);
 

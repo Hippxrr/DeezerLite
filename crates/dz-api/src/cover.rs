@@ -18,21 +18,22 @@ const RESET_COVER: &str = "mutation ResetPlaylistCover($input: ResetDefaultPlayl
 
 impl DeezerClient {
     /// Jeton d'accès des services récents de Deezer, gardé 3 minutes pour le compte ou profil ouvert (il en vaut
-    /// quelques-unes) : passer d'un mois à l'autre dans « Mon mois » ne le redemande pas à chaque fois.
+    /// quelques-unes) : passer d'un mois à l'autre dans « Mon mois » ne le redemande pas à chaque fois. Heure du système : avant,
+    /// l'horloge d'`Instant` s'arrêtait pendant la veille, et un jeton expiré passait pour neuf au réveil.
     async fn access_token(&self) -> Result<String> {
         // Session ouverte d'abord : c'est elle qui choisit le profil. Avant, sans elle (réseau lent au lancement, compte
         // Famille), le jeton du titulaire servait au profil ouvert : ses statistiques s'affichaient chez un autre.
         let me = self.ensure_session().await?.user_id;
         if let Ok(g) = self.jwt.lock() {
             if let Some((u, at, t)) = g.as_ref() {
-                if *u == me && at.elapsed() < std::time::Duration::from_secs(180) {
+                if *u == me && at.elapsed().is_ok_and(|d| d < std::time::Duration::from_secs(180)) {
                     return Ok(t.clone());
                 }
             }
         }
         let fresh = self.new_access_token().await?;
         if let Ok(mut g) = self.jwt.lock() {
-            *g = Some((me, std::time::Instant::now(), fresh.clone()));
+            *g = Some((me, std::time::SystemTime::now(), fresh.clone()));
         }
         Ok(fresh)
     }

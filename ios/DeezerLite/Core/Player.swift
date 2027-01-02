@@ -69,6 +69,7 @@ final class Player {
         didSet {
             guard oldValue.playing != status.playing else { return }
             isPlaying = status.playing
+            if isPlaying { episodeStarts() } else { episodeLive = nil }
             BackgroundDownloadManager.shared.balance() // la musique et les téléchargements se partagent le réseau
             // Boutons lecture / pause redessinés encore une fois, juste après, avec l'état final. Avant, SwiftUI les
             // redessinait parfois au moment même du changement, avec l'ancienne valeur, puis plus du tout : l'icône
@@ -280,8 +281,15 @@ final class Player {
         // sans attendre qu'une connexion de l'ancien expire.
         if signature != "none" {
             core?.networkChanged()
+            UpdateCheck.shared.networkBack()
+            syncEpisodesSoon() // positions notées sans réseau
             // Profils pas lus (coupure juste après la connexion) : relus maintenant.
-            if sessionReady, profiles.isEmpty { Task { await loadProfiles() } }
+            if sessionReady, profiles.isEmpty {
+                Task {
+                    await loadProfiles()
+                    syncEpisodesSoon() // elle attend les profils
+                }
+            }
             // Pages ouvertes pendant la coupure (copies hors ligne) : rechargées depuis Deezer à la prochaine visite.
             if sessionReady { forgetOfflineDetails() }
             // Accueil et playlists pas encore chargés (échec, coupure) : redemandés maintenant.
@@ -1623,6 +1631,7 @@ final class Player {
             core = nil
             startError = tr("Démarrage impossible : %@", "\(error)")
         }
+        reloadEpisodeProgress()
         message = startError
         events.player = self
         if core != nil { scheduleDownloadsRefresh() }
@@ -1670,6 +1679,7 @@ final class Player {
                 // Ouverture de session ratée plus tôt (Wi-Fi lent, portail…) : retentée au retour dans l'app.
                 self?.retrySessionIfNeeded()
                 self?.refreshStaleHome()
+                self?.syncEpisodesSoon(ifOlderThan: 60) // un épisode a pu être écouté sur un autre appareil
                 BackgroundDownloadManager.shared.appBecameActive()
                 self?.core?.repairLostExtras()
                 self?.resumeDownloadsSync()
@@ -2017,6 +2027,7 @@ final class Player {
             showToast(tr("Profil : %@", p.name))
             prefetch()
             for tab in openTabs { Task { await loadLibrary(tab, force: false) } }
+            syncEpisodesSoon()
         } catch {
             showToast(describe(error), seconds: 4)
         }
@@ -2036,6 +2047,7 @@ final class Player {
         history = HistoryEntry.load()
         pins = Pin.load()
         reloadEpisodeProgress()
+        syncEpisodesSoon()
     }
 
     /// Ce qui venait du profil d'avant : accueil, bibliothèque, titres aimés, pages ouvertes, paroles.
@@ -2105,6 +2117,7 @@ final class Player {
                 BackgroundDownloadManager.shared.deezerSessionIsReady()
                 prefetch()
                 await loadProfiles()
+                syncEpisodesSoon()
             }
         } catch {
             guard account == accountGeneration else { return }
@@ -2203,6 +2216,7 @@ final class Player {
             BackgroundDownloadManager.shared.deezerSessionIsReady()
             prefetch()
             await loadProfiles()
+            syncEpisodesSoon()
         } catch { message = describe(error) }
     }
 
@@ -2221,6 +2235,7 @@ final class Player {
         NowPlaying.update(track: nil, status: status, cover: nil)
         profileGeneration += 1
         profileEpoch += 1
+        profiles = [] // relus à la connexion suivante : aucune position d'épisode ne part avant (voir `canSyncEpisodes`)
         playRequests &+= 1 // une lecture encore demandée ne remet rien de ce compte
         lovedIds = []
         lovedCard = nil // sa pochette restait affichée après la connexion d'un autre compte
@@ -2284,6 +2299,7 @@ final class Player {
         ProfileData.clearAll() // historique, épinglés, dernière écoute et avancée des épisodes de chaque profil
         episodeProgress = [:]
         episodeRecent = []
+        episodeSync = [:]
         homeOrder = []
         UserDefaults.standard.removeObject(forKey: "homeOrder")
         libraryOrder = [] // ordre des playlists du compte
@@ -3337,6 +3353,7 @@ final class Player {
     }
 
     func seek(seconds: Double) {
+        episodeWait = nil // déplacé à la main : ce choix compte tout de suite
         let ms = UInt64(max(0, seconds) * 1000)
         // Dernière écoute pas encore relancée : la position choisie servira à la reprise, gardée aussi sur le disque (comme
         // une modification de la file, voir `editPendingQueue`). Avant, seulement en mémoire : l'app fermée par iOS, elle
@@ -3776,23 +3793,40 @@ final class Player {
             UserDefaults.standard.set(podcastsOn, forKey: "podcasts")
             // Accueil relu avec ou sans podcasts : éteints, Deezer met des rangées de musique à leur place.
             core?.setPodcasts(on: podcastsOn)
+            syncEpisodesSoon()
             Task { await loadHome(force: true, quiet: true) }
         }
     }
     /// Où en est chaque épisode de podcast (ms) ; -1 : écouté jusqu'au bout. Propre au profil.
-    var episodeProgress: [Int64: Int] = Dictionary(Player.loadEpisodeProgress(), uniquingKeysWith: { _, b in b })
+    var episodeProgress: [Int64: Int] = [:]
     /// Épisodes avec une avancée, du moins au plus récemment écouté (Bibliothèque › Podcasts › En cours).
-    @ObservationIgnored var episodeRecent: [Int64] = Player.loadEpisodeProgress().map { $0.0 }
+    @ObservationIgnored var episodeRecent: [Int64] = []
+    /// Date (s) de chaque position, et si Deezer l'a (voir `syncEpisodes`). Sans position dans `episodeProgress` : épisode remis
+    /// à « non écouté », à effacer aussi chez Deezer.
+    @ObservationIgnored var episodeSync: [Int64: (at: UInt64, sent: Bool)] = [:]
+    /// Augmente quand des positions arrivent d'un autre appareil : la page Podcasts se recharge.
+    private(set) var episodesMoved = 0
+    @ObservationIgnored private var episodesSyncedAt: Date?
+    @ObservationIgnored private var episodesSyncing = false
+    @ObservationIgnored private var episodesAgain = false
     /// Épisode qu'on entend : sa position est gardée quand on passe à autre chose (voir `noteEpisodeProgress`).
     @ObservationIgnored var audibleEpisode: Track? {
         didSet {
             applySpeed()
             if audibleEpisode?.id != markedEpisode?.id { markedEpisode = nil }
+            episodeStarts()
         }
     }
     /// Épisode en cours marqué à la main : sa position n'est plus notée avant `until` (en ms ; écouté : jusqu'à ce qu'on le
     /// quitte ; non écouté : 10 s de plus). Avant, la pause ou le titre suivant annulait le choix.
     @ObservationIgnored private var markedEpisode: (id: Int64, until: Double)?
+    /// `markedEpisode` vient d'un autre appareil : oublié dès que l'épisode repart ici.
+    @ObservationIgnored private var markedElsewhere = false
+    /// Épisode en cours d'écoute, déjà passé par `episodeStarts`.
+    @ObservationIgnored private var episodeLive: Int64?
+    /// Épisode qui vient de (re)partir : sa position n'est pas notée avant la réponse de Deezer, et une plus récente, d'un autre
+    /// appareil, est prise même en lecture. Avant, relancé après une écoute ailleurs, il effaçait cette position plus avancée.
+    @ObservationIgnored private var episodeWait: Int64?
 
     /// Vitesse des épisodes de podcast (bouton du grand lecteur), gardée d'un épisode à l'autre. La musique joue toujours à
     /// la vitesse normale.
@@ -4769,23 +4803,30 @@ enum HomeItem: Hashable {
 // MARK: - Podcasts
 
 extension Player {
-    /// `[[id, ms], …]`, du moins au plus récemment écouté.
-    static func loadEpisodeProgress() -> [(Int64, Int)] {
-        guard let data = UserDefaults.standard.data(forKey: ProfileData.key("episode_progress")),
-              let saved = try? JSONDecoder().decode([[Int64]].self, from: data) else { return [] }
-        return saved.compactMap { $0.count == 2 ? ($0[0], Int($0[1])) : nil }
-    }
-
+    /// Lit `[[id, ms, date, envoyée], …]`, du moins au plus récemment écouté ; `[id, ms]` : écrit par une version d'avant la
+    /// synchronisation. 0 ms : remis à « non écouté », pas encore effacé chez Deezer.
     func reloadEpisodeProgress() {
-        let saved = Self.loadEpisodeProgress()
-        episodeProgress = Dictionary(saved, uniquingKeysWith: { _, b in b })
-        episodeRecent = saved.map { $0.0 }
+        let data = UserDefaults.standard.data(forKey: ProfileData.key("episode_progress"))
+        let saved = data.flatMap { try? JSONDecoder().decode([[Int64]].self, from: $0) } ?? []
+        episodeProgress = [:]
+        episodeRecent = []
+        episodeSync = [:]
+        for entry in saved where entry.count >= 2 {
+            let id = entry[0]
+            if entry.count >= 4 { episodeSync[id] = (at: UInt64(max(0, entry[2])), sent: entry[3] == 1) }
+            guard entry[1] != 0 else { continue }
+            if episodeProgress.updateValue(Int(entry[1]), forKey: id) == nil { episodeRecent.append(id) }
+        }
     }
 
     private func saveEpisodeProgress() {
         let key = ProfileData.key("episode_progress")
         // shortcut: jamais élagué (quelques octets par épisode écouté), à limiter si la liste devient grosse.
-        let saved = episodeRecent.compactMap { id in episodeProgress[id].map { [id, Int64($0)] } }
+        let cleared = episodeSync.keys.filter { episodeProgress[$0] == nil }
+        let saved = (cleared + episodeRecent).map { id -> [Int64] in
+            let sync = episodeSync[id]
+            return [id, Int64(episodeProgress[id] ?? 0), Int64(sync?.at ?? 0), sync?.sent == true ? 1 : 0]
+        }
         guard !saved.isEmpty else { UserDefaults.standard.removeObject(forKey: key); return }
         if let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: key) }
     }
@@ -4798,7 +4839,7 @@ extension Player {
     /// Garde la position de l'épisode qu'on entend (changement de titre, pause, arrière-plan). Position lue sur l'état du
     /// moteur, qui est encore celui de l'épisode : `position(at:)` vaut 0 pendant un chargement.
     func noteEpisodeProgress() {
-        guard let episode = audibleEpisode, pendingRestore == nil else { return }
+        guard let episode = audibleEpisode, pendingRestore == nil, episodeWait != episode.id else { return }
         let ms = enginePosition(at: Date()) * 1000
         let total = Int(episode.durationS) * 1000
         let done = total > 0 && Int(ms) >= total - 30_000
@@ -4816,9 +4857,27 @@ extension Player {
         if let episode = audibleEpisode { resumeEpisodes([episode]) }
     }
 
+    /// L'épisode qu'on entend vient de partir ou de repartir (voir `episodeWait`).
+    private func episodeStarts() {
+        guard let id = audibleEpisode?.id else { // musique : revenir ensuite à l'épisode comptera comme un départ
+            episodeLive = nil
+            return
+        }
+        guard isPlaying, episodeLive != id else { return }
+        episodeLive = id
+        if markedElsewhere { markedEpisode = nil }
+        markedElsewhere = false
+        guard canSyncEpisodes else { return }
+        // Pause très courte : Deezer vient déjà de répondre.
+        if !episodesSyncing, let last = episodesSyncedAt, Date().timeIntervalSince(last) < 3 { return }
+        episodeWait = id
+        if !episodesSyncing { syncEpisodesSoon() }
+    }
+
     /// « Marquer comme écouté / non écouté » (et fin d'un épisode).
     func markEpisode(_ episode: Track, played: Bool) {
         setEpisodeProgress(episode.id, played ? -1 : nil)
+        markedElsewhere = false
         if audibleEpisode?.id == episode.id {
             markedEpisode = (episode.id, played ? Double.infinity : enginePosition(at: Date()) * 1000 + 10_000)
         } else {
@@ -4831,15 +4890,139 @@ extension Player {
         episodeProgress[id] = value
         episodeRecent.removeAll { $0 == id }
         if value != nil { episodeRecent.append(id) }
+        // Toujours après la dernière date connue, donnée par Deezer : sinon, avec une horloge un peu en retard sur la sienne, notre
+        // ancienne position revenait.
+        episodeSync[id] = (at: max(UInt64(Date().timeIntervalSince1970), (episodeSync[id]?.at ?? 0) + 1), sent: false)
         saveEpisodeProgress()
+        syncEpisodesSoon()
+    }
+
+    /// `syncEpisodes` sans l'attendre. `ifOlderThan` : rien si la dernière fois date de moins de tant de secondes.
+    func syncEpisodesSoon(ifOlderThan age: TimeInterval = 0) {
+        if let last = episodesSyncedAt, Date().timeIntervalSince(last) < age { return }
+        Task { await syncEpisodes() }
+    }
+
+    /// Profils lus : le compte ouvert est connu, et les positions d'un ancien compte oubliées (voir `noteAccount`). Avant, après
+    /// une session expirée, elles pouvaient partir sur le compte connecté ensuite.
+    private var canSyncEpisodes: Bool {
+        podcastsOn && loggedIn == true && sessionReady && !profiles.isEmpty && !choosingProfile && !switchingProfile
+    }
+
+    /// Positions partagées par le compte Deezer (iPhone, PC, Mac, apps Deezer) : les nôtres partent, les plus récentes reviennent.
+    /// Jamais attendu par une action ; sans réseau, tout part à la prochaine occasion.
+    func syncEpisodes() async {
+        guard let core, canSyncEpisodes else {
+            episodeWait = nil
+            return
+        }
+        if episodesSyncing { episodesAgain = true; return }
+        episodesSyncing = true
+        // Pause écran verrouillé : iOS laisse à l'app le temps de finir l'envoi.
+        let done = BackgroundDownloadManager.shared.keepAwake("episodes")
+        defer { done() }
+        repeat {
+            episodesAgain = false
+            episodesSyncedAt = Date()
+            defer { endEpisodeWait() }
+            let profile = Self.savedProfile
+            let epoch = profileEpoch
+            let asked = Set(episodeProgress.keys).union(episodeSync.keys).map { id in
+                EpisodeMark(id: id, ms: Int64(episodeProgress[id] ?? 0), at: episodeSync[id]?.at ?? 0, sent: episodeSync[id]?.sent ?? false)
+            }
+            // Du moins au plus récent : reçues en une fois par Deezer, elles gardent leur ordre.
+            let order = Dictionary(episodeRecent.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { a, _ in a })
+            let marks = asked.sorted { (order[$0.id] ?? -1) < (order[$1.id] ?? -1) }
+            guard let changes = try? await core.syncEpisodes(user: profile ?? 0, marks: marks) else { continue }
+            // Profil changé ou déconnexion pendant l'échange : ces positions ne sont plus celles affichées.
+            guard loggedIn == true, profile == Self.savedProfile, epoch == profileEpoch else { continue }
+            if !changes.isEmpty { applyEpisodes(changes, asked: marks) }
+        } while episodesAgain
+        episodesSyncing = false
+    }
+
+    /// Deezer a répondu (ou est injoignable) : la position de l'épisode reparti compte à nouveau.
+    private func endEpisodeWait() {
+        guard episodeWait != nil else { return }
+        episodeWait = nil
+        if !isPlaying { noteEpisodeProgress() } // mis en pause entre-temps
+    }
+
+    private func applyEpisodes(_ changes: [EpisodeMark], asked: [EpisodeMark]) {
+        let before = Dictionary(uniqueKeysWithValues: asked.map { ($0.id, $0) })
+        var moved: [Int64] = []
+        var resumeCurrent: Int?
+        var noteCurrent = false
+        for change in changes {
+            let id = change.id
+            let wasMs = before[id]?.ms ?? 0
+            let ours = wasMs == change.ms
+            // Changée ici pendant l'échange : elle reste, et partira après celle de Deezer.
+            guard Int64(episodeProgress[id] ?? 0) == wasMs, (episodeSync[id]?.at ?? 0) == (before[id]?.at ?? 0) else {
+                if let now = episodeSync[id] { episodeSync[id] = (at: max(now.at, change.at + 1), sent: now.sent) }
+                continue
+            }
+            let here = current?.id == id
+            // En train d'être écouté ici : c'est cette écoute qui compte. Datée après celle reçue : avant, avec une horloge en
+            // retard de 30 s, la pause ramenait à la position de l'autre appareil.
+            if !ours, here, loading || (isPlaying && episodeWait != id) {
+                if !loading, episodeProgress[id] != nil, markedEpisode?.id != id {
+                    episodeSync[id] = (at: change.at + 1, sent: false)
+                    noteCurrent = true
+                }
+                continue
+            }
+            if change.ms == 0 {
+                episodeSync[id] = nil
+                episodeProgress[id] = nil
+            } else {
+                episodeSync[id] = (at: change.at, sent: change.sent)
+                episodeProgress[id] = Int(change.ms)
+            }
+            if ours { continue }
+            episodeRecent.removeAll { $0 == id }
+            if change.ms != 0 { episodeRecent.append(id) }
+            moved.append(id)
+            if here {
+                // En pause ici, écouté ailleurs depuis : lecture reprendra à la nouvelle position. Sinon, l'ancienne l'aurait remplacée.
+                if change.ms >= 10_000 {
+                    resumeCurrent = Int(change.ms)
+                    markedEpisode = nil // fini ailleurs puis réécouté : avant, la suite de l'écoute ici n'était plus notée
+                    markedElsewhere = false
+                } else if audibleEpisode?.id == id, !isPlaying {
+                    markedEpisode = (id: id, until: change.ms < 0 ? Double.infinity : enginePosition(at: Date()) * 1000 + 10_000)
+                    markedElsewhere = true
+                }
+            }
+        }
+        if !moved.isEmpty {
+            // « En cours » suit l'ordre des dernières écoutes, tous appareils confondus (tri stable : l'ordre d'ici, à date égale).
+            episodeRecent = episodeRecent.enumerated().sorted { a, b in
+                let (x, y) = (episodeSync[a.element]?.at ?? 0, episodeSync[b.element]?.at ?? 0)
+                return x == y ? a.offset < b.offset : x < y
+            }.map(\.element)
+            resumeEpisodes(ids: moved.filter { $0 != current?.id }) // ceux déjà dans la file
+            episodesMoved += 1
+        }
+        saveEpisodeProgress()
+        // Notée ici seulement à la pause : sans ça, la position d'avant cette écoute partait à la prochaine occasion.
+        if noteCurrent { noteEpisodeProgress() }
+        if let resumeCurrent {
+            seek(seconds: Double(resumeCurrent) / 1000)
+            if !isPlaying { saveLastSession() } // app fermée avant la lecture : elle se rouvrira aussi à cette position
+        }
     }
 
     /// Épisodes lancés : chacun reprend là où il en était (à partir de 10 s), les autres depuis le début.
     func resumeEpisodes(_ tracks: [Track]) {
+        resumeEpisodes(ids: tracks.filter(\.isEpisode).map(\.id))
+    }
+
+    private func resumeEpisodes(ids: [Int64]) {
         guard let core else { return }
-        let positions = tracks.filter(\.isEpisode).map { t in
-            let ms = episodeProgress[t.id] ?? 0
-            return EpisodePosition(id: t.id, ms: ms >= 10_000 ? UInt64(ms) : 0)
+        let positions = ids.map { id in
+            let ms = episodeProgress[id] ?? 0
+            return EpisodePosition(id: id, ms: ms >= 10_000 ? UInt64(ms) : 0)
         }
         guard !positions.isEmpty else { return }
         try? core.resumeAt(positions: positions)

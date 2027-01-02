@@ -293,7 +293,7 @@ pub fn spawn_player(
     let actor = Actor {
         cmd_tx, flow: false, flow_fetching: false, flow_retry: None,
         api, decryptors, offline, engine, events, changed, snap: snapshot,
-        quality: Quality::Flac, shuffle: false, repeat: RepeatMode::Off, original: Vec::new(), rng: seed(), prefetched_idx: None, retries: 0, recover_at: None, net_wait: None, cut: false, cut_at: 0, unreadable: 0, loaded_at: 0, prefetch_after: None, queue: Vec::new(), index: 0, infos: HashMap::new(), prefetched: None, enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(),
+        quality: Quality::Flac, shuffle: false, repeat: RepeatMode::Off, original: Vec::new(), rng: seed(), prefetched_idx: None, retries: 0, recover_at: None, net_wait: None, cut: false, cut_at: 0, unreadable: 0, loaded_at: 0, prefetch_after: None, queue: Vec::new(), index: 0, infos: HashMap::new(), prefetched: None, enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(), link_asked: None,
         skipped: 0,
         formats: HashMap::new(), listen: None, restart: false, reload_id: None, loading: None, opening: None, resume_at: HashMap::new(), end_listen: false, no_listen_for: None, streams: Vec::new(),
         context: None, added: std::collections::HashSet::new(),
@@ -347,6 +347,8 @@ struct Actor {
     enriched: std::collections::HashSet<i64>,
     /// Titres déjà demandés par `enrich_ahead` (une seule fois chacun).
     ahead_asked: std::collections::HashSet<i64>,
+    /// Titre en cours pendant lequel l'adresse du suivant a déjà été demandée d'avance (voir `ask_link`).
+    link_asked: Option<i64>,
     /// Format reçu de Deezer pour chaque titre lu en streaming (le rapport d'écoute le donne).
     formats: HashMap<i64, String>,
     /// Écoute en cours, signalée à Deezer quand elle se termine (voir `track_listen`).
@@ -2217,6 +2219,25 @@ impl Actor {
         looping
     }
 
+    /// Titre en cours tout juste reçu : la radio est encore allumée, l'adresse du suivant est demandée tout de suite (une seule
+    /// fois par titre). Un titre ou un épisode lu depuis le téléphone n'allume pas la radio pour ça. Avant, un « suivant » avant
+    /// 80 % du titre attendait deux connexions de suite : l'adresse, puis le son.
+    fn ask_link(&mut self) {
+        let Some(&now) = self.queue.get(self.index) else { return };
+        if self.link_asked == Some(now) || !self.streams.iter().any(|(s, c)| *s == now && c.received()) {
+            return;
+        }
+        self.link_asked = Some(now);
+        let Some(&next) = self.next_index().and_then(|i| self.queue.get(i)) else { return };
+        let Some(info) = self.infos.get(&next).filter(|i| !i.restricted) else { return };
+        let Some(token) = info.track_token.clone() else { return };
+        if dz_api::is_episode(next) || self.offline.as_ref().is_some_and(|store| store.contains(next)) {
+            return;
+        }
+        let (api, quality) = (self.api.clone(), self.quality);
+        tokio::spawn(async move { api.media_ahead(&token, quality).await });
+    }
+
     async fn maybe_prefetch(&mut self) {
         if self.sync_loop() {
             return;
@@ -2225,8 +2246,11 @@ impl Actor {
         let (pos, dur) = (sh.position_ms.load(Ordering::Relaxed), sh.duration_ms.load(Ordering::Relaxed));
         let xf = sh.crossfade_ms.load(Ordering::Relaxed);
         let due = pos * 100 >= dur * 80 || (xf > 0 && dur.saturating_sub(pos) <= xf + 10_000);
-        if dur == 0 || !sh.playing.load(Ordering::Relaxed) || !due {
+        if dur == 0 || !sh.playing.load(Ordering::Relaxed) {
             return;
+        }
+        if !due {
+            return self.ask_link();
         }
         let Some(next_i) = self.next_index() else { return };
         let Some(&next) = self.queue.get(next_i) else { return };
@@ -2581,7 +2605,7 @@ mod tests {
             index,
             infos: HashMap::new(),
             prefetched: None,
-            enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(),
+            enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(), link_asked: None,
             formats: HashMap::new(),
             listen: None,
             restart: false,
@@ -2699,6 +2723,40 @@ mod tests {
             a.streams.push((2, cancel));
             a.on_cmd(PlayerCmd::Quality { quality: Quality::Mp3320, reload }).await;
             assert_eq!(a.prefetched.is_some(), kept, "{path} {reload}");
+        }
+    }
+
+    /// Adresse du suivant : demandée une fois le titre en cours entièrement reçu, une seule fois, jamais pour un titre du téléphone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_next_address_is_asked_once_the_track_is_received() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || for conn in listener.incoming() {
+            let mut conn = conn.unwrap();
+            let mut head = [0; 1024];
+            let n = conn.read(&mut head).unwrap();
+            let sent = if head[..n].starts_with(b"GET /tout") { 100 } else { 50 };
+            let _ = conn.write_all(&[b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n".as_slice(), &vec![1; sent]].concat());
+            std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(5)); drop(conn) });
+        });
+        for (path, asked) in [("tout", Some(1)), ("moitie", None), ("", None)] {
+            let reader = StreamReader::spawn(&Handle::current(), DeezerClient::new().unwrap().http(), format!("http://127.0.0.1:{port}/{path}"), Arc::new(Passthrough));
+            let cancel = reader.cancel_handle();
+            for _ in 0..200 {
+                if cancel.complete() || path != "tout" && reader.buffered() > 0 { break }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let mut a = actor(vec![1, 2], 0);
+            if !path.is_empty() {
+                a.streams.push((1, cancel)); // sinon : lu depuis le téléphone
+            }
+            let sh = a.engine.shared.clone();
+            sh.playing.store(true, Ordering::Relaxed);
+            sh.duration_ms.store(100_000, Ordering::Relaxed);
+            sh.position_ms.store(10_000, Ordering::Relaxed);
+            a.maybe_prefetch().await;
+            assert_eq!((a.link_asked, a.prefetched), (asked, None), "« {path} »");
         }
     }
 

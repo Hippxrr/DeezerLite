@@ -122,6 +122,8 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
 
 - **Where they show**: search, home rows, and a Podcasts row in the Library (episodes in progress, latest episodes of the
   podcasts you follow, followed podcasts).
+- **Same position everywhere**: where you stopped in an episode is kept on your Deezer account and shared between your
+  iPhone, PC and Mac; the most recent one wins.
 - **Podcast page**: cover, description, follow button, episodes from newest to oldest; it can be pinned to Home and its
   link copied.
 - **Episodes resume where you stopped**, even far into a long one without downloading what comes before. They can be
@@ -180,7 +182,7 @@ An option, **off by default** (Settings): while it is off, nothing about podcast
   release, the artist's own discography (tap its title to see it all in a list), a separate "Appears on" row for albums where they are featured (other
   artists' compilations are left out), similar artists.
 - **Unreleased tracks**: shown greyed out with their release date, playable once they are out.
-- **Official stats**: Deezer's monthly recap (listening time, tracks, artists, genres) as a shareable image,
+- **Official stats**: Deezer's monthly recap (listening time, tracks, artists, genres),
   My Deezer Year (listening time, #1 artist, rankings, rhythm, genres), and the latest listens from Deezer's history.
   A bubble under your profile photo announces a new monthly recap until you open it (one small request a day at
   most, from the 1st to the 10th, until it's out).

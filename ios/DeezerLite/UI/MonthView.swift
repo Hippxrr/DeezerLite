@@ -9,6 +9,8 @@ struct MonthView: View {
     @Environment(\.openRoute) private var openRoute
     /// Mois affiché ; `nil` : le dernier disponible.
     @State private var which: StatMonth?
+    /// Change quand le mois déjà demandé l'est de nouveau (voir `show`).
+    @State private var tries = 0
     /// Dernier appui sur la bulle du récap pris en compte (voir `MonthRecap.opened`).
     @State private var opened = 0
     @State private var stats: MonthStats?
@@ -19,16 +21,8 @@ struct MonthView: View {
     @State private var epoch = -1
     /// Dernier mois chargé (voir la tâche plus bas).
     @State private var loaded: (key: String, at: Date)?
-    /// Image du mois prête à partager.
-    @State private var shared: SharedImage?
-    @State private var preparing = false
     /// Artistes du mois après le cinquième affichés (« Voir plus »).
     @State private var moreArtists = false
-
-    private struct SharedImage: Identifiable {
-        let id = UUID()
-        let image: UIImage
-    }
 
     private enum Phase { case loading, empty, failed(String), ready }
 
@@ -62,7 +56,6 @@ struct MonthView: View {
                 }
             }
         }
-        .sheet(item: $shared) { ActivitySheet(items: [$0.image]).modifier(ClosesForShortcut()).environment(player).presentationDetents([.medium, .large]) }
         // Rechargé au changement de mois, de profil (chaque profil a ses statistiques) et à l'actualisation.
         .task(id: key) {
             // iOS relance la tâche à chaque retour sur la page (d'un artiste, d'un album) : déjà affiché, rien n'est redemandé
@@ -77,7 +70,12 @@ struct MonthView: View {
     }
 
     private var key: String {
-        "\(which?.year ?? 0)-\(which?.month ?? 0)-\(player.profileEpoch)-\(refresh)-\(MonthRecap.shared.opened)"
+        "\(which?.year ?? 0)-\(which?.month ?? 0)-\(player.profileEpoch)-\(refresh)-\(MonthRecap.shared.opened)-\(tries)"
+    }
+
+    /// Flèches. Mois déjà demandé, mais pas chargé (réseau coupé) : redemandé. Avant, la même flèche ne faisait plus rien.
+    private func show(_ month: StatMonth?) {
+        if which == month { tries += 1 } else { which = month }
     }
 
     private func load() async {
@@ -116,25 +114,6 @@ struct MonthView: View {
         }
     }
 
-    /// Prépare l'image du mois (format story) puis ouvre le partage.
-    private func shareImage(_ s: MonthStats, title: String) async {
-        preparing = true
-        defer { preparing = false }
-        let loader = CoverLoader.shared
-        var face: UIImage?
-        if let url = s.topArtists.first?.pictureUrl { face = await loader.image(url: url, pixels: 500) }
-        var covers: [UIImage?] = []
-        for t in s.topTracks.prefix(5) {
-            var cover: UIImage?
-            if let url = t.coverUrl { cover = await loader.image(url: url, pixels: 250) }
-            covers.append(cover)
-        }
-        let card = MonthCard(stats: s, title: title, time: Self.duration(s.minutes), accent: Theme.accent, face: face, covers: covers)
-        let renderer = ImageRenderer(content: card)
-        renderer.scale = 3
-        if let image = renderer.uiImage { shared = SharedImage(image: image) }
-    }
-
     private func message(_ text: String) -> some View {
         Text(text).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             .frame(maxWidth: .infinity).padding(.top, 30)
@@ -147,7 +126,7 @@ struct MonthView: View {
         let newer = at.flatMap { $0 > 0 ? s.months[$0 - 1] : nil }
 
         HStack {
-            Button { which = older } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
+            Button { show(older) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
                 .disabled(older == nil)
                 .opacity(older == nil ? 0 : 1)
                 .accessibilityLabel(tr("Mois précédent"))
@@ -157,7 +136,7 @@ struct MonthView: View {
                 .contentTransition(.opacity)
                 .animation(.easeOut(duration: 0.2), value: s.month) // sans elle, le fondu ne se faisait pas
             Spacer()
-            Button { which = newer } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
+            Button { show(newer) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
                 .disabled(newer == nil)
                 .opacity(newer == nil ? 0 : 1)
                 .accessibilityLabel(tr("Mois suivant"))
@@ -259,19 +238,6 @@ struct MonthView: View {
                 }
             }
         }
-
-        Button {
-            let name = Self.monthName(s.month)
-            Task { await shareImage(s, title: "\(name) \(String(s.year))") }
-        } label: {
-            Label(preparing ? tr("Préparation…") : tr("Partager mon mois"), systemImage: "square.and.arrow.up")
-                .font(.subheadline.weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-                .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(.pressable)
-        .disabled(preparing)
 
         Text(tr("Statistiques officielles de Deezer (My Deezer Month), mises à jour par Deezer."))
             .font(.caption).foregroundStyle(.tertiary)
@@ -382,81 +348,6 @@ struct StatSection<Content: View>: View {
             Text(title).font(.title3.weight(.bold))
             content
         }
-    }
-}
-
-/// Feuille de partage d'iOS pour une image (ShareLink ne peut pas attendre qu'elle soit préparée).
-private struct ActivitySheet: UIViewControllerRepresentable {
-    let items: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
-}
-
-/// Image du mois à partager, au format story (360 x 640 points, rendus à 1080 x 1920).
-private struct MonthCard: View {
-    let stats: MonthStats
-    let title: String
-    let time: String
-    let accent: Color
-    let face: UIImage?
-    let covers: [UIImage?]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(tr("Mon mois")).font(.system(size: 19, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
-            Text(title).font(.system(size: 31, weight: .heavy)).lineLimit(1).minimumScaleFactor(0.6)
-            Text(time).font(.system(size: 50, weight: .heavy)).foregroundStyle(accent).padding(.top, 18)
-            Text(tr("d'écoute")).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
-            Text(tr("%@ écoutes · %@ titres · %@ artistes", number(stats.streams), number(stats.tracks), number(stats.artists)))
-                .font(.system(size: 12.5, weight: .medium)).foregroundStyle(.white.opacity(0.8)).padding(.top, 8)
-            if let artist = stats.topArtists.first {
-                HStack(spacing: 14) {
-                    picture(face, side: 66, radius: 33)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(tr("Artiste du mois")).font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.75))
-                        Text(artist.name).font(.system(size: 20, weight: .heavy)).lineLimit(1).minimumScaleFactor(0.6)
-                    }
-                }
-                .padding(.top, 20)
-            }
-            if !stats.topTracks.isEmpty {
-                Text(tr("Mes titres du mois")).font(.system(size: 15, weight: .bold)).padding(.top, 22).padding(.bottom, 10)
-            }
-            ForEach(Array(stats.topTracks.prefix(5).enumerated()), id: \.offset) { i, t in
-                HStack(spacing: 11) {
-                    Text("\(i + 1)").font(.system(size: 14, weight: .heavy)).foregroundStyle(.white.opacity(0.6)).frame(width: 14)
-                    picture(covers.indices.contains(i) ? covers[i] : nil, side: 42, radius: 4)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(t.title).font(.system(size: 14, weight: .bold)).lineLimit(1)
-                        Text(t.artist).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
-                    }
-                }
-                .padding(.bottom, 8)
-            }
-            Spacer(minLength: 0)
-            if let genre = stats.topGenres.first {
-                Text(tr("Genre du mois : %@", genre.name)).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.white.opacity(0.8))
-            }
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 26)
-        .padding(.vertical, 34)
-        .frame(width: 360, height: 640, alignment: .topLeading)
-        .background(Color(white: 0.07))
-        .environment(\.colorScheme, .dark) // fond toujours sombre : la couleur du thème aussi dans sa version sombre
-    }
-
-    @ViewBuilder
-    private func picture(_ image: UIImage?, side: CGFloat, radius: CGFloat) -> some View {
-        Group {
-            if let image { Image(uiImage: image).resizable().scaledToFill() } else { Color.white.opacity(0.12) }
-        }
-        .frame(width: side, height: side)
-        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 }
 

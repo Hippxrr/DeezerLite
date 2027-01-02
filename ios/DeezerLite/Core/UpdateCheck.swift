@@ -71,6 +71,14 @@ final class UpdateCheck {
         }
     }
 
+    /// Réseau revenu : une vérification restée sans réponse est refaite. Avant, lancée sans réseau, l'app attendait qu'on la quitte
+    /// puis qu'on y revienne.
+    func networkBack() {
+        guard state == .failed else { return }
+        answeredAt = nil
+        automatic()
+    }
+
     /// « Rechercher les mises à jour » : redemandé au plus une fois par minute (10 s après un échec, le temps de retrouver
     /// le réseau).
     @discardableResult

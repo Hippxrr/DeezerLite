@@ -13,7 +13,7 @@ use url::Url;
 
 mod catalog;
 mod podcast;
-pub use podcast::{episode_ext, is_episode, Podcast, EPISODE_BASE};
+pub use podcast::{episode_ext, is_episode, EpisodeMark, Podcast, EPISODE_BASE};
 mod genius;
 mod lrclib;
 mod personal;
@@ -270,6 +270,21 @@ pub struct MediaSource {
     pub url: String,
     pub format: String,
     pub cipher: Cipher,
+    /// Fin de validité de l'adresse (secondes depuis 1970), si Deezer la donne.
+    pub exp: Option<u64>,
+}
+
+/// Adresse demandée un peu avant d'en avoir besoin (voir `DeezerClient::media_ahead`).
+struct MediaAhead {
+    user: u64,
+    token: String,
+    quality: Quality,
+    media: MediaSource,
+}
+
+/// Encore valable dans deux minutes, et à ce compte, pour ce titre et cette qualité.
+fn ahead_fits(a: &MediaAhead, user: u64, token: &str, quality: Quality, now: u64) -> bool {
+    a.user == user && a.token == token && a.quality == quality && a.media.exp.is_some_and(|exp| exp > now + 120)
 }
 
 pub struct DeezerClient {
@@ -291,6 +306,10 @@ pub struct DeezerClient {
     home_cache: std::sync::Mutex<Option<(u64, std::time::Instant, Vec<catalog::Section>)>>,
     /// Option Podcasts de l'app (voir `set_podcasts`) : éteinte, aucun podcast n'est demandé à Deezer.
     podcasts: std::sync::atomic::AtomicBool,
+    /// Positions d'épisodes refusées par Deezer (numéro, date) : pas renvoyées avant le prochain lancement (voir `sync_episodes`).
+    marks_refused: std::sync::Mutex<std::collections::HashSet<(i64, u64)>>,
+    /// Adresse du titre suivant, demandée d'avance (voir `media_ahead`).
+    ahead: std::sync::Mutex<Option<MediaAhead>>,
     /// Rangée « Écouté récemment » affichée (voir `set_recent`).
     recent_on: std::sync::atomic::AtomicBool,
     /// Langue de l'app (voir `set_language`), pour les textes écrits par Deezer (rangées de l'accueil, genres, mix).
@@ -301,7 +320,7 @@ pub struct DeezerClient {
     /// peut-être pas : sans cette liste, on ne pourrait plus changer de profil depuis un enfant). `None` : pas encore lus.
     family: std::sync::Mutex<Option<Vec<Profile>>>,
     /// Jeton d'accès des services récents (pipe), gardé quelques minutes pour le compte ou profil ouvert.
-    jwt: std::sync::Mutex<Option<(u64, std::time::Instant, String)>>,
+    jwt: std::sync::Mutex<Option<(u64, std::time::SystemTime, String)>>,
     /// Pochettes réparées (ancienne image supprimée chez Deezer → image actuelle de l'album), par md5 : remises
     /// d'office dans les listes ouvertes ensuite (voir `repaired_cover`).
     cover_fixes: std::sync::Mutex<std::collections::HashMap<String, String>>,
@@ -325,7 +344,7 @@ impl DeezerClient {
     pub fn new() -> Result<Self> {
         let jar = Arc::new(CookieStoreMutex::default());
         let http = std::sync::RwLock::new(Self::build_http(jar.clone())?);
-        Ok(Self { http, jar, session: RwLock::new(None), refresh_lock: Mutex::new(()), open_failed: std::sync::Mutex::new(None), loved_cache: std::sync::Mutex::new(None), loved_fetch: Mutex::new(()), date_cache: std::sync::Mutex::new(std::collections::HashMap::new()), home_cache: std::sync::Mutex::new(None), podcasts: std::sync::atomic::AtomicBool::new(false), recent_on: std::sync::atomic::AtomicBool::new(true), lang: std::sync::RwLock::new("fr".into()), profile: std::sync::Mutex::new(None), family: std::sync::Mutex::new(None), jwt: std::sync::Mutex::new(None), cover_fixes: std::sync::Mutex::new(std::collections::HashMap::new()), cover_fixes_file: std::sync::Mutex::new(None), cover_misses: std::sync::Mutex::new(std::collections::HashMap::new()), loved_gen: Arc::default(), renewed: std::sync::Mutex::new(None), listener: Default::default(), flow_genres: std::sync::Mutex::default() })
+        Ok(Self { http, jar, session: RwLock::new(None), refresh_lock: Mutex::new(()), open_failed: std::sync::Mutex::new(None), loved_cache: std::sync::Mutex::new(None), loved_fetch: Mutex::new(()), date_cache: std::sync::Mutex::new(std::collections::HashMap::new()), home_cache: std::sync::Mutex::new(None), podcasts: std::sync::atomic::AtomicBool::new(false), marks_refused: Default::default(), ahead: Default::default(), recent_on: std::sync::atomic::AtomicBool::new(true), lang: std::sync::RwLock::new("fr".into()), profile: std::sync::Mutex::new(None), family: std::sync::Mutex::new(None), jwt: std::sync::Mutex::new(None), cover_fixes: std::sync::Mutex::new(std::collections::HashMap::new()), cover_fixes_file: std::sync::Mutex::new(None), cover_misses: std::sync::Mutex::new(std::collections::HashMap::new()), loved_gen: Arc::default(), renewed: std::sync::Mutex::new(None), listener: Default::default(), flow_genres: std::sync::Mutex::default() })
     }
 
     /// Langue de l'app (« fr », « en », « es »). Changée : l'accueil gardé est oublié (relu dans cette langue).
@@ -1034,8 +1053,24 @@ fn is_write(method: &str) -> bool {
         Err(last_err)
     }
 
+    /// Adresse du titre suivant demandée pendant que la radio est encore allumée (titre en cours tout juste reçu) : « suivant »
+    /// n'a plus qu'à ouvrir le flux. Avant, il demandait d'abord l'adresse, sur une connexion neuve, puis ouvrait le flux. Un
+    /// refus ou une coupure ne dit rien : elle sera demandée au moment voulu, comme avant.
+    pub async fn media_ahead(&self, track_token: &str, quality: Quality) {
+        let Ok(session) = self.ensure_session().await else { return };
+        let Ok(media) = self.media_once(track_token, quality).await else { return };
+        if let Ok(mut ahead) = self.ahead.lock() {
+            *ahead = Some(MediaAhead { user: session.user_id, token: track_token.to_owned(), quality, media });
+        }
+    }
+
     async fn media_once(&self, track_token: &str, quality: Quality) -> Result<MediaSource> {
         let session = self.ensure_session().await?;
+        // Servie une seule fois : si elle ne marche pas, l'essai suivant en demande une neuve.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        if let Some(a) = self.ahead.lock().ok().and_then(|mut a| a.take_if(|a| ahead_fits(a, session.user_id, track_token, quality, now))) {
+            return Ok(a.media);
+        }
 
         // Qualité choisie puis, en repli, les qualités inférieures auxquelles le compte a droit.
         let mut formats = Vec::new();
@@ -1440,7 +1475,7 @@ fn pick_media(resp: MediaResponse) -> Result<MediaSource> {
                 Some("BF_CBC_STRIPE") => Cipher::BlockStripe,
                 Some(other) => Cipher::Other(other.to_owned()),
             };
-            return Ok(MediaSource { url: src.url, format: m.format, cipher });
+            return Ok(MediaSource { url: src.url, format: m.format, cipher, exp: m.exp.as_u64() });
         }
     }
     if reasons.is_empty() {
@@ -1454,6 +1489,9 @@ struct MediaEntry {
     #[serde(default)]
     format: String,
     cipher: Option<CipherField>,
+    /// Valeur libre : une forme inattendue ne doit pas empêcher de lire le titre.
+    #[serde(default)]
+    exp: Value,
     #[serde(default)]
     sources: Vec<SourceEntry>,
 }
@@ -1717,6 +1755,22 @@ mod tests {
         assert!(parse_added(&json!("2022-01-01 00:00:00")) > parse_added(&json!("2021-12-31 23:59:59")));
     }
 
+    /// Adresse demandée d'avance : servie une seule fois, et seulement au même compte, pour le même titre, la même qualité et
+    /// tant qu'elle est valable.
+    #[test]
+    fn an_address_asked_ahead_is_checked_before_use() {
+        let reply = |exp: Value| json!({ "data": [{ "media": [{ "format": "MP3_128", "cipher": { "type": "BF_CBC_STRIPE" }, "nbf": 1, "exp": exp, "sources": [{ "url": "https://cdn.exemple/x" }] }] }] });
+        let ahead = |exp: Value| MediaAhead { user: 5, token: "jeton".into(), quality: Quality::Flac, media: pick_media(serde_json::from_value(reply(exp)).unwrap()).unwrap() };
+        let a = ahead(json!(10_000));
+        assert!(ahead_fits(&a, 5, "jeton", Quality::Flac, 9_000));
+        assert!(!ahead_fits(&a, 5, "jeton", Quality::Flac, 9_900), "bientôt expirée");
+        assert!(!ahead_fits(&a, 6, "jeton", Quality::Flac, 9_000), "autre compte");
+        assert!(!ahead_fits(&a, 5, "autre", Quality::Flac, 9_000), "autre titre");
+        assert!(!ahead_fits(&a, 5, "jeton", Quality::Mp3128, 9_000), "qualité changée");
+        assert!(!ahead_fits(&ahead(Value::Null), 5, "jeton", Quality::Flac, 0), "durée inconnue : jamais réutilisée");
+        assert_eq!(ahead(json!("demain")).media.exp, None, "forme inattendue : le titre se lit quand même");
+    }
+
     #[tokio::test]
     async fn a_change_never_goes_to_another_profile() {
         let c = DeezerClient::new().unwrap();
@@ -1727,7 +1781,7 @@ mod tests {
         // L'app est sur le profil 7 ; la session est retombée sur le titulaire (1). Refusé avant tout envoi.
         c.listener.store(7, std::sync::atomic::Ordering::SeqCst);
         *c.session.write().await = Some(session(1));
-        *c.jwt.lock().unwrap() = Some((1, std::time::Instant::now(), "x".into()));
+        *c.jwt.lock().unwrap() = Some((1, std::time::SystemTime::now(), "x".into()));
         assert!(matches!(c.like_track(5).await, Err(DeezerError::ListenerChanged)));
         assert!(matches!(c.playlist_add(3, &[5]).await, Err(DeezerError::ListenerChanged)));
         assert!(matches!(c.pipe("X", "mutation X { a }", json!({})).await, Err(DeezerError::ListenerChanged)));

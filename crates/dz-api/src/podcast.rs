@@ -6,9 +6,11 @@
 //! lui-même (sans adresse directe) ne sont pas encore lisibles : grisés (`restricted`).
 
 use crate::catalog::{image, vs};
-use crate::{Card, DeezerClient, DeezerError, Result, TrackInfo};
-use serde::Serialize;
+use crate::{parse_added, Card, DeezerClient, DeezerError, Result, TrackInfo};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Décalage des numéros d'épisode dans la file : 2^52, au-dessus de tout numéro de titre, et encore exact en JavaScript.
 pub const EPISODE_BASE: i64 = 1 << 52;
@@ -26,6 +28,66 @@ pub struct Podcast {
     pub episodes: Vec<TrackInfo>,
     /// Nombre total d'épisodes (les suivants se demandent avec `start`).
     pub total: u32,
+}
+
+/// Où en est un épisode, sur cet appareil ou sur le compte Deezer.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EpisodeMark {
+    /// Numéro décalé (voir `EPISODE_BASE`).
+    pub id: i64,
+    /// Position en ms ; -1 : écouté jusqu'au bout ; 0 : plus rien (remis à « non écouté »).
+    pub ms: i64,
+    /// Quand, en secondes depuis 1970 (0 : inconnu, position d'avant cette synchronisation).
+    pub at: u64,
+    /// Deezer a cette position ; sinon, elle reste à envoyer.
+    pub sent: bool,
+}
+
+const MARKS: &str = "query EpisodeMarks { me { rawPodcastEpisodeBookmarks(lastDays: 3650) { episodeId position isPlayed bookmarkedAt } } }";
+const MARK: &str = "mutation EpisodeMark($id: String!, $at: Int!) { out: bookmarkPodcastEpisode(episodeId: $id, offset: $at) { status bookmark { bookmarkedAt } } }";
+const MARK_PLAYED: &str = "mutation EpisodePlayed($id: String!) { out: markAsPlayedPodcastEpisode(episodeId: $id) { status bookmark { bookmarkedAt } } }";
+const UNMARK: &str = "mutation EpisodeUnmark($id: String!) { out: unbookmarkPodcastEpisode(episodeId: $id) { status } }";
+
+/// Positions du compte (Deezer les donne en secondes).
+fn account_marks(list: &[Value]) -> Vec<EpisodeMark> {
+    list.iter()
+        .filter_map(|v| {
+            let id: i64 = vs(v, "episodeId").parse().ok().filter(|n| (1..EPISODE_BASE).contains(n))?;
+            let played = v.get("isPlayed").and_then(Value::as_bool).unwrap_or(false);
+            let ms = if played { -1 } else { v.get("position").and_then(Value::as_i64).unwrap_or(0).max(0) * 1000 };
+            Some(EpisodeMark { id: EPISODE_BASE + id, ms, at: parse_added(v.get("bookmarkedAt")?)?, sent: true })
+        })
+        .collect()
+}
+
+/// Ce qui change ici (`.0`), et ce qui reste à envoyer (`.1`, avec « Deezer a déjà une position pour cet épisode »). La plus
+/// récente gagne.
+// shortcut: l'heure de l'appareil est comparée à celle de Deezer ; très fausse, la position d'un autre appareil peut gagner à tort.
+fn plan_marks(local: &[EpisodeMark], account: &[EpisodeMark], now: u64) -> (Vec<EpisodeMark>, Vec<(EpisodeMark, bool)>) {
+    let known: HashMap<i64, EpisodeMark> = account.iter().map(|m| (m.id, *m)).collect();
+    let secs = |ms: i64| if ms < 0 { i64::MAX } else { ms / 1000 }; // écouté : plus loin que toute position
+    let oldest = account.iter().map(|m| m.at).min().unwrap_or(0);
+    let (mut here, mut there) = (Vec::new(), Vec::new());
+    for m in local {
+        match known.get(&m.id) {
+            Some(a) if secs(a.ms) == secs(m.ms) => {
+                if !m.sent || a.at != m.at {
+                    here.push(EpisodeMark { ms: m.ms, ..*a });
+                }
+            }
+            // Position d'avant cette synchronisation, sans date : la plus avancée des deux est gardée.
+            Some(a) if !m.sent && (if m.at == 0 { secs(m.ms) > secs(a.ms) } else { m.at >= a.at }) => there.push((*m, true)),
+            Some(a) => here.push(*a),
+            None if !m.sent && m.ms != 0 => there.push((*m, false)),
+            None if !m.sent => here.push(EpisodeMark { sent: true, ..*m }),
+            // Effacée sur un autre appareil. Vieille de plus de 30 jours, ou plus que tout ce que Deezer a rendu : peut-être
+            // seulement oubliée par Deezer, elle reste ici.
+            None if m.at >= oldest && m.at + 30 * 86_400 > now => here.push(EpisodeMark { ms: 0, ..*m }),
+            None => {}
+        }
+    }
+    here.extend(account.iter().filter(|a| a.ms != 0 && !local.iter().any(|m| m.id == a.id)));
+    (here, there)
 }
 
 /// Carte d'un podcast (`SHOW_*`) ; `None` sans numéro.
@@ -279,6 +341,66 @@ impl DeezerClient {
         let _: Value = self.gw(method, &json!({ "SHOW_ID": id.to_string() })).await?;
         Ok(())
     }
+
+    /// Positions des épisodes partagées par le compte Deezer (iPhone, PC, Mac, apps Deezer) : lit les siennes, envoie celles
+    /// d'ici qui sont plus récentes. Renvoie ce qui change ici (position reçue, ou envoyée et datée par Deezer). `user` : le
+    /// profil à qui sont ces positions (0 : compte simple) ; un autre est ouvert, rien n'est lu ni envoyé.
+    pub async fn sync_episodes(&self, user: u64, local: &[EpisodeMark]) -> Result<Vec<EpisodeMark>> {
+        let session = self.ensure_session().await?.user_id;
+        self.owned_by(user, session)?;
+        let r = self.pipe("EpisodeMarks", MARKS, json!({})).await?;
+        let list = r.pointer("/me/rawPodcastEpisodeBookmarks").and_then(Value::as_array).ok_or(DeezerError::EmptyResults)?;
+        // Profil changé pendant la lecture : c'est peut-être la liste de l'autre.
+        self.owned_by(session, self.ensure_session().await?.user_id)?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let (mut out, there) = plan_marks(local, &account_marks(list), now);
+        for (m, known) in there {
+            if self.marks_refused.lock().is_ok_and(|s| s.contains(&(m.id, m.at))) {
+                continue;
+            }
+            self.owned_by(session, self.ensure_session().await?.user_id)?;
+            match self.send_mark(&m, known).await {
+                Ok(at) => out.push(EpisodeMark { at: at.unwrap_or(m.at), sent: true, ..m }),
+                // Refusée (épisode retiré de Deezer…) : pas redemandée à chaque pause, et les autres partent quand même.
+                Err(DeezerError::Gateway(_)) => {
+                    if let Ok(mut s) = self.marks_refused.lock() {
+                        s.insert((m.id, m.at));
+                    }
+                }
+                // Réseau coupé : ce qui est parti est gardé, le reste attend la prochaine fois.
+                Err(_) => break,
+            }
+        }
+        Ok(out)
+    }
+
+    /// Envoie une position ; rend l'heure notée par Deezer.
+    async fn send_mark(&self, m: &EpisodeMark, known: bool) -> Result<Option<u64>> {
+        let id = (m.id - EPISODE_BASE).to_string();
+        let send = |name: &'static str, query: &'static str, vars: Value| async move {
+            let r = self.pipe(name, query, vars).await?;
+            if r.pointer("/out/status") != Some(&Value::Bool(true)) {
+                return Err(DeezerError::Gateway("position refusée".into()));
+            }
+            Ok(r.pointer("/out/bookmark/bookmarkedAt").and_then(parse_added))
+        };
+        if m.ms == 0 {
+            return send("EpisodeUnmark", UNMARK, json!({ "id": id })).await;
+        }
+        if m.ms < 0 {
+            return send("EpisodePlayed", MARK_PLAYED, json!({ "id": id })).await;
+        }
+        // Deezer répond « ok » à une nouvelle position sans remplacer l'ancienne : elle est d'abord effacée.
+        if known {
+            send("EpisodeUnmark", UNMARK, json!({ "id": id })).await?;
+        }
+        let mark = || send("EpisodeMark", MARK, json!({ "id": id, "at": m.ms / 1000 }));
+        match mark().await {
+            // Coupure entre les deux : le compte n'a plus rien, et un autre appareil effacerait sa propre position. Un essai de plus.
+            Err(e) if known && !matches!(e, DeezerError::Gateway(_)) => mark().await,
+            r => r,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -352,5 +474,52 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!((list[0].id, list[0].album_id), (EPISODE_BASE + 5, 48593));
         assert_eq!(episodes(&json!([ { "EPISODE_ID": 6 } ]))[0].id, EPISODE_BASE + 6);
+    }
+
+    #[test]
+    fn the_latest_episode_position_wins() {
+        let now = 2_000_000_000;
+        let m = |id: i64, ms: i64, at: u64, sent: bool| EpisodeMark { id, ms, at, sent };
+        let plan = |local: &[EpisodeMark], account: &[EpisodeMark]| plan_marks(local, account, now);
+        // Rien de neuf : rien à faire.
+        assert_eq!(plan(&[m(1, 60_400, now, true)], &[m(1, 60_000, now, true)]), (vec![], vec![]));
+        // Écouté ailleurs depuis : reçu. Écouté ici depuis : envoyé (Deezer en a déjà une).
+        let a = m(1, 90_000, now, true);
+        assert_eq!(plan(&[m(1, 60_000, now - 9, false)], &[a]), (vec![a], vec![]));
+        assert_eq!(plan(&[m(1, 60_000, now - 9, true)], &[a]), (vec![a], vec![]));
+        let l = m(1, 120_000, now + 5, false);
+        assert_eq!(plan(&[l], &[a]), (vec![], vec![(l, true)]));
+        // Jamais envoyé, ou jamais vu ici.
+        let first = m(2, -1, now, false);
+        assert_eq!(plan(&[first], &[]), (vec![], vec![(first, false)]));
+        assert_eq!(plan(&[], &[a, m(3, 0, now, true)]), (vec![a], vec![]));
+        // Positions d'avant la synchronisation, sans date : la plus avancée.
+        let old = m(1, 100_000, 0, false);
+        assert_eq!(plan(&[old], &[a]), (vec![], vec![(old, true)]));
+        assert_eq!(plan(&[m(1, 50_000, 0, false)], &[a]), (vec![a], vec![]));
+        let heard = m(1, -1, 0, false);
+        assert_eq!(plan(&[heard], &[a]), (vec![], vec![(heard, true)]));
+        // Même position des deux côtés : seulement datée, la nôtre (au ms près) reste.
+        assert_eq!(plan(&[m(1, 90_700, 0, false)], &[a]), (vec![m(1, 90_700, now, true)], vec![]));
+        // « Non écouté » ici : effacé chez Deezer ; ailleurs : effacé ici.
+        let none = m(1, 0, now + 1, false);
+        assert_eq!(plan(&[none], &[a]), (vec![], vec![(none, true)]));
+        assert_eq!(plan(&[none], &[]), (vec![m(1, 0, now + 1, true)], vec![]));
+        assert_eq!(plan(&[m(4, 70_000, now, true)], &[]), (vec![m(4, 0, now, true)], vec![]));
+        // Ancien, ou plus vieux que tout ce que Deezer a rendu : gardé.
+        assert_eq!(plan(&[m(4, 70_000, now - 40 * 86_400, true)], &[]), (vec![], vec![]));
+        assert_eq!(plan(&[a, m(4, 70_000, now - 9, true)], &[a]), (vec![], vec![]));
+    }
+
+    #[test]
+    fn account_positions_are_in_seconds() {
+        let v = json!([
+            { "episodeId": "12", "position": 123, "isPlayed": false, "bookmarkedAt": "2026-01-02T03:04:05.000Z" },
+            { "episodeId": "13", "position": 5, "isPlayed": true, "bookmarkedAt": "2026-01-02T03:04:05.000Z" },
+            { "episodeId": "x", "position": 5, "isPlayed": false, "bookmarkedAt": "2026-01-02T03:04:05.000Z" },
+            { "episodeId": "14", "position": 5, "isPlayed": false, "bookmarkedAt": null }
+        ]);
+        let m = account_marks(v.as_array().unwrap());
+        assert_eq!(m.iter().map(|m| (m.id - EPISODE_BASE, m.ms, m.at)).collect::<Vec<_>>(), [(12, 123_000, 1_767_323_045), (13, -1, 1_767_323_045)]);
     }
 }
